@@ -9,6 +9,12 @@ const repo =
 		? process.argv[repoFlagIndex + 1]
 		: 'posido/gitweave';
 
+const [owner, repoName] = repo.split('/');
+if (!owner || !repoName) {
+	console.error(`Invalid --repo format "${repo}". Expected "owner/name".`);
+	process.exit(1);
+}
+
 function runGhApi(method, endpoint, payload) {
 	const cliArgs = ['api', '-X', method, endpoint, '-H', 'Accept: application/vnd.github+json'];
 	if (payload !== undefined) {
@@ -26,18 +32,35 @@ function runGhApi(method, endpoint, payload) {
 	};
 }
 
+function runGhGraphql(query, variables = {}) {
+	const payload = { query, variables };
+	const result = spawnSync('gh', ['api', 'graphql', '--input', '-'], {
+		input: JSON.stringify(payload),
+		encoding: 'utf8',
+	});
+	return {
+		ok: result.status === 0,
+		status: result.status,
+		stdout: (result.stdout || '').trim(),
+		stderr: (result.stderr || '').trim(),
+	};
+}
+
 function isPlanGateError(output) {
 	return /Upgrade to GitHub Pro or make this repository public/i.test(output);
 }
 
-console.log(`Configuring repository settings and rulesets for ${repo} (modeled on SSHBay/sshbay ruleset 28229585)...`);
+console.log(`Configuring repository settings, sponsorships, topics, and rulesets for ${repo} (modeled on SSHBay/sshbay)...`);
 
-// 1. Repository-level merge and branch hygiene settings (works on both private and public repos).
+// 1. Repository-level merge, feature, and branch hygiene settings (works on both private and public repos).
 const repoPatch = runGhApi('PATCH', `repos/${repo}`, {
 	allow_squash_merge: true,
 	allow_rebase_merge: true,
 	allow_merge_commit: true,
 	delete_branch_on_merge: true,
+	has_issues: true,
+	has_projects: true,
+	has_wiki: false,
 	web_commit_signoff_required: false,
 });
 
@@ -45,9 +68,67 @@ if (!repoPatch.ok) {
 	console.error(`FAIL  PATCH repos/${repo}: ${repoPatch.stderr || repoPatch.stdout}`);
 	process.exit(1);
 }
-console.log('PASS  Repository settings updated (delete_branch_on_merge=true, squash/rebase/merge aligned with SSHBay/sshbay).');
+console.log('PASS  Repository settings updated (delete_branch_on_merge=true, has_wiki=false, aligned with SSHBay/sshbay).');
 
-// 2. Inspect existing rulesets for idempotent create/update.
+// 2. Repository topics for discoverability when public.
+const topicsRes = runGhApi('PUT', `repos/${repo}/topics`, {
+	names: [
+		'obsidian',
+		'obsidian-plugin',
+		'git',
+		'github',
+		'gitlab',
+		'forgejo',
+		'gitea',
+		'sync',
+		'e2ee',
+		'markdown',
+		'typescript',
+	],
+});
+
+if (!topicsRes.ok) {
+	console.error(`FAIL  PUT repos/${repo}/topics: ${topicsRes.stderr || topicsRes.stdout}`);
+	process.exit(1);
+}
+console.log('PASS  Repository topics updated.');
+
+// 3. Enable repository Sponsorships button (hasSponsorshipsEnabled) via GraphQL, matching SSHBay/sshbay.
+const idQuery = runGhGraphql(
+	'query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id hasSponsorshipsEnabled } }',
+	{ owner, name: repoName },
+);
+if (idQuery.ok) {
+	try {
+		const parsed = JSON.parse(idQuery.stdout);
+		const repoNode = parsed?.data?.repository;
+		if (repoNode?.id) {
+			const sponsorMut = runGhGraphql(
+				'mutation($id: ID!) { updateRepository(input: { repositoryId: $id, hasSponsorshipsEnabled: true }) { repository { hasSponsorshipsEnabled } } }',
+				{ id: repoNode.id },
+			);
+			const combined = `${sponsorMut.stderr}\n${sponsorMut.stdout}`;
+			if (sponsorMut.ok && !/"errors"\s*:/.test(sponsorMut.stdout)) {
+				const mutData = JSON.parse(sponsorMut.stdout);
+				const enabled = Boolean(mutData?.data?.updateRepository?.repository?.hasSponsorshipsEnabled);
+				console.log(`PASS  Repository Sponsorships button enabled (hasSponsorshipsEnabled=${enabled}).`);
+			} else if (ifSupported && (isPlanGateError(combined) || /private|sponsorship/i.test(combined))) {
+				console.log('DEFER Repository Sponsorships button: GitHub requires repository to be public before enabling.');
+			} else {
+				console.error(`FAIL  GraphQL updateRepository(hasSponsorshipsEnabled): ${combined}`);
+				process.exit(1);
+			}
+		}
+	} catch (error) {
+		console.error(`FAIL  Could not parse GraphQL response: ${error instanceof Error ? error.message : String(error)}`);
+		process.exit(1);
+	}
+} else {
+	console.error(`FAIL  GraphQL repository ID query: ${idQuery.stderr || idQuery.stdout}`);
+	process.exit(1);
+}
+
+// 4. Inspect existing rulesets for idempotent create/update.
 const existingRes = runGhApi('GET', `repos/${repo}/rulesets`);
 if (!existingRes.ok) {
 	const combined = `${existingRes.stderr}\n${existingRes.stdout}`;
@@ -89,7 +170,7 @@ function upsertRuleset(payload) {
 	return true;
 }
 
-// 3. "Protect main" branch ruleset modeled directly on SSHBay/sshbay ruleset 28229585.
+// 5. "Protect main" branch ruleset modeled directly on SSHBay/sshbay ruleset 28229585.
 const protectMainPayload = {
 	name: 'Protect main',
 	target: 'branch',
@@ -146,7 +227,7 @@ const protectMainPayload = {
 
 upsertRuleset(protectMainPayload);
 
-// 4. "Protect release tags" ruleset so published Obsidian semver tags cannot be overwritten or deleted.
+// 6. "Protect release tags" ruleset so published Obsidian semver tags cannot be overwritten or deleted.
 const protectTagsPayload = {
 	name: 'Protect release tags',
 	target: 'tag',

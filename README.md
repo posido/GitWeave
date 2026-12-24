@@ -1,4 +1,41 @@
-# GitWeave
+<div align="center">
+
+<p>
+  <img src="docs/assets/logo.png" alt="GitWeave logo" width="96" height="96" />
+</p>
+
+<h1>GitWeave</h1>
+
+<p><strong>Atomic multi-forge Git sync for Obsidian desktop and mobile over pure HTTPS.</strong></p>
+
+<p>
+  <a href="#setup">Quickstart</a> &middot;
+  <a href="#features">Features</a> &middot;
+  <a href="#permissions-and-network-disclosures">Security &amp; Scorecard</a> &middot;
+  <a href="SECURITY.md">Security Policy</a> &middot;
+  <a href="https://github.com/sponsors/posido">Sponsor</a>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/Obsidian-1.13%2B-7c3aed?logo=obsidian&logoColor=white" alt="Obsidian 1.13+" />
+  <img src="https://img.shields.io/badge/Desktop_%26_Mobile-HTTPS_only-2563eb" alt="Desktop and Mobile" />
+  <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white" alt="TypeScript strict" />
+  <img src="https://img.shields.io/badge/Runtime_Deps-0-0f172a" alt="Zero runtime dependencies" />
+  <img src="https://img.shields.io/badge/Scorecard-0_Cautions-22c55e" alt="0 Scorecard Cautions" />
+  <a href="https://github.com/posido/gitweave/actions/workflows/ci.yml"><img src="https://github.com/posido/gitweave/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/posido/gitweave/actions/workflows/codeql.yml"><img src="https://github.com/posido/gitweave/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2563eb" alt="MIT License" /></a>
+  <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-38d591" alt="PRs welcome" /></a>
+  <a href="https://github.com/sponsors/posido"><img src="https://img.shields.io/badge/Sponsor-posido-db61a2?logo=githubsponsors&logoColor=white" alt="Sponsor posido" /></a>
+</p>
+
+<p>
+  <img height="32" src="https://img.shields.io/badge/GitHub-Git_Data_API-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub Git Data API" />&nbsp;&nbsp;
+  <img height="32" src="https://img.shields.io/badge/GitLab-Commits_API-fc6d26?style=for-the-badge&logo=gitlab&logoColor=white" alt="GitLab Commits API" />&nbsp;&nbsp;
+  <img height="32" src="https://img.shields.io/badge/Forgejo_%2F_Gitea-Batch_API-609926?style=for-the-badge&logo=forgejo&logoColor=white" alt="Forgejo and Gitea Batch API" />
+</p>
+
+</div>
 
 GitWeave syncs your entire Obsidian vault or selected folders with GitHub, GitLab, and Forgejo/Gitea repositories over HTTPS. It works on desktop and mobile with zero local `git` binary, zero external runtime dependencies, and zero shell or raw filesystem access.
 
