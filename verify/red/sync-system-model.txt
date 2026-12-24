@@ -1,0 +1,25 @@
+# made by 100x verify mutate
+# command: node scripts/verify/system.check.mjs
+# defect: src/sync/reconciler.ts:296 number: 0 becomes 1
+# exit: 1
+# digest: 98f10458ea4cd6b8
+FAIL  sync-system-model. a planted defect made the check fail at src/sync/reconciler.ts:296: number: 0 becomes 1 (exit 1)
+Model gitweave end-to-end privacy + reconciler + journal system model. 10 states, 7 transitions, deepest path 2.
+Exhaustive. Every reachable state was visited.
+  assumes Combines real frontmatter-gate, secret-scanner, reconciler, and journal modules across clean, secret, and private notes
+  assumes Models normal commit completion and mid-upload mobile interruption recovery
+FAIL  inv:unsafe-notes-never-commit. it is false (and 2 more). Steps: plan.
+pass  inv:terminal-always-safe-journal. 10 states checked, exhaustive
+pass  guard:plan. 10 cases agree with implementation, exhaustive
+FAIL  post:plan. unexpected stage after plan. Steps: plan.
+pass  pinned:plan. stage, pushCount, journalPhase pinned (sampled against up to 12 values)
+pass  guard:commitSuccess. 10 cases agree with implementation, exhaustive
+pass  post:commitSuccess. 2 transitions checked, exhaustive
+pass  pinned:commitSuccess. stage, journalPhase pinned (sampled against up to 9 values)
+pass  guard:crashDuringUpload. 10 cases agree with implementation, exhaustive
+pass  post:crashDuringUpload. 2 transitions checked, exhaustive
+pass  pinned:crashDuringUpload. stage, journalPhase pinned (sampled against up to 9 values)
+pass  pure. no apply changed its input
+pass  deadlock. every state has a step or is terminal, exhaustive
+pass  coverage. 3 of 3 steps reached, exhaustive
+pass  live:system-always-reaches-safe-end. holds from 5 states under strong fairness, exhaustive

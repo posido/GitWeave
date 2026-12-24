@@ -1,0 +1,67 @@
+ts	id	event	commit	hash	note	result
+2026-12-24T06:35:41Z	reconciler-safety	add	no-commit	d9a456c05281e2b2	Diverged edits never silently overwrite, missing local folder aborts before remote delete, and direction/staging limits hold	unchecked
+2026-12-24T06:35:41Z	privacy-secret-gate	add	no-commit	0b556b826c30a8dc	Excluded frontmatter notes, private blocks, and real secrets never leak into outbound content and previews stay redacted	unchecked
+2026-12-24T06:35:42Z	journal-recovery	add	no-commit	464d2a848718d3ec	Crash-safe journal enforces snapshot/commit preconditions and every interrupted run deterministically settles to checkpointed or rolled_back	unchecked
+2026-12-24T06:35:42Z	sync-system-model	add	no-commit	fc85a2ff0dc650f4	End-to-end privacy, reconciler, and journal seam prevents unsafe notes from reaching remote commit and recovers cleanly after crashes	unchecked
+2026-12-24T06:35:42Z	reconciler-safety	run	no-commit	d9a456c05281e2b2	exit 0, 0.2 s	holds
+2026-12-24T06:35:42Z	privacy-secret-gate	run	no-commit	0b556b826c30a8dc	exit 0, 0.1 s	holds
+2026-12-24T06:35:42Z	journal-recovery	run	no-commit	464d2a848718d3ec	exit 0, 0.1 s	holds
+2026-12-24T06:35:43Z	sync-system-model	run	no-commit	fc85a2ff0dc650f4	exit 0, 0.1 s	holds
+2026-12-24T06:35:52Z	reconciler-safety	mutate	no-commit	d9a456c05281e2b2	killed 20, survived 20, invalid 0. 40 planted of 511 possible, seed 1. Report in verify/mutation/reconciler-safety.txt	killed 20 of 40
+2026-12-24T06:36:01Z	privacy-secret-gate	mutate	no-commit	0b556b826c30a8dc	killed 11, survived 29, invalid 0. 40 planted of 374 possible, seed 1. Report in verify/mutation/privacy-secret-gate.txt	killed 11 of 40
+2026-12-24T06:36:09Z	journal-recovery	mutate	no-commit	464d2a848718d3ec	killed 24, survived 16, invalid 0. 40 planted of 379 possible, seed 1. Report in verify/mutation/journal-recovery.txt	killed 24 of 40
+2026-12-24T06:36:17Z	sync-system-model	mutate	no-commit	fc85a2ff0dc650f4	killed 4, survived 36, invalid 0. 40 planted of 1264 possible, seed 1. Report in verify/mutation/sync-system-model.txt	killed 4 of 40
+2026-12-24T06:48:49Z	waived-src-types-ts	waive	no-commit		TypeScript interface definitions only, no runtime logic	waived
+2026-12-24T06:48:49Z	waived-src-i18n-en-ts	waive	no-commit		English UI copy dictionary checked by eslint sentence-case rule	waived
+2026-12-24T06:48:50Z	waived-src-i18n-de-ts	waive	no-commit		German UI copy dictionary checked against vermenschlichen	waived
+2026-12-24T06:48:50Z	waived-src-i18n-index-ts	waive	no-commit		Locale lookup glue backed by Obsidian getLanguage	waived
+2026-12-24T06:48:50Z	waived-src-ui-account-modal-ts	waive	no-commit		Obsidian modal UI form glue	waived
+2026-12-24T06:48:51Z	waived-src-ui-conflict-modal-ts	waive	no-commit		Obsidian conflict resolution UI modal	waived
+2026-12-24T06:48:51Z	waived-src-ui-dry-run-modal-ts	waive	no-commit		Obsidian dry-run plan and diff presentation modal	waived
+2026-12-24T06:48:52Z	waived-src-ui-mapping-modal-ts	waive	no-commit		Obsidian folder mapping configuration modal	waived
+2026-12-24T06:48:52Z	waived-src-ui-secret-guard-modal-ts	waive	no-commit		Obsidian secret-guard alert UI modal	waived
+2026-12-24T06:48:52Z	waived-src-ui-source-control-view-ts	waive	no-commit		Obsidian sidebar ItemView UI presentation	waived
+2026-12-24T06:48:53Z	waived-src-ui-status-bar-ts	waive	no-commit		Obsidian desktop status bar indicator UI	waived
+2026-12-24T06:48:53Z	waived-src-ui-time-machine-modal-ts	waive	no-commit		Obsidian note history presentation modal	waived
+2026-12-24T06:48:54Z	waived-src-settings-ts	waive	no-commit		Obsidian 1.13 declarative PluginSettingTab schema and UI binding	waived
+2026-12-24T06:48:54Z	waived-src-main-ts	waive	no-commit		Obsidian plugin lifecycle, commands, and event wiring glue	waived
+2026-12-24T06:48:54Z	waived-src-util-encoding-ts	waive	no-commit		WebCrypto SHA and Obsidian Base64 codec wrapper tested in Vitest	waived
+2026-12-24T06:48:55Z	waived-src-util-paths-ts	waive	no-commit		POSIX path normalization and glob matching tested in Vitest and reconciler model	waived
+2026-12-24T06:48:55Z	waived-src-util-settings-healer-ts	waive	no-commit		Untrusted settings sanitizer tested in Vitest	waived
+2026-12-24T06:48:55Z	waived-src-crypto-e2ee-ts	waive	no-commit		WebCrypto PBKDF2 and AES-256-GCM wrapper tested in tests/e2ee.test.ts	waived
+2026-12-24T06:48:56Z	waived-src-merge-diff-ts	waive	no-commit		Myers line diff algorithm tested in tests/three-way-merge.test.ts	waived
+2026-12-24T06:48:56Z	waived-src-merge-three-way-ts	waive	no-commit		3-way line merge tested in tests/three-way-merge.test.ts	waived
+2026-12-24T06:48:57Z	waived-src-transforms-markdown-pipeline-ts	waive	no-commit		Markdown link and asset rewrite pipeline tested in tests/markdown-pipeline.test.ts	waived
+2026-12-24T06:48:57Z	waived-src-providers-provider-ts	waive	no-commit		Provider TypeScript interface contracts only	waived
+2026-12-24T06:48:57Z	waived-src-providers-http-ts	waive	no-commit		Obsidian requestUrl HTTP transport and retry wrapper tested in tests/providers.test.ts	waived
+2026-12-24T06:48:58Z	waived-src-providers-github-ts	waive	no-commit		GitHub REST/Git Data API adapter tested in tests/providers.test.ts	waived
+2026-12-24T06:48:58Z	waived-src-providers-gitlab-ts	waive	no-commit		GitLab REST v4 API adapter tested in tests/providers.test.ts	waived
+2026-12-24T06:48:58Z	waived-src-providers-forgejo-ts	waive	no-commit		Forgejo/Gitea REST v1 API adapter tested in tests/providers.test.ts	waived
+2026-12-24T06:48:59Z	waived-src-providers-factory-ts	waive	no-commit		Provider instantiation switch glue	waived
+2026-12-24T06:48:59Z	waived-src-sync-snapshots-ts	waive	no-commit		Obsidian VaultStorageAdapter and backup snapshot I/O tested in tests/engine-integration.test.ts	waived
+2026-12-24T06:48:59Z	waived-src-sync-engine-ts	waive	no-commit		Async I/O sync orchestrator over formally verified reconciler, privacy gate, and journal; tested in tests/engine-integration.test.ts	waived
+2026-12-24T06:49:00Z	waived-scripts-audit-scorecard-mjs	waive	no-commit		Build-time CI audit script, not shipped plugin code	waived
+2026-12-24T06:49:00Z	waived-scripts-preview-server-mjs	waive	no-commit		Local visual preview workbench server for 100x shots	waived
+2026-12-24T06:49:00Z	waived-scripts-verify-run-engine-mjs	waive	no-commit		Explicit-state model checker runner	waived
+2026-12-24T06:49:00Z	waived-scripts-verify-run-all-mjs	waive	no-commit		Formal property verification aggregator script	waived
+2026-12-24T06:49:01Z	waived-scripts-verify-reconciler-check-mjs	waive	no-commit		Formal model check script itself	waived
+2026-12-24T06:49:01Z	waived-scripts-verify-privacy-check-mjs	waive	no-commit		Formal model check script itself	waived
+2026-12-24T06:49:01Z	waived-scripts-verify-journal-check-mjs	waive	no-commit		Formal model check script itself	waived
+2026-12-24T06:49:02Z	waived-scripts-verify-system-check-mjs	waive	no-commit		Formal model check script itself	waived
+2026-12-24T07:17:45Z	waived-scripts-configure-branch-protection-mjs	waive	no-commit		GitHub repository ruleset configuration CLI script, not shipped plugin code	waived
+2026-12-24T07:17:58Z	reconciler-safety	run	no-commit	debfbe39e1774b70	exit 0, 0.2 s	holds
+2026-12-24T07:17:59Z	privacy-secret-gate	run	no-commit	c5a82863e5fcac15	exit 0, 0.2 s	holds
+2026-12-24T07:17:59Z	journal-recovery	run	no-commit	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T07:17:59Z	sync-system-model	run	no-commit	beefdf7e2683946a	exit 0, 0.2 s	holds
+2026-12-24T07:18:12Z	reconciler-safety	mutate	no-commit	debfbe39e1774b70	killed 19, survived 21, invalid 0. 40 planted of 532 possible, seed 1. Report in verify/mutation/reconciler-safety.txt	killed 19 of 40
+2026-12-24T07:18:23Z	privacy-secret-gate	mutate	no-commit	c5a82863e5fcac15	killed 9, survived 31, invalid 0. 40 planted of 361 possible, seed 1. Report in verify/mutation/privacy-secret-gate.txt	killed 9 of 40
+2026-12-24T07:18:33Z	journal-recovery	mutate	no-commit	6261242af5c241f4	killed 26, survived 14, invalid 0. 40 planted of 362 possible, seed 1. Report in verify/mutation/journal-recovery.txt	killed 26 of 40
+2026-12-24T07:18:44Z	sync-system-model	mutate	no-commit	beefdf7e2683946a	killed 3, survived 37, invalid 0. 40 planted of 1255 possible, seed 1. Report in verify/mutation/sync-system-model.txt	killed 3 of 40
+2026-12-24T07:20:39Z	reconciler-safety	run	no-commit	debfbe39e1774b70	exit 0, 0.2 s	holds
+2026-12-24T07:20:39Z	privacy-secret-gate	run	no-commit	c5a82863e5fcac15	exit 0, 0.2 s	holds
+2026-12-24T07:20:39Z	journal-recovery	run	no-commit	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T07:20:39Z	sync-system-model	run	no-commit	beefdf7e2683946a	exit 0, 0.2 s	holds
+2026-12-24T07:20:39Z	reconciler-safety	sync	no-commit	debfbe39e1774b70	Verified C3 raw path check, H6 unstaged-before-secret order, and computePlanSummary	holds
+2026-12-24T07:20:40Z	privacy-secret-gate	sync	no-commit	c5a82863e5fcac15	Verified H6 prefixed/JSON/PGP secret rules and H7 BOM/nested YAML/fence-length parsing	holds
+2026-12-24T07:20:40Z	journal-recovery	sync	no-commit	6261242af5c241f4	Verified H5 recovery from committing_remote/opening_pr to terminal rolled_back	holds
+2026-12-24T07:20:40Z	sync-system-model	sync	no-commit	beefdf7e2683946a	Verified end-to-end privacy, reconciler, and journal seam	holds

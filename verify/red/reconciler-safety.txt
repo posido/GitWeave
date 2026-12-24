@@ -1,0 +1,22 @@
+# made by 100x verify mutate
+# command: node scripts/verify/reconciler.check.mjs
+# defect: src/sync/reconciler.ts:117 compare: === becomes !==
+# exit: 1
+# digest: d72aca81f1722677
+FAIL  reconciler-safety. a planted defect made the check fail at src/sync/reconciler.ts:117: compare: === becomes !== (exit 1)
+Model gitweave 3-tree reconciler safety. 288 states, 144 transitions, deepest path 1.
+Exhaustive. Every reachable state was visited.
+  assumes Single representative Markdown note across base {none, v1} and local/remote {none, v1, v2} states
+  assumes Exhaustive over all 3 directions, folder existence flags, and staging flags
+  assumes Rename matching and binary merge rules are tested additionally in Vitest unit suites
+pass  inv:no-silent-overwrite-on-divergence. 288 states checked, exhaustive
+pass  inv:missing-folder-never-wipes-remote. 288 states checked, exhaustive
+pass  inv:direction-isolation. 288 states checked, exhaustive
+pass  inv:unstaged-never-pushes. 288 states checked, exhaustive
+pass  guard:reconcile. 288 cases agree with implementation, exhaustive
+FAIL  post:reconcile. opKind mismatch for {"evaluated":false,"base":"v1","local":"v1","remote":"none","direction":"push-only","folderExists":true,"staged":true,"abortCode":"none","opKind":"none"}. Steps: reconcile.
+pass  pinned:reconcile. evaluated, opKind, abortCode pinned (sampled against up to 19 values)
+pass  pure. no apply changed its input
+pass  deadlock. every state has a step or is terminal, exhaustive
+pass  coverage. 1 of 1 steps reached, exhaustive
+pass  live:every-plan-terminates. holds from 144 states under strong fairness, exhaustive

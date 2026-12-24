@@ -1,0 +1,73 @@
+import { Modal, type App } from 'obsidian';
+import type { LocalePreference, SecretFinding } from '../types';
+import { translate } from '../i18n';
+
+export interface SecretGuardModalOptions {
+	app: App;
+	locale: LocalePreference;
+	findings: SecretFinding[];
+	auditOnly?: boolean;
+	onOverrideOnce?: () => Promise<void>;
+}
+
+export class SecretGuardModal extends Modal {
+	private readonly opts: SecretGuardModalOptions;
+
+	constructor(opts: SecretGuardModalOptions) {
+		super(opts.app);
+		this.opts = opts;
+	}
+
+	onOpen(): void {
+		const { contentEl } = this;
+		const { locale, findings, auditOnly } = this.opts;
+		contentEl.empty();
+		contentEl.addClass('gitweave-modal');
+
+		const banner = contentEl.createDiv({ cls: 'gitweave-alert is-danger' });
+		banner.createDiv({
+			cls: 'gitweave-alert-title',
+			text: translate(locale, auditOnly ? 'secretAuditTitle' : 'secretTitle'),
+		});
+		banner.createDiv({
+			text: translate(locale, auditOnly ? 'secretAuditDesc' : 'secretDesc'),
+		});
+
+		const list = contentEl.createDiv({ cls: 'gitweave-secret-list' });
+		for (const finding of findings) {
+			const row = list.createDiv({ cls: 'gitweave-secret-row' });
+			row.createDiv({
+				cls: 'gitweave-secret-line',
+				text: translate(locale, 'secretLineInfo', {
+					path: finding.path,
+					line: finding.line,
+					rule: finding.ruleLabel,
+					preview: finding.redactedPreview,
+				}),
+			});
+		}
+
+		const footer = contentEl.createDiv({ cls: 'gitweave-modal-footer' });
+		const cancelBtn = footer.createEl('button', {
+			cls: 'mod-cta',
+			text: translate(locale, auditOnly ? 'secretClose' : 'secretCancel'),
+		});
+		cancelBtn.addEventListener('click', () => this.close());
+
+		if (!auditOnly && this.opts.onOverrideOnce) {
+			const overrideHandler = this.opts.onOverrideOnce;
+			const overrideBtn = footer.createEl('button', {
+				cls: 'mod-warning',
+				text: translate(locale, 'secretOverride'),
+			});
+			overrideBtn.addEventListener('click', () => {
+				this.close();
+				void overrideHandler();
+			});
+		}
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
+	}
+}

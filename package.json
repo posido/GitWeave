@@ -1,0 +1,46 @@
+{
+  "name": "gitweave",
+  "version": "0.1.0",
+  "description": "Sync vault folders or your entire vault with GitHub, GitLab, and Forgejo repositories using atomic commits, secret scanning, visual diffs, and note history.",
+  "main": "main.js",
+  "type": "module",
+  "license": "MIT",
+  "author": "posido",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/posido/gitweave.git"
+  },
+  "funding": {
+    "type": "github",
+    "url": "https://github.com/sponsors/posido"
+  },
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc --noEmit --skipLibCheck && node esbuild.config.mjs production",
+    "lint": "eslint . --max-warnings=0",
+    "lint:css": "stylelint \"styles.css\" --max-warnings=0",
+    "test": "vitest run",
+    "audit:scorecard": "node scripts/audit-scorecard.mjs",
+    "verify:properties": "node scripts/verify/run-all.mjs",
+    "preview": "node scripts/preview/server.mjs",
+    "repo:protect": "node scripts/configure-branch-protection.mjs",
+    "check": "npm run lint && npm run lint:css && npm test && npm run build && npm run audit:scorecard && npm run verify:properties"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.17",
+    "esbuild": "0.28.2",
+    "eslint": "^10.17.0",
+    "eslint-plugin-obsidianmd": "^0.6.0",
+    "globals": "^17.6.0",
+    "jiti": "^2.6.1",
+    "obsidian": "^1.16.0",
+    "stylelint": "^17.0.0",
+    "stylelint-config-obsidianmd": "^0.1.0",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.59.1",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "minimatch": "^11.0.22"
+  }
+}

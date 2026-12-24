@@ -1,0 +1,40 @@
+# made by 100x verify mutate
+# command: node scripts/verify/journal.check.mjs
+# defect: src/sync/journal.ts:11 word: 'uploading_blobs' becomes 'restore-snapshot'
+# exit: 1
+# digest: 81f06e38ee2759a2
+FAIL  journal-recovery. a planted defect made the check fail at src/sync/journal.ts:11: word: 'uploading_blobs' becomes 'restore-snapshot' (exit 1)
+Model gitweave crash-safe sync journal state machine. 8 states, 13 transitions, deepest path 2.
+Exhaustive. Every reachable state was visited.
+  assumes Single active journal entry per sync transaction without concurrent writers
+  assumes Every recovery or completion transition stays enabled until taken (strong fairness)
+pass  inv:applying-local-requires-snapshot. 8 states checked, exhaustive
+pass  inv:opening-pr-requires-commit-sha. 8 states checked, exhaustive
+FAIL  guard:uploadBlobs. the model allows uploadBlobs but the implementation refused it: Invalid journal transition from "planned" to "uploading_blobs".. Steps: uploadBlobs.
+pass  post:uploadBlobs. 0 transitions checked, exhaustive
+pass  pinned:uploadBlobs. step never ran
+pass  guard:commitRemote. 8 cases agree with implementation, exhaustive
+pass  post:commitRemote. 0 transitions checked, exhaustive
+pass  pinned:commitRemote. step never ran
+pass  guard:openPr. 8 cases agree with implementation, exhaustive
+pass  post:openPr. 0 transitions checked, exhaustive
+pass  pinned:openPr. step never ran
+pass  guard:applyLocalWithSnapshot. 8 cases agree with implementation, exhaustive
+pass  post:applyLocalWithSnapshot. 3 transitions checked, exhaustive
+pass  pinned:applyLocalWithSnapshot. phase, hasSnapshot pinned (sampled against up to 9 values)
+pass  guard:applyLocalWithoutSnapshotForbidden. 8 cases agree with implementation, exhaustive
+pass  post:applyLocalWithoutSnapshotForbidden. 0 transitions checked, exhaustive
+pass  pinned:applyLocalWithoutSnapshotForbidden. step never ran
+pass  guard:checkpoint. 8 cases agree with implementation, exhaustive
+pass  post:checkpoint. 4 transitions checked, exhaustive
+pass  pinned:checkpoint. phase pinned (sampled against up to 8 values)
+pass  guard:fail. 8 cases agree with implementation, exhaustive
+pass  post:fail. 2 transitions checked, exhaustive
+pass  pinned:fail. phase pinned (sampled against up to 8 values)
+pass  guard:recover. 8 cases agree with implementation, exhaustive
+pass  post:recover. 4 transitions checked, exhaustive
+pass  pinned:recover. phase pinned (sampled against up to 7 values)
+pass  pure. no apply changed its input
+pass  deadlock. every state has a step or is terminal, exhaustive
+FAIL  coverage. steps never possible: uploadBlobs, commitRemote, openPr.
+pass  live:interrupted-run-reaches-safe-terminal. holds from 4 states under strong fairness, exhaustive

@@ -1,0 +1,173 @@
+import { spawnSync } from 'node:child_process';
+import process from 'node:process';
+
+const args = new Set(process.argv.slice(2));
+const ifSupported = args.has('--if-supported');
+const repoFlagIndex = process.argv.indexOf('--repo');
+const repo =
+	repoFlagIndex !== -1 && process.argv[repoFlagIndex + 1]
+		? process.argv[repoFlagIndex + 1]
+		: 'posido/gitweave';
+
+function runGhApi(method, endpoint, payload) {
+	const cliArgs = ['api', '-X', method, endpoint, '-H', 'Accept: application/vnd.github+json'];
+	if (payload !== undefined) {
+		cliArgs.push('--input', '-');
+	}
+	const result = spawnSync('gh', cliArgs, {
+		input: payload !== undefined ? JSON.stringify(payload) : undefined,
+		encoding: 'utf8',
+	});
+	return {
+		ok: result.status === 0,
+		status: result.status,
+		stdout: (result.stdout || '').trim(),
+		stderr: (result.stderr || '').trim(),
+	};
+}
+
+function isPlanGateError(output) {
+	return /Upgrade to GitHub Pro or make this repository public/i.test(output);
+}
+
+console.log(`Configuring repository settings and rulesets for ${repo} (modeled on SSHBay/sshbay ruleset 28229585)...`);
+
+// 1. Repository-level merge and branch hygiene settings (works on both private and public repos).
+const repoPatch = runGhApi('PATCH', `repos/${repo}`, {
+	allow_squash_merge: true,
+	allow_rebase_merge: true,
+	allow_merge_commit: true,
+	delete_branch_on_merge: true,
+	web_commit_signoff_required: false,
+});
+
+if (!repoPatch.ok) {
+	console.error(`FAIL  PATCH repos/${repo}: ${repoPatch.stderr || repoPatch.stdout}`);
+	process.exit(1);
+}
+console.log('PASS  Repository settings updated (delete_branch_on_merge=true, squash/rebase/merge aligned with SSHBay/sshbay).');
+
+// 2. Inspect existing rulesets for idempotent create/update.
+const existingRes = runGhApi('GET', `repos/${repo}/rulesets`);
+if (!existingRes.ok) {
+	const combined = `${existingRes.stderr}\n${existingRes.stdout}`;
+	if (ifSupported && isPlanGateError(combined)) {
+		console.log('DEFER Repository rulesets ("Protect main" and "Protect release tags"): GitHub Free blocks rulesets while repo is private (HTTP 403).');
+		console.log('      Run `npm run repo:protect` immediately after switching posido/gitweave to public.');
+		process.exit(0);
+	}
+	console.error(`FAIL  GET repos/${repo}/rulesets: ${combined}`);
+	process.exit(1);
+}
+
+let existingRulesets = [];
+try {
+	const parsed = JSON.parse(existingRes.stdout || '[]');
+	if (Array.isArray(parsed)) {
+		existingRulesets = parsed;
+	}
+} catch {
+	existingRulesets = [];
+}
+
+function upsertRuleset(payload) {
+	const match = existingRulesets.find((item) => item && item.name === payload.name);
+	const res =
+		match && typeof match.id === 'number'
+			? runGhApi('PUT', `repos/${repo}/rulesets/${match.id}`, payload)
+			: runGhApi('POST', `repos/${repo}/rulesets`, payload);
+	if (!res.ok) {
+		const combined = `${res.stderr}\n${res.stdout}`;
+		if (ifSupported && isPlanGateError(combined)) {
+			console.log(`DEFER Ruleset "${payload.name}": GitHub Free blocks rulesets while repo is private (HTTP 403).`);
+			return false;
+		}
+		console.error(`FAIL  Ruleset "${payload.name}": ${combined}`);
+		process.exit(1);
+	}
+	console.log(`PASS  Ruleset "${payload.name}" active.`);
+	return true;
+}
+
+// 3. "Protect main" branch ruleset modeled directly on SSHBay/sshbay ruleset 28229585.
+const protectMainPayload = {
+	name: 'Protect main',
+	target: 'branch',
+	enforcement: 'active',
+	bypass_actors: [],
+	conditions: {
+		ref_name: {
+			include: ['~DEFAULT_BRANCH'],
+			exclude: [],
+		},
+	},
+	rules: [
+		{ type: 'deletion' },
+		{ type: 'non_fast_forward' },
+		{
+			type: 'pull_request',
+			parameters: {
+				required_approving_review_count: 0,
+				dismiss_stale_reviews_on_push: true,
+				required_reviewers: [],
+				require_code_owner_review: false,
+				dismissal_restriction: { enabled: false, allowed_actors: [] },
+				require_last_push_approval: false,
+				required_review_thread_resolution: false,
+				require_extra_approval_for_unattributed_changes: true,
+				allowed_merge_methods: ['squash'],
+			},
+		},
+		{
+			type: 'required_status_checks',
+			parameters: {
+				strict_required_status_checks_policy: true,
+				do_not_enforce_on_create: false,
+				required_status_checks: [
+					{ context: 'verify', integration_id: 15368 },
+				],
+			},
+		},
+		{ type: 'required_linear_history' },
+		{
+			type: 'code_scanning',
+			parameters: {
+				code_scanning_tools: [
+					{
+						tool: 'CodeQL',
+						security_alerts_threshold: 'high_or_higher',
+						alerts_threshold: 'errors',
+					},
+				],
+			},
+		},
+	],
+};
+
+upsertRuleset(protectMainPayload);
+
+// 4. "Protect release tags" ruleset so published Obsidian semver tags cannot be overwritten or deleted.
+const protectTagsPayload = {
+	name: 'Protect release tags',
+	target: 'tag',
+	enforcement: 'active',
+	bypass_actors: [
+		{
+			actor_id: 5,
+			actor_type: 'RepositoryRole',
+			bypass_mode: 'always',
+		},
+	],
+	conditions: {
+		ref_name: {
+			include: ['refs/tags/[0-9]*'],
+			exclude: [],
+		},
+	},
+	rules: [
+		{ type: 'deletion' },
+		{ type: 'non_fast_forward' },
+	],
+};
+
+upsertRuleset(protectTagsPayload);

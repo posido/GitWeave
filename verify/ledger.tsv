@@ -1,0 +1,43 @@
+id	kind	property	covers	covers_hash	command	level	red	status	checked_at	commit	ran_hash
+reconciler-safety	invariant	Diverged edits never silently overwrite, missing local folder aborts before remote delete, and direction/staging limits hold	src/sync/reconciler.ts	debfbe39e1774b70	node scripts/verify/reconciler.check.mjs	exhaustive	verify/red/reconciler-safety.txt	holds	2026-12-24T07:20:39Z	no-commit	debfbe39e1774b70
+privacy-secret-gate	invariant	Excluded frontmatter notes, private blocks, and real secrets never leak into outbound content and previews stay redacted	src/privacy/frontmatter-gate.ts,src/privacy/secret-scanner.ts	c5a82863e5fcac15	node scripts/verify/privacy.check.mjs	exhaustive	verify/red/privacy-secret-gate.txt	holds	2026-12-24T07:20:39Z	no-commit	c5a82863e5fcac15
+journal-recovery	liveness	Crash-safe journal enforces snapshot/commit preconditions and every interrupted run deterministically settles to checkpointed or rolled_back	src/sync/journal.ts	6261242af5c241f4	node scripts/verify/journal.check.mjs	exhaustive	verify/red/journal-recovery.txt	holds	2026-12-24T07:20:39Z	no-commit	6261242af5c241f4
+sync-system-model	invariant	End-to-end privacy, reconciler, and journal seam prevents unsafe notes from reaching remote commit and recovers cleanly after crashes	src/privacy/frontmatter-gate.ts,src/privacy/secret-scanner.ts,src/sync/reconciler.ts,src/sync/journal.ts	beefdf7e2683946a	node scripts/verify/system.check.mjs	exhaustive	verify/red/sync-system-model.txt	holds	2026-12-24T07:20:39Z	no-commit	beefdf7e2683946a
+waived-src-types-ts	waived	TypeScript interface definitions only, no runtime logic	src/types.ts	fe0726fa8da15ebb				waived	2026-12-24T06:48:49Z	no-commit	
+waived-src-i18n-en-ts	waived	English UI copy dictionary checked by eslint sentence-case rule	src/i18n/en.ts	2fc83ec8a4bab5c7				waived	2026-12-24T06:48:49Z	no-commit	
+waived-src-i18n-de-ts	waived	German UI copy dictionary checked against vermenschlichen	src/i18n/de.ts	f3b43c852b83254b				waived	2026-12-24T06:48:50Z	no-commit	
+waived-src-i18n-index-ts	waived	Locale lookup glue backed by Obsidian getLanguage	src/i18n/index.ts	d6c9181705208f4f				waived	2026-12-24T06:48:50Z	no-commit	
+waived-src-ui-account-modal-ts	waived	Obsidian modal UI form glue	src/ui/account-modal.ts	f3f404acfbb92e42				waived	2026-12-24T06:48:50Z	no-commit	
+waived-src-ui-conflict-modal-ts	waived	Obsidian conflict resolution UI modal	src/ui/conflict-modal.ts	d79635060f978503				waived	2026-12-24T06:48:51Z	no-commit	
+waived-src-ui-dry-run-modal-ts	waived	Obsidian dry-run plan and diff presentation modal	src/ui/dry-run-modal.ts	5bc4c3c4ff590d18				waived	2026-12-24T06:48:51Z	no-commit	
+waived-src-ui-mapping-modal-ts	waived	Obsidian folder mapping configuration modal	src/ui/mapping-modal.ts	b6a5d461e0634ed3				waived	2026-12-24T06:48:52Z	no-commit	
+waived-src-ui-secret-guard-modal-ts	waived	Obsidian secret-guard alert UI modal	src/ui/secret-guard-modal.ts	ee8f719adbc15cf8				waived	2026-12-24T06:48:52Z	no-commit	
+waived-src-ui-source-control-view-ts	waived	Obsidian sidebar ItemView UI presentation	src/ui/source-control-view.ts	29b714fbf8685978				waived	2026-12-24T06:48:52Z	no-commit	
+waived-src-ui-status-bar-ts	waived	Obsidian desktop status bar indicator UI	src/ui/status-bar.ts	192a07f25d63be90				waived	2026-12-24T06:48:53Z	no-commit	
+waived-src-ui-time-machine-modal-ts	waived	Obsidian note history presentation modal	src/ui/time-machine-modal.ts	656071007ac51fb2				waived	2026-12-24T06:48:53Z	no-commit	
+waived-src-settings-ts	waived	Obsidian 1.13 declarative PluginSettingTab schema and UI binding	src/settings.ts	e8b6105a97934b19				waived	2026-12-24T06:48:54Z	no-commit	
+waived-src-main-ts	waived	Obsidian plugin lifecycle, commands, and event wiring glue	src/main.ts	c5f1babb93b57429				waived	2026-12-24T06:48:54Z	no-commit	
+waived-src-util-encoding-ts	waived	WebCrypto SHA and Obsidian Base64 codec wrapper tested in Vitest	src/util/encoding.ts	36730cb393b54cbc				waived	2026-12-24T06:48:54Z	no-commit	
+waived-src-util-paths-ts	waived	POSIX path normalization and glob matching tested in Vitest and reconciler model	src/util/paths.ts	fddf5e1562e33db1				waived	2026-12-24T06:48:55Z	no-commit	
+waived-src-util-settings-healer-ts	waived	Untrusted settings sanitizer tested in Vitest	src/util/settings-healer.ts	4742e11614bc7cd2				waived	2026-12-24T06:48:55Z	no-commit	
+waived-src-crypto-e2ee-ts	waived	WebCrypto PBKDF2 and AES-256-GCM wrapper tested in tests/e2ee.test.ts	src/crypto/e2ee.ts	fa6b37db11c04a75				waived	2026-12-24T06:48:55Z	no-commit	
+waived-src-merge-diff-ts	waived	Myers line diff algorithm tested in tests/three-way-merge.test.ts	src/merge/diff.ts	293d0d1da2c63ad4				waived	2026-12-24T06:48:56Z	no-commit	
+waived-src-merge-three-way-ts	waived	3-way line merge tested in tests/three-way-merge.test.ts	src/merge/three-way.ts	1d9f0da9c009f70f				waived	2026-12-24T06:48:56Z	no-commit	
+waived-src-transforms-markdown-pipeline-ts	waived	Markdown link and asset rewrite pipeline tested in tests/markdown-pipeline.test.ts	src/transforms/markdown-pipeline.ts	4563c2e3f11c404d				waived	2026-12-24T06:48:57Z	no-commit	
+waived-src-providers-provider-ts	waived	Provider TypeScript interface contracts only	src/providers/provider.ts	a7e2ab67d063d375				waived	2026-12-24T06:48:57Z	no-commit	
+waived-src-providers-http-ts	waived	Obsidian requestUrl HTTP transport and retry wrapper tested in tests/providers.test.ts	src/providers/http.ts	77d257943eb5954e				waived	2026-12-24T06:48:57Z	no-commit	
+waived-src-providers-github-ts	waived	GitHub REST/Git Data API adapter tested in tests/providers.test.ts	src/providers/github.ts	fa90fb636f30b8dc				waived	2026-12-24T06:48:58Z	no-commit	
+waived-src-providers-gitlab-ts	waived	GitLab REST v4 API adapter tested in tests/providers.test.ts	src/providers/gitlab.ts	581183bc142c1e72				waived	2026-12-24T06:48:58Z	no-commit	
+waived-src-providers-forgejo-ts	waived	Forgejo/Gitea REST v1 API adapter tested in tests/providers.test.ts	src/providers/forgejo.ts	5666bf4aefc9cd75				waived	2026-12-24T06:48:58Z	no-commit	
+waived-src-providers-factory-ts	waived	Provider instantiation switch glue	src/providers/factory.ts	8c7c7040b2287232				waived	2026-12-24T06:48:59Z	no-commit	
+waived-src-sync-snapshots-ts	waived	Obsidian VaultStorageAdapter and backup snapshot I/O tested in tests/engine-integration.test.ts	src/sync/snapshots.ts	b982502fcd79d8c5				waived	2026-12-24T06:48:59Z	no-commit	
+waived-src-sync-engine-ts	waived	Async I/O sync orchestrator over formally verified reconciler, privacy gate, and journal; tested in tests/engine-integration.test.ts	src/sync/engine.ts	aff170215fc8adad				waived	2026-12-24T06:48:59Z	no-commit	
+waived-scripts-audit-scorecard-mjs	waived	Build-time CI audit script, not shipped plugin code	scripts/audit-scorecard.mjs	494142ba74dd716f				waived	2026-12-24T06:49:00Z	no-commit	
+waived-scripts-preview-server-mjs	waived	Local visual preview workbench server for 100x shots	scripts/preview/server.mjs	0d071eaae35c27b5				waived	2026-12-24T06:49:00Z	no-commit	
+waived-scripts-verify-run-engine-mjs	waived	Explicit-state model checker runner	scripts/verify/run-engine.mjs	fe3e09818270e973				waived	2026-12-24T06:49:00Z	no-commit	
+waived-scripts-verify-run-all-mjs	waived	Formal property verification aggregator script	scripts/verify/run-all.mjs	addebe5710192f83				waived	2026-12-24T06:49:00Z	no-commit	
+waived-scripts-verify-reconciler-check-mjs	waived	Formal model check script itself	scripts/verify/reconciler.check.mjs	b40886c5ba8ccfb7				waived	2026-12-24T06:49:01Z	no-commit	
+waived-scripts-verify-privacy-check-mjs	waived	Formal model check script itself	scripts/verify/privacy.check.mjs	ebf0cdc1a22c3178				waived	2026-12-24T06:49:01Z	no-commit	
+waived-scripts-verify-journal-check-mjs	waived	Formal model check script itself	scripts/verify/journal.check.mjs	cbcc311c724cdac8				waived	2026-12-24T06:49:01Z	no-commit	
+waived-scripts-verify-system-check-mjs	waived	Formal model check script itself	scripts/verify/system.check.mjs	2ad44006ea1af399				waived	2026-12-24T06:49:02Z	no-commit	
+waived-scripts-configure-branch-protection-mjs	waived	GitHub repository ruleset configuration CLI script, not shipped plugin code	scripts/configure-branch-protection.mjs	b85c22220e2b247b				waived	2026-12-24T07:17:45Z	no-commit	

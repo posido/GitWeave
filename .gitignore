@@ -1,0 +1,8 @@
+node_modules/
+main.js
+.100x/
+coverage/
+.DS_Store
+*.log
+tmp/
+verify/mutation/

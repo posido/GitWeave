@@ -1,0 +1,587 @@
+.gitweave-status-bar {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	cursor: pointer;
+	padding: 0 6px;
+	border-radius: var(--radius-s);
+}
+
+.gitweave-status-bar:hover,
+.gitweave-status-bar:focus-visible {
+	background-color: var(--background-modifier-hover);
+}
+
+.gitweave-status-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background-color: var(--text-muted);
+}
+
+.gitweave-status-dot.is-ready,
+.gitweave-status-dot.is-synced {
+	background-color: var(--color-green);
+}
+
+.gitweave-status-dot.is-syncing {
+	background-color: var(--color-blue);
+}
+
+.gitweave-status-dot.is-action {
+	background-color: var(--color-orange);
+}
+
+.gitweave-status-dot.is-error {
+	background-color: var(--color-red);
+}
+
+.gitweave-status-dot.is-paused {
+	background-color: var(--text-faint);
+}
+
+.gitweave-sc-root {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 12px;
+}
+
+.gitweave-sc-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.gitweave-sc-title-row {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font-weight: var(--font-semibold);
+	font-size: var(--font-ui-medium);
+}
+
+.gitweave-sc-icon {
+	display: inline-flex;
+	color: var(--interactive-accent);
+}
+
+.gitweave-sc-selectors {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.gitweave-select {
+	width: 100%;
+	min-height: 36px;
+}
+
+.gitweave-sc-meta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	align-items: center;
+}
+
+.gitweave-branch-pill,
+.gitweave-e2ee-pill,
+.gitweave-guard-pill {
+	font-size: var(--font-ui-smaller);
+	padding: 2px 8px;
+	border-radius: var(--radius-s);
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-secondary);
+	color: var(--text-muted);
+}
+
+.gitweave-e2ee-pill {
+	border-color: var(--color-purple);
+	color: var(--color-purple);
+}
+
+.gitweave-guard-pill {
+	border-color: var(--color-green);
+	color: var(--color-green);
+}
+
+.gitweave-sc-commit-box {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.gitweave-commit-input {
+	width: 100%;
+	min-height: 36px;
+}
+
+.gitweave-pr-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+	cursor: pointer;
+}
+
+.gitweave-sc-actions {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 6px;
+}
+
+.gitweave-btn {
+	min-height: 36px;
+	white-space: nowrap;
+}
+
+.gitweave-section-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	font-size: var(--font-ui-smaller);
+	font-weight: var(--font-semibold);
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--text-muted);
+	border-bottom: 1px solid var(--background-modifier-border);
+	padding-bottom: 4px;
+}
+
+.gitweave-stage-tools {
+	display: inline-flex;
+	gap: 8px;
+}
+
+.gitweave-link-btn {
+	background: transparent;
+	border: none;
+	box-shadow: none;
+	color: var(--text-accent);
+	font-size: var(--font-ui-smaller);
+	padding: 0 4px;
+	cursor: pointer;
+}
+
+.gitweave-change-list,
+.gitweave-op-list,
+.gitweave-secret-list,
+.gitweave-log-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.gitweave-change-row,
+.gitweave-op-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 8px;
+	border-radius: var(--radius-s);
+	background-color: var(--background-secondary);
+}
+
+.gitweave-file-btn {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+	text-align: left;
+	background: transparent;
+	border: none;
+	box-shadow: none;
+	padding: 4px 0;
+	color: var(--text-normal);
+	cursor: pointer;
+}
+
+.gitweave-file-btn:hover {
+	color: var(--text-accent);
+}
+
+.gitweave-badge {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 48px;
+	padding: 2px 6px;
+	border-radius: var(--radius-s);
+	font-size: var(--font-ui-smaller);
+	font-weight: var(--font-semibold);
+	background-color: var(--background-modifier-border);
+	color: var(--text-normal);
+}
+
+.gitweave-badge.is-push-create,
+.gitweave-badge.is-pull-create {
+	background-color: color-mix(in srgb, var(--color-green) 20%, transparent);
+	color: var(--color-green);
+}
+
+.gitweave-badge.is-push-update,
+.gitweave-badge.is-pull-update,
+.gitweave-badge.is-push-rename,
+.gitweave-badge.is-pull-rename {
+	background-color: color-mix(in srgb, var(--color-blue) 20%, transparent);
+	color: var(--color-blue);
+}
+
+.gitweave-badge.is-push-delete,
+.gitweave-badge.is-pull-delete,
+.gitweave-badge.is-blocked-by-secret,
+.gitweave-badge.is-conflict {
+	background-color: color-mix(in srgb, var(--color-red) 20%, transparent);
+	color: var(--color-red);
+}
+
+.gitweave-badge.is-three-way-merge,
+.gitweave-badge.is-excluded-by-gate {
+	background-color: color-mix(in srgb, var(--color-orange) 20%, transparent);
+	color: var(--color-orange);
+}
+
+.gitweave-modal {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.gitweave-modal-wide {
+	min-width: 0;
+	width: 100%;
+}
+
+.gitweave-modal-title {
+	margin: 0;
+	font-size: var(--font-ui-large);
+}
+
+.gitweave-summary-bar {
+	padding: 8px 10px;
+	border-radius: var(--radius-s);
+	background-color: var(--background-secondary);
+	font-size: var(--font-ui-small);
+	color: var(--text-normal);
+}
+
+.gitweave-alert {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 10px 12px;
+	border-radius: var(--radius-s);
+	border: 1px solid var(--background-modifier-border);
+}
+
+.gitweave-alert.is-danger {
+	border-color: var(--color-red);
+	background-color: color-mix(in srgb, var(--color-red) 12%, transparent);
+}
+
+.gitweave-alert.is-warning {
+	border-color: var(--color-orange);
+	background-color: color-mix(in srgb, var(--color-orange) 12%, transparent);
+}
+
+.gitweave-alert-title {
+	font-weight: var(--font-semibold);
+}
+
+.gitweave-op-item {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	padding: 8px;
+}
+
+.gitweave-op-path {
+	flex: 1;
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-small);
+	word-break: break-all;
+}
+
+.gitweave-op-reason,
+.gitweave-muted {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.gitweave-empty-state {
+	padding: 14px 12px;
+	border-radius: var(--radius-s);
+	border: 1px dashed var(--background-modifier-border);
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	text-align: center;
+}
+
+.gitweave-inline-btn {
+	min-height: 28px;
+	padding: 2px 10px;
+}
+
+.gitweave-diff-container.is-hidden {
+	display: none;
+}
+
+.gitweave-diff-stats {
+	display: flex;
+	gap: 10px;
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+	margin-bottom: 6px;
+}
+
+.gitweave-diff-stat-add {
+	color: var(--color-green);
+}
+
+.gitweave-diff-stat-del {
+	color: var(--color-red);
+}
+
+.gitweave-diff-lines {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	max-height: 360px;
+	overflow: auto;
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+}
+
+.gitweave-diff-hunk-header {
+	padding: 4px 8px;
+	background-color: var(--background-secondary);
+	color: var(--text-muted);
+}
+
+.gitweave-diff-line {
+	display: flex;
+	gap: 8px;
+	padding: 2px 8px;
+	white-space: pre;
+}
+
+.gitweave-diff-line.is-add {
+	background-color: color-mix(in srgb, var(--color-green) 16%, transparent);
+}
+
+.gitweave-diff-line.is-remove {
+	background-color: color-mix(in srgb, var(--color-red) 16%, transparent);
+}
+
+.gitweave-diff-ln {
+	min-width: 28px;
+	text-align: right;
+	color: var(--text-faint);
+	user-select: none;
+}
+
+.gitweave-diff-prefix {
+	width: 12px;
+	user-select: none;
+}
+
+.gitweave-history-layout {
+	display: grid;
+	grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
+	gap: 12px;
+	min-height: 320px;
+}
+
+.gitweave-history-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	max-height: 440px;
+	overflow-y: auto;
+}
+
+.gitweave-commit-item {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	width: 100%;
+	height: auto;
+	text-align: left;
+	padding: 8px;
+	border-radius: var(--radius-s);
+	border: 1px solid var(--background-modifier-border);
+	background-color: transparent;
+	box-shadow: none;
+	cursor: pointer;
+}
+
+.gitweave-commit-item:hover,
+.gitweave-commit-item:focus-visible,
+.gitweave-commit-item.is-selected {
+	border-color: var(--interactive-accent);
+	background-color: var(--background-secondary);
+}
+
+.gitweave-commit-top {
+	display: flex;
+	justify-content: space-between;
+	font-size: var(--font-ui-smaller);
+	margin-bottom: 4px;
+}
+
+.gitweave-commit-sha {
+	font-family: var(--font-monospace);
+	color: var(--text-accent);
+}
+
+.gitweave-commit-date,
+.gitweave-commit-author {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.gitweave-commit-msg {
+	font-size: var(--font-ui-small);
+	font-weight: var(--font-medium);
+	margin-bottom: 2px;
+}
+
+.gitweave-history-preview {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+}
+
+.gitweave-history-meta {
+	display: flex;
+	gap: 10px;
+	align-items: center;
+	font-size: var(--font-ui-small);
+}
+
+.gitweave-history-actions,
+.gitweave-conflict-actions,
+.gitweave-modal-footer {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.gitweave-conflict-actions button.is-selected {
+	border-color: var(--interactive-accent);
+	color: var(--text-accent);
+}
+
+.gitweave-conflict-card {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	padding: 10px;
+}
+
+.gitweave-conflict-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.gitweave-conflict-editor {
+	width: 100%;
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-small);
+}
+
+.gitweave-secret-row {
+	padding: 8px;
+	border-radius: var(--radius-s);
+	background-color: var(--background-secondary);
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+	overflow-wrap: anywhere;
+}
+
+.gitweave-log-row {
+	display: flex;
+	gap: 8px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.gitweave-log-row.is-error {
+	color: var(--color-red);
+}
+
+.gitweave-log-row.is-warn {
+	color: var(--color-orange);
+}
+
+.gitweave-log-time {
+	font-family: var(--font-monospace);
+	flex-shrink: 0;
+}
+
+.gitweave-empty-card {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 16px;
+	border-radius: var(--radius-m);
+	border: 1px dashed var(--background-modifier-border);
+}
+
+.gitweave-empty-title {
+	font-weight: var(--font-semibold);
+}
+
+.gitweave-check-wrap {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+}
+
+.gitweave-recovery-btn {
+	align-self: flex-start;
+}
+
+@media (pointer: coarse), (width <= 1200px) {
+	.gitweave-select,
+	.gitweave-commit-input,
+	.gitweave-pr-toggle,
+	.gitweave-btn,
+	.gitweave-link-btn,
+	.gitweave-file-btn,
+	.gitweave-inline-btn,
+	.gitweave-modal-footer button,
+	.gitweave-history-actions button,
+	.gitweave-conflict-actions button {
+		min-height: 44px;
+	}
+
+	.gitweave-link-btn {
+		padding: 0 10px;
+	}
+
+	.gitweave-check-wrap {
+		min-width: 44px;
+		min-height: 44px;
+	}
+}
+
+@media (width <= 640px) {
+	.gitweave-sc-actions {
+		grid-template-columns: 1fr;
+	}
+
+	.gitweave-history-layout {
+		grid-template-columns: 1fr;
+	}
+}

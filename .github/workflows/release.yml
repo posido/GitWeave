@@ -1,0 +1,63 @@
+name: Release GitWeave plugin
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Use Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Verify release tag matches manifest, package, and versions
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const tag = (process.env.GITHUB_REF || "").replace(/^refs\/tags\//, "");
+            const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const versions = JSON.parse(fs.readFileSync("versions.json", "utf8"));
+            if (tag !== manifest.version || tag !== pkg.version) {
+              throw new Error(`Tag "${tag}" must match manifest.json ("${manifest.version}") and package.json ("${pkg.version}").`);
+            }
+            if (versions[tag] !== manifest.minAppVersion) {
+              throw new Error(`versions.json["${tag}"] ("${versions[tag]}") must match manifest.minAppVersion ("${manifest.minAppVersion}").`);
+            }
+          '
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full verification gates
+        run: npm run check
+
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            main.js
+            manifest.json
+            styles.css
+
+      - name: Create draft release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          gh release create "$tag" \
+            --title "$tag" \
+            --draft \
+            --generate-notes \
+            main.js manifest.json styles.css
