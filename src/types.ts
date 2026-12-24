@@ -62,6 +62,9 @@ export interface FolderMapping {
 	assetRemoteDir: string;
 	privacyGate: PrivacyGateConfig;
 	encryption: EncryptionConfig;
+	requirePrivateRepo: boolean;
+	requireSignedCommits: boolean;
+	trustedCommitAuthors: string[];
 }
 
 export interface TrackedFileState {
@@ -73,12 +76,19 @@ export interface TrackedFileState {
 	encrypted: boolean;
 }
 
+export interface DraftBranchFileState {
+	localPlainSha: string;
+	remoteBlobSha: string;
+}
+
 export interface TargetSyncState {
 	targetId: string;
 	lastCommitSha: string | null;
 	lastSyncedAt: string | null;
 	lastError: string | null;
 	files: Record<string, TrackedFileState>;
+	ownCommitShas?: string[];
+	draftBranches?: Record<string, Record<string, DraftBranchFileState>>;
 }
 
 export type JournalPhase =
@@ -114,6 +124,13 @@ export interface SecretFinding {
 	ruleId: string;
 	ruleLabel: string;
 	redactedPreview: string;
+}
+
+export interface OversizedFileEntry {
+	path: string;
+	vaultPath: string;
+	sizeBytes: number;
+	extension: string;
 }
 
 export interface PlannedOperation {
@@ -171,7 +188,13 @@ export interface GitWeavePersistedData {
 }
 
 export interface ReconcileAbort {
-	code: 'MISSING_LOCAL_FOLDER' | 'INVALID_PATH' | 'TARGET_DISABLED';
+	code:
+		| 'MISSING_LOCAL_FOLDER'
+		| 'INVALID_PATH'
+		| 'TARGET_DISABLED'
+		| 'PUBLIC_REPO_BLOCKED'
+		| 'UNVERIFIED_COMMIT'
+		| 'UNTRUSTED_COMMIT_AUTHOR';
 	message: string;
 }
 
@@ -183,6 +206,7 @@ export interface DryRunPlan {
 	remoteCommitSha: string | null;
 	operations: PlannedOperation[];
 	secretFindings: SecretFinding[];
+	oversizedFiles?: OversizedFileEntry[];
 	aborted: ReconcileAbort | null;
 	summary: {
 		pushCreates: number;

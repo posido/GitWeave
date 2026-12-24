@@ -1,16 +1,24 @@
 import type { PullRequestResult } from '../types';
 import { base64ToBytes, bytesToBase64 } from '../util/encoding';
 import { ForgeHttpClient, parseRateLimitRemaining, type HttpClientOptions } from './http';
-import type {
-	AtomicCommitRequest,
-	AtomicCommitResult,
-	ConnectionTestResult,
-	EnsurePullRequestParams,
-	FileCommitEntry,
-	GitForgeProvider,
-	RemoteBranchTree,
-	RemoteRepository,
-	RemoteTreeEntry,
+import {
+	validateRepositoryName,
+	type AtomicCommitRequest,
+	type AtomicCommitResult,
+	type BranchCommitDetail,
+	type CommitFileChange,
+	type ConnectionTestResult,
+	type CreateIssueParams,
+	type CreateRepositoryParams,
+	type EnsurePullRequestParams,
+	type FileCommitEntry,
+	type GitForgeProvider,
+	type NoteShareResult,
+	type RemoteBranchTree,
+	type RemoteIssue,
+	type RemoteRepository,
+	type RemoteTreeEntry,
+	type UpsertNoteShareParams,
 } from './provider';
 
 interface ForgejoUserResponse {
@@ -20,7 +28,7 @@ interface ForgejoUserResponse {
 interface ForgejoRepoResponse {
 	name: string;
 	full_name: string;
-	default_branch: string;
+	default_branch?: string;
 	private: boolean;
 	owner: { login: string };
 }
@@ -60,14 +68,71 @@ interface ForgejoPullResponse {
 interface ForgejoCommitListItem {
 	sha: string;
 	html_url: string;
+	author?: { login?: string } | null;
+	verification?: { verified?: boolean; reason?: string } | null;
+	files?: Array<{ filename: string; status?: string }> | null;
 	commit: {
 		message: string;
 		author?: { name?: string; date?: string };
+		verification?: { verified?: boolean; reason?: string } | null;
 	};
+}
+
+interface ForgejoIssueResponse {
+	number: number;
+	title: string;
+	body?: string | null;
+	state: string;
+	html_url: string;
+	updated_at?: string;
+	user?: { login?: string } | null;
+	labels?: Array<{ name?: string }>;
 }
 
 function encodePathSegments(path: string): string {
 	return path.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+}
+
+function mapForgejoCommit(item: ForgejoCommitListItem): FileCommitEntry {
+	const verification = item.verification ?? item.commit.verification;
+	return {
+		sha: item.sha,
+		shortSha: item.sha.slice(0, 7),
+		message: (item.commit.message.split('\n')[0] ?? '').trim(),
+		authorName: item.commit.author?.name ?? item.author?.login ?? 'Unknown',
+		authorUsername: item.author?.login,
+		dateIso: item.commit.author?.date ?? '',
+		url: item.html_url,
+		verified: verification?.verified === true,
+		verificationReason: verification?.reason,
+	};
+}
+
+function mapForgejoFileStatus(status?: string): CommitFileChange['status'] {
+	switch (status) {
+		case 'added':
+			return 'added';
+		case 'removed':
+		case 'deleted':
+			return 'removed';
+		case 'renamed':
+			return 'renamed';
+		default:
+			return 'modified';
+	}
+}
+
+function mapForgejoIssue(item: ForgejoIssueResponse): RemoteIssue {
+	return {
+		number: item.number,
+		title: item.title,
+		body: item.body ?? '',
+		state: item.state === 'closed' ? 'closed' : 'open',
+		labels: (item.labels ?? []).map((l) => l.name ?? '').filter((n) => n.length > 0),
+		url: item.html_url,
+		author: item.user?.login ?? 'Unknown',
+		updatedAt: item.updated_at ?? '',
+	};
 }
 
 export class ForgejoProvider implements GitForgeProvider {
@@ -107,9 +172,60 @@ export class ForgejoProvider implements GitForgeProvider {
 			owner: repo.owner.login,
 			name: repo.name,
 			fullName: repo.full_name,
-			defaultBranch: repo.default_branch,
-			isPrivate: repo.private,
+			defaultBranch: repo.default_branch || 'main',
+			isPrivate: Boolean(repo.private),
 		}));
+	}
+
+	async getRepositoryInfo(owner: string, repo: string): Promise<RemoteRepository> {
+		const res = await this.http.request<ForgejoRepoResponse>({
+			method: 'GET',
+			path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+			headers: this.authHeaders,
+		});
+		return {
+			owner: res.json.owner.login,
+			name: res.json.name,
+			fullName: res.json.full_name,
+			defaultBranch: res.json.default_branch || 'main',
+			isPrivate: Boolean(res.json.private),
+		};
+	}
+
+	async createRepository(params: CreateRepositoryParams): Promise<RemoteRepository> {
+		const safeName = validateRepositoryName(params.name);
+		const isPrivate = params.isPrivate ?? true;
+		const trimmedOwner = params.owner?.trim() ?? '';
+		let useOrg = false;
+		if (trimmedOwner.length > 0) {
+			const me = await this.http.request<ForgejoUserResponse>({
+				method: 'GET',
+				path: '/user',
+				headers: this.authHeaders,
+			});
+			useOrg = trimmedOwner.toLowerCase() !== me.json.login.toLowerCase();
+		}
+		const endpoint = useOrg ? `/orgs/${encodeURIComponent(trimmedOwner)}/repos` : '/user/repos';
+
+		const created = await this.http.request<ForgejoRepoResponse>({
+			method: 'POST',
+			path: endpoint,
+			headers: this.authHeaders,
+			body: {
+				name: safeName,
+				description: params.description?.trim() ?? '',
+				private: isPrivate,
+				auto_init: true,
+				default_branch: 'main',
+			},
+		});
+		return {
+			owner: created.json.owner.login,
+			name: created.json.name,
+			fullName: created.json.full_name,
+			defaultBranch: created.json.default_branch || 'main',
+			isPrivate: Boolean(created.json.private),
+		};
 	}
 
 	async listBranches(owner: string, repo: string): Promise<string[]> {
@@ -236,7 +352,6 @@ export class ForgejoProvider implements GitForgeProvider {
 			};
 		});
 
-		// Forgejo / Gitea 1.18+ atomic batch contents API
 		const batchRes = await this.http.request<ForgejoCommitResponse>({
 			method: 'POST',
 			path: `/repos/${encOwner}/${encRepo}/contents`,
@@ -258,7 +373,6 @@ export class ForgejoProvider implements GitForgeProvider {
 			};
 		}
 
-		// Graceful fallback for older Gitea < 1.18 servers
 		let lastCommitSha = params.baseCommitSha ?? '';
 		let branchArg = newBranch ? params.baseBranch : params.targetBranch;
 		let pendingNewBranch = newBranch;
@@ -375,14 +489,55 @@ export class ForgejoProvider implements GitForgeProvider {
 			path: `/repos/${encOwner}/${encRepo}/commits?${query}`,
 			headers: this.authHeaders,
 		});
-		return res.json.map((item) => ({
-			sha: item.sha,
-			shortSha: item.sha.slice(0, 7),
-			message: (item.commit.message.split('\n')[0] ?? '').trim(),
-			authorName: item.commit.author?.name ?? 'Unknown',
-			dateIso: item.commit.author?.date ?? '',
-			url: item.html_url,
-		}));
+		return res.json.map(mapForgejoCommit);
+	}
+
+	async listRecentBranchCommits(
+		owner: string,
+		repo: string,
+		branch: string,
+		options: { remotePath?: string; sinceIso?: string; limit?: number; includeFiles?: boolean } = {},
+	): Promise<BranchCommitDetail[]> {
+		const encOwner = encodeURIComponent(owner);
+		const encRepo = encodeURIComponent(repo);
+		const limit = Math.min(50, Math.max(1, options.limit ?? 20));
+		const queryParts = [`sha=${encodeURIComponent(branch)}`, `limit=${limit}`];
+		if (options.remotePath) {
+			queryParts.push(`path=${encodeURIComponent(options.remotePath)}`);
+		}
+		if (options.includeFiles === false) {
+			queryParts.push('files=false');
+		}
+		const res = await this.http.request<ForgejoCommitListItem[]>({
+			method: 'GET',
+			path: `/repos/${encOwner}/${encRepo}/commits?${queryParts.join('&')}`,
+			headers: this.authHeaders,
+			allowStatuses: [404, 409],
+		});
+		if (res.status === 404 || res.status === 409 || !Array.isArray(res.json)) {
+			return [];
+		}
+
+		const sinceMs = options.sinceIso ? Date.parse(options.sinceIso) : Number.NaN;
+		const includeFiles = options.includeFiles ?? true;
+		const out: BranchCommitDetail[] = [];
+		for (const item of res.json) {
+			const base = mapForgejoCommit(item);
+			if (Number.isFinite(sinceMs) && base.dateIso) {
+				const commitMs = Date.parse(base.dateIso);
+				if (Number.isFinite(commitMs) && commitMs < sinceMs) {
+					continue;
+				}
+			}
+			const files: CommitFileChange[] = includeFiles
+				? (item.files ?? []).map((f) => ({
+					path: f.filename,
+					status: mapForgejoFileStatus(f.status),
+				}))
+				: [];
+			out.push({ ...base, files });
+		}
+		return out;
 	}
 
 	async readFileAtCommit(
@@ -400,5 +555,61 @@ export class ForgejoProvider implements GitForgeProvider {
 			acceptRaw: true,
 		});
 		return new Uint8Array(res.arrayBuffer);
+	}
+
+	upsertNoteShare(_params: UpsertNoteShareParams): Promise<NoteShareResult> {
+		return Promise.reject(
+			new Error(
+				'Forgejo/Gitea REST v1 does not expose standalone gists or snippets. Select a GitHub or GitLab account to share individual notes.',
+			),
+		);
+	}
+
+	async listIssues(
+		owner: string,
+		repo: string,
+		state: 'open' | 'closed' | 'all' = 'open',
+		limit = 50,
+	): Promise<RemoteIssue[]> {
+		const encOwner = encodeURIComponent(owner);
+		const encRepo = encodeURIComponent(repo);
+		const res = await this.http.request<ForgejoIssueResponse[]>({
+			method: 'GET',
+			path: `/repos/${encOwner}/${encRepo}/issues?type=issues&state=${encodeURIComponent(state)}&limit=${Math.min(100, Math.max(1, limit))}`,
+			headers: this.authHeaders,
+		});
+		return res.json.map(mapForgejoIssue);
+	}
+
+	async createIssue(owner: string, repo: string, params: CreateIssueParams): Promise<RemoteIssue> {
+		const encOwner = encodeURIComponent(owner);
+		const encRepo = encodeURIComponent(repo);
+		const res = await this.http.request<ForgejoIssueResponse>({
+			method: 'POST',
+			path: `/repos/${encOwner}/${encRepo}/issues`,
+			headers: this.authHeaders,
+			body: {
+				title: params.title,
+				body: params.body,
+			},
+		});
+		return mapForgejoIssue(res.json);
+	}
+
+	async updateIssueState(
+		owner: string,
+		repo: string,
+		issueNumber: number,
+		state: 'open' | 'closed',
+	): Promise<RemoteIssue> {
+		const encOwner = encodeURIComponent(owner);
+		const encRepo = encodeURIComponent(repo);
+		const res = await this.http.request<ForgejoIssueResponse>({
+			method: 'PATCH',
+			path: `/repos/${encOwner}/${encRepo}/issues/${issueNumber}`,
+			headers: this.authHeaders,
+			body: { state },
+		});
+		return mapForgejoIssue(res.json);
 	}
 }

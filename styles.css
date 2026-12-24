@@ -242,6 +242,28 @@
 	color: var(--color-orange);
 }
 
+.gitweave-badge.is-oversized {
+	background-color: color-mix(in srgb, var(--color-purple) 20%, transparent);
+	color: var(--color-purple);
+}
+
+.gitweave-verified-pill {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 6px;
+	border-radius: var(--radius-s);
+	font-size: var(--font-ui-smaller);
+	font-weight: var(--font-semibold);
+	background-color: color-mix(in srgb, var(--color-green) 18%, transparent);
+	color: var(--color-green);
+}
+
+.gitweave-commit-top-left {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
 .gitweave-modal {
 	display: flex;
 	flex-direction: column;

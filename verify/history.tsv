@@ -65,3 +65,18 @@ ts	id	event	commit	hash	note	result
 2026-12-24T07:20:40Z	privacy-secret-gate	sync	no-commit	c5a82863e5fcac15	Verified H6 prefixed/JSON/PGP secret rules and H7 BOM/nested YAML/fence-length parsing	holds
 2026-12-24T07:20:40Z	journal-recovery	sync	no-commit	6261242af5c241f4	Verified H5 recovery from committing_remote/opening_pr to terminal rolled_back	holds
 2026-12-24T07:20:40Z	sync-system-model	sync	no-commit	beefdf7e2683946a	Verified end-to-end privacy, reconciler, and journal seam	holds
+2026-12-24T08:48:22Z	waived-src-changelog-changelog-generator-ts	waive	3fcaea8		Pure Markdown changelog formatter and writer tested in tests/features-v010.test.ts	waived
+2026-12-24T08:48:22Z	waived-src-issues-issue-sync-ts	waive	3fcaea8		Bidirectional issue note formatter and sync helper tested in tests/features-v010.test.ts	waived
+2026-12-24T08:48:23Z	waived-src-ui-create-repo-modal-ts	waive	3fcaea8		Obsidian private-first repository creation modal UI	waived
+2026-12-24T08:48:24Z	waived-src-ui-share-note-modal-ts	waive	3fcaea8		Obsidian private gist/snippet share modal UI	waived
+2026-12-24T08:48:24Z	waived-src-ui-changelog-modal-ts	waive	3fcaea8		Obsidian vault changelog generator modal UI	waived
+2026-12-24T08:48:24Z	waived-src-ui-issue-modal-ts	waive	3fcaea8		Obsidian repository issue create and sync modal UI	waived
+2026-12-24T08:48:25Z	waived-src-ui-large-file-modal-ts	waive	3fcaea8		Obsidian oversized file ignore assistant modal UI	waived
+2026-12-24T09:27:07Z	waived-src-util-markdown-sanitize-ts	waive	3fcaea8		Pure remote Markdown sanitizer tested in tests/features-v010.test.ts	waived
+2026-12-24T09:27:07Z	reconciler-safety	run	3fcaea8	3cb40c2b9b2478db	exit 0, 0.3 s	holds
+2026-12-24T09:27:07Z	privacy-secret-gate	run	3fcaea8	86b933fdca1e3b9a	exit 0, 0.2 s	holds
+2026-12-24T09:27:08Z	journal-recovery	run	3fcaea8	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T09:27:08Z	sync-system-model	run	3fcaea8	25c16f4ea135b1b9	exit 0, 0.3 s	holds
+2026-12-24T09:27:33Z	reconciler-safety	sync	3fcaea8	3cb40c2b9b2478db	Hardened pull branches against erasing private blocks and added remote-retention warnings on excluded notes; all 288 states still agree.	holds
+2026-12-24T09:27:34Z	privacy-secret-gate	sync	3fcaea8	86b933fdca1e3b9a	Rewrote stripPrivateBlocks as single-pass state machine blocking unclosed private blocks and tightened secret placeholder token matching; all 160 states hold.	holds
+2026-12-24T09:27:34Z	sync-system-model	sync	3fcaea8	25c16f4ea135b1b9	Verified end-to-end privacy, reconciler, and journal seam after OPUS and OpenRouter review fixes; all 8 states hold.	holds

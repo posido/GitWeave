@@ -66,18 +66,27 @@ const SECRET_RULES: readonly SecretRule[] = [
 	},
 ];
 
-const PLACEHOLDER_TOKENS = [
+const PLACEHOLDER_EXACT = new Set([
 	'example',
 	'placeholder',
 	'your_api_key',
 	'your-api-key',
 	'replace_me',
+	'replace-me',
 	'changeme',
 	'dummy',
 	'sample',
 	'redacted',
-	'xxxxxxxx',
-];
+]);
+
+const PLACEHOLDER_DELIMITED_WORDS = new Set([
+	'example',
+	'placeholder',
+	'changeme',
+	'dummy',
+	'sample',
+	'redacted',
+]);
 
 function shannonEntropy(input: string): number {
 	if (input.length === 0) {
@@ -97,12 +106,24 @@ function shannonEntropy(input: string): number {
 
 function isPlaceholderValue(value: string): boolean {
 	const lower = value.toLowerCase();
-	for (const marker of PLACEHOLDER_TOKENS) {
-		if (lower.includes(marker)) {
+	if (PLACEHOLDER_EXACT.has(lower)) {
+		return true;
+	}
+	if (/^(?:x+|0+|\*+|\.+)$/.test(lower)) {
+		return true;
+	}
+	// Match whole delimited segments (e.g. YOUR_API_KEY_EXAMPLE_PLACEHOLDER_123) without skipping real secrets containing substrings.
+	const parts = lower.split(/[^a-z0-9]+/).filter((part) => part.length > 0);
+	if (parts.length <= 1) {
+		return false;
+	}
+	for (const part of parts) {
+		if (PLACEHOLDER_DELIMITED_WORDS.has(part) || /^x{6,}$/.test(part)) {
 			return true;
 		}
 	}
-	return false;
+	const joined = parts.join('_');
+	return joined.includes('your_api_key') || joined.includes('replace_me');
 }
 
 export function redactSecret(rawValue: string): string {

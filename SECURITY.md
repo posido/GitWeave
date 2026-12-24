@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Report security vulnerabilities privately through GitHub Security Advisories on `posido/gitweave` instead of opening a public issue. This covers secret-scanner bypasses, E2EE cryptographic flaws, path traversal issues, and token exposure.
+Report security vulnerabilities privately through GitHub Security Advisories on `posido/GitWeave` instead of opening a public issue. This covers secret-scanner bypasses, E2EE cryptographic flaws, path traversal issues, and token exposure.
 
 Include:
 
@@ -14,6 +14,7 @@ Include:
 
 - GitWeave stores personal access tokens and E2EE passphrases per device in the operating system keychain via Obsidian `SecretStorage`, and scrubs tokens from HTTP error messages.
 - API requests require HTTPS (with optional explicit opt-in for `http://localhost`, `http://127.0.0.1`, or `http://[::1]` testing).
-- Client-side E2EE uses WebCrypto PBKDF2-SHA-256 (600,000 iterations) and AES-256-GCM with per-file random 96-bit IVs and relative file path AAD binding.
+- Client-side E2EE uses WebCrypto PBKDF2-SHA-256 (600,000 iterations) and AES-256-GCM with per-file random 96-bit IVs and relative file path AAD binding. File contents stay encrypted, while file paths, folder structure, and approximate blob sizes remain visible to the Git host.
+- Single-note sharing creates unlisted GitHub Secret Gists (readable with the link) or authenticated GitLab Private Snippets. Notes from E2EE-mapped folders require explicit plaintext confirmation first.
 - GitWeave validates every inbound remote path against path traversal before writing to the vault.
 - Production release workflows generate GitHub artifact provenance attestations (`actions/attest@v4`) for `main.js`, `manifest.json`, and `styles.css`.

@@ -1,5 +1,5 @@
 import { TFile, TFolder, normalizePath, type App } from 'obsidian';
-import { bytesToArrayBuffer, bytesToUtf8, utf8ToBytes } from '../util/encoding';
+import { bytesToArrayBuffer, bytesToUtf8, gitBlobSha1Hex, utf8ToBytes } from '../util/encoding';
 import { getParentDirectory, joinPosixPath, normalizePosixPath, stripPrefix } from '../util/paths';
 
 /**
@@ -31,6 +31,7 @@ export interface VaultStorageAdapter {
 interface SnapshotManifest {
 	existedBefore: string[];
 	createdTargets: string[];
+	writtenHashes?: Record<string, string>;
 }
 
 function walkFolderFiles(folder: TFolder, out: VaultFileEntry[]): void {
@@ -194,13 +195,51 @@ export async function createPreApplySnapshot(
 		}
 	}
 
-	const manifest: SnapshotManifest = { existedBefore, createdTargets };
+	const manifest: SnapshotManifest = { existedBefore, createdTargets, writtenHashes: {} };
 	await vault.writeBinary(
 		joinPosixPath(snapshotDir, SNAPSHOT_MANIFEST_NAME),
 		utf8ToBytes(JSON.stringify(manifest)),
 	);
 
 	return snapshotDir;
+}
+
+export async function recordSnapshotWrittenFile(
+	vault: VaultStorageAdapter,
+	snapshotDir: string,
+	relPath: string,
+	writtenSha: string,
+): Promise<void> {
+	const manifestPath = joinPosixPath(snapshotDir, SNAPSHOT_MANIFEST_NAME);
+	if (!vault.fileExists(manifestPath)) {
+		return;
+	}
+	let parsed: SnapshotManifest;
+	try {
+		const raw = bytesToUtf8(await vault.readBinary(manifestPath));
+		const obj = JSON.parse(raw) as Partial<SnapshotManifest>;
+		parsed = {
+			existedBefore: Array.isArray(obj.existedBefore) ? obj.existedBefore : [],
+			createdTargets: Array.isArray(obj.createdTargets) ? obj.createdTargets : [],
+			writtenHashes: obj.writtenHashes && typeof obj.writtenHashes === 'object' ? { ...obj.writtenHashes } : {},
+		};
+	} catch {
+		return;
+	}
+	const cleanRel = normalizePosixPath(relPath);
+	if (!cleanRel) return;
+	parsed.writtenHashes = { ...(parsed.writtenHashes ?? {}), [cleanRel]: writtenSha };
+	await vault.writeBinary(manifestPath, utf8ToBytes(JSON.stringify(parsed)));
+}
+
+function buildRecoveredSiblingPath(destPath: string): string {
+	const slash = destPath.lastIndexOf('/');
+	const dir = slash >= 0 ? destPath.slice(0, slash + 1) : '';
+	const name = slash >= 0 ? destPath.slice(slash + 1) : destPath;
+	const dot = name.lastIndexOf('.');
+	const stem = dot > 0 ? name.slice(0, dot) : name;
+	const ext = dot > 0 ? name.slice(dot) : '';
+	return `${dir}${stem}.recovered${ext}`;
 }
 
 export async function restoreSnapshot(
@@ -213,6 +252,7 @@ export async function restoreSnapshot(
 	}
 
 	let createdTargets: string[] = [];
+	let writtenHashes: Record<string, string> = {};
 	const manifestPath = joinPosixPath(snapshotDir, SNAPSHOT_MANIFEST_NAME);
 	if (vault.fileExists(manifestPath)) {
 		try {
@@ -221,8 +261,12 @@ export async function restoreSnapshot(
 			if (Array.isArray(parsed.createdTargets)) {
 				createdTargets = parsed.createdTargets.filter((p): p is string => typeof p === 'string');
 			}
+			if (parsed.writtenHashes && typeof parsed.writtenHashes === 'object') {
+				writtenHashes = parsed.writtenHashes;
+			}
 		} catch {
 			createdTargets = [];
+			writtenHashes = {};
 		}
 	}
 
@@ -235,14 +279,40 @@ export async function restoreSnapshot(
 		}
 		const data = await vault.readBinary(entry.path);
 		const destPath = joinPosixPath(localFolder, relPath);
+		const recordedWritten = writtenHashes[relPath];
+		if (recordedWritten && vault.fileExists(destPath)) {
+			const currentBytes = await vault.readBinary(destPath);
+			const currentSha = await gitBlobSha1Hex(currentBytes);
+			const backupSha = await gitBlobSha1Hex(data);
+			// Preserve newer user edits made after the crash by saving backup as a sibling copy.
+			if (currentSha !== recordedWritten && currentSha !== backupSha) {
+				let sibling = buildRecoveredSiblingPath(destPath);
+				let counter = 2;
+				while (vault.fileExists(sibling) && counter < 50) {
+					sibling = buildRecoveredSiblingPath(destPath).replace(/\.recovered(\.[^.]+)?$/, `.recovered-${counter}$1`);
+					counter += 1;
+				}
+				await vault.writeBinary(sibling, data);
+				restored += 1;
+				continue;
+			}
+		}
 		await vault.writeBinary(destPath, data);
 		restored += 1;
 	}
 
-	// Remove newly created/renamed targets that did not exist before the interrupted apply.
+	// Remove newly created/renamed targets only if they still match what GitWeave wrote.
 	for (const relPath of createdTargets) {
 		const destPath = joinPosixPath(localFolder, relPath);
 		if (vault.fileExists(destPath)) {
+			const recordedWritten = writtenHashes[relPath];
+			if (recordedWritten) {
+				const currentBytes = await vault.readBinary(destPath);
+				const currentSha = await gitBlobSha1Hex(currentBytes);
+				if (currentSha !== recordedWritten) {
+					continue;
+				}
+			}
 			await vault.trashFile(destPath);
 			restored += 1;
 		}
@@ -279,4 +349,30 @@ export async function pruneExpiredSnapshots(
 	}
 
 	return pruned;
+}
+
+export async function appendIgnoreRule(
+	vault: VaultStorageAdapter,
+	localFolder: string,
+	rawPattern: string,
+): Promise<{ filePath: string; added: boolean }> {
+	const pattern = rawPattern.trim();
+	if (!pattern) {
+		throw new Error('Ignore pattern must not be empty.');
+	}
+	const filePath = joinPosixPath(localFolder, IGNORE_FILE_NAME);
+	let existingLines: string[] = [];
+	if (vault.fileExists(filePath)) {
+		const raw = bytesToUtf8(await vault.readBinary(filePath));
+		existingLines = raw.replace(/\r\n/g, '\n').split('\n');
+	}
+	const alreadyPresent = existingLines.some((line) => line.trim() === pattern);
+	if (alreadyPresent) {
+		return { filePath, added: false };
+	}
+	const cleaned = existingLines.filter((line, idx) => idx < existingLines.length - 1 || line.trim().length > 0);
+	cleaned.push(pattern);
+	const output = `${cleaned.join('\n')}\n`;
+	await vault.writeBinary(filePath, utf8ToBytes(output));
+	return { filePath, added: true };
 }

@@ -15,6 +15,7 @@ import { createForgeProvider } from '../providers/factory';
 import type { RemoteRepository } from '../providers/provider';
 import { isSafeRelativePath, normalizePosixPath } from '../util/paths';
 import { DEFAULT_ENCRYPTION, DEFAULT_PRIVACY_GATE } from '../util/settings-healer';
+import { CreateRepoModal } from './create-repo-modal';
 
 export interface MappingModalOptions {
 	app: App;
@@ -35,56 +36,70 @@ function validateOptionalRelativePath(raw: string): { ok: boolean; normalized: s
 	return { ok: true, normalized: normalizePosixPath(trimmed) };
 }
 
+function createEmptyTarget(accountId: string, suffix: number): MappingTarget {
+	return {
+		id: `tgt-${Date.now().toString(36)}-${suffix}`,
+		accountId,
+		owner: '',
+		repo: '',
+		branch: 'main',
+		remotePath: '',
+		branchMode: 'direct',
+		draftBranchPrefix: 'gitweave/sync',
+		prTitleTemplate: 'Vault sync: {{mapping}}',
+	};
+}
+
 export class MappingModal extends Modal {
 	private readonly opts: MappingModalOptions;
 	private draft: FolderMapping;
-	private target: MappingTarget;
+	private targets: MappingTarget[];
+	private activeTargetIndex = 0;
 	private rawLocalFolder: string;
-	private rawRemotePath: string;
+	private rawRemotePaths: string[];
+	private trustedAuthorsText: string;
 	private e2eePassphrase = '';
 	private loadedRepos: RemoteRepository[] = [];
 	private loadedBranches: string[] = [];
 	private discoveryStatus = '';
+	private nextTargetCounter = 1;
 
 	constructor(opts: MappingModalOptions) {
 		super(opts.app);
 		this.opts = opts;
 		const id = opts.existing?.id ?? `map-${Date.now().toString(36)}`;
 		const firstAccountId = opts.accounts[0]?.id ?? '';
-		const existingTarget = opts.existing?.targets[0];
 
-		this.target = existingTarget
-			? { ...existingTarget }
-			: {
-				id: `tgt-${Date.now().toString(36)}`,
-				accountId: firstAccountId,
-				owner: '',
-				repo: '',
-				branch: 'main',
-				remotePath: '',
-				branchMode: 'direct',
-				draftBranchPrefix: 'gitweave/sync',
-				prTitleTemplate: 'Vault sync: {{mapping}}',
-			};
+		this.targets =
+			opts.existing && opts.existing.targets.length > 0
+				? opts.existing.targets.map((t) => ({ ...t }))
+				: [createEmptyTarget(firstAccountId, 0)];
 
 		this.draft = opts.existing
 			? {
 				...opts.existing,
-				privacyGate: { ...opts.existing.privacyGate, allowedRuleIds: [...opts.existing.privacyGate.allowedRuleIds] },
+				trustedCommitAuthors: [...opts.existing.trustedCommitAuthors],
+				privacyGate: {
+					...opts.existing.privacyGate,
+					allowedRuleIds: [...opts.existing.privacyGate.allowedRuleIds],
+				},
 				encryption: { ...opts.existing.encryption },
-				targets: [this.target, ...opts.existing.targets.slice(1)],
+				targets: this.targets,
 			}
 			: {
 				id,
 				label: 'Vault notes',
 				enabled: true,
 				localFolder: '',
-				targets: [this.target],
+				targets: this.targets,
 				direction: 'bidirectional',
 				schedule: 'manual',
 				intervalMinutes: 15,
 				transformProfile: 'none',
 				assetRemoteDir: 'assets',
+				requirePrivateRepo: true,
+				requireSignedCommits: false,
+				trustedCommitAuthors: [],
 				privacyGate: { ...DEFAULT_PRIVACY_GATE, allowedRuleIds: [] },
 				encryption: {
 					...DEFAULT_ENCRYPTION,
@@ -93,13 +108,28 @@ export class MappingModal extends Modal {
 			};
 
 		this.rawLocalFolder = this.draft.localFolder;
-		this.rawRemotePath = this.target.remotePath;
+		this.rawRemotePaths = this.targets.map((t) => t.remotePath);
+		this.trustedAuthorsText = this.draft.trustedCommitAuthors.join(', ');
 	}
 
-	private createSelectedProvider(): ReturnType<typeof createForgeProvider> {
-		const account = this.opts.accounts.find((a) => a.id === this.target.accountId);
+	private activeTarget(): MappingTarget {
+		const idx = Math.min(Math.max(0, this.activeTargetIndex), this.targets.length - 1);
+		this.activeTargetIndex = idx;
+		const target = this.targets[idx];
+		if (!target) {
+			const fallback = createEmptyTarget(this.opts.accounts[0]?.id ?? '', this.nextTargetCounter++);
+			this.targets.push(fallback);
+			this.rawRemotePaths.push('');
+			this.activeTargetIndex = this.targets.length - 1;
+			return fallback;
+		}
+		return target;
+	}
+
+	private createSelectedProvider(target: MappingTarget): ReturnType<typeof createForgeProvider> {
+		const account = this.opts.accounts.find((a) => a.id === target.accountId);
 		if (!account) {
-			throw new Error(translate(this.opts.locale, 'noticeAccountMissing', { id: this.target.accountId }));
+			throw new Error(translate(this.opts.locale, 'noticeAccountMissing', { id: target.accountId }));
 		}
 		const token = this.app.secretStorage.getSecret(account.secretKeyId);
 		if (!token) {
@@ -111,6 +141,7 @@ export class MappingModal extends Modal {
 	onOpen(): void {
 		const { contentEl } = this;
 		const { locale, accounts, existing } = this.opts;
+		const target = this.activeTarget();
 		contentEl.empty();
 		contentEl.addClass('gitweave-modal');
 
@@ -140,14 +171,68 @@ export class MappingModal extends Modal {
 				});
 			});
 
+		// Multi-forge target selector and add/remove controls (Feature 2).
+		new Setting(contentEl).setName(translate(locale, 'mappingTargetSection')).setHeading();
+
+		const targetSetting = new Setting(contentEl)
+			.setName(translate(locale, 'mappingActiveTarget'))
+			.addDropdown((dd) => {
+				for (let i = 0; i < this.targets.length; i += 1) {
+					const item = this.targets[i];
+					if (!item) continue;
+					const repoDisplay =
+						item.owner && item.repo ? `${item.owner}/${item.repo}@${item.branch}` : `#${i + 1}`;
+					dd.addOption(String(i), `#${i + 1}: ${repoDisplay}`);
+				}
+				dd.setValue(String(this.activeTargetIndex)).onChange((val) => {
+					const parsed = Number.parseInt(val, 10);
+					if (Number.isFinite(parsed) && parsed >= 0 && parsed < this.targets.length) {
+						this.activeTargetIndex = parsed;
+						this.loadedRepos = [];
+						this.loadedBranches = [];
+						this.discoveryStatus = '';
+						this.onOpen();
+					}
+				});
+			})
+			.addButton((btn) => {
+				btn.setButtonText(translate(locale, 'mappingAddTarget')).onClick(() => {
+					const nextAccount = accounts[0]?.id ?? target.accountId;
+					this.targets.push(createEmptyTarget(nextAccount, this.nextTargetCounter++));
+					this.rawRemotePaths.push('');
+					this.activeTargetIndex = this.targets.length - 1;
+					this.loadedRepos = [];
+					this.loadedBranches = [];
+					this.discoveryStatus = '';
+					this.onOpen();
+				});
+			});
+
+		if (this.targets.length > 1) {
+			targetSetting.addButton((btn) => {
+				btn.setButtonText(translate(locale, 'mappingRemoveTarget')).onClick(() => {
+					if (this.targets.length <= 1) {
+						return;
+					}
+					this.targets.splice(this.activeTargetIndex, 1);
+					this.rawRemotePaths.splice(this.activeTargetIndex, 1);
+					this.activeTargetIndex = Math.max(0, this.activeTargetIndex - 1);
+					this.loadedRepos = [];
+					this.loadedBranches = [];
+					this.discoveryStatus = '';
+					this.onOpen();
+				});
+			});
+		}
+
 		new Setting(contentEl)
 			.setName(translate(locale, 'mappingAccount'))
 			.addDropdown((dd) => {
 				for (const acct of accounts) {
 					dd.addOption(acct.id, `${acct.label} (${acct.kind})`);
 				}
-				dd.setValue(this.target.accountId).onChange((val) => {
-					this.target.accountId = val;
+				dd.setValue(target.accountId).onChange((val) => {
+					target.accountId = val;
 					this.loadedRepos = [];
 					this.loadedBranches = [];
 				});
@@ -157,7 +242,7 @@ export class MappingModal extends Modal {
 					this.discoveryStatus = translate(locale, 'mappingLoadingRepos');
 					this.onOpen();
 					try {
-						const provider = this.createSelectedProvider();
+						const provider = this.createSelectedProvider(target);
 						void provider
 							.listRepositories()
 							.then((repos) => {
@@ -174,21 +259,52 @@ export class MappingModal extends Modal {
 						this.onOpen();
 					}
 				});
+			})
+			.addButton((btn) => {
+				btn.setButtonText(translate(locale, 'mappingCreateRepo')).onClick(() => {
+					try {
+						const provider = this.createSelectedProvider(target);
+						new CreateRepoModal({
+							app: this.app,
+							locale,
+							defaultOwner: target.owner || undefined,
+							onCreate: (params) => provider.createRepository(params),
+							onCreated: (created) => {
+								target.owner = created.owner;
+								target.repo = created.name;
+								target.branch = created.defaultBranch || 'main';
+								if (!created.isPrivate && this.draft.requirePrivateRepo) {
+									new Notice(translate(locale, 'mappingPublicLockStillOn'));
+								}
+								this.loadedRepos = [
+									created,
+									...this.loadedRepos.filter((r) => r.fullName !== created.fullName),
+								];
+								this.loadedBranches = [];
+								this.onOpen();
+							},
+						}).open();
+					} catch (error: unknown) {
+						this.discoveryStatus = error instanceof Error ? error.message : String(error);
+						this.onOpen();
+					}
+				});
 			});
 
 		if (this.loadedRepos.length > 0) {
 			new Setting(contentEl).setName(translate(locale, 'mappingSelectRepo')).addDropdown((dd) => {
 				dd.addOption('', translate(locale, 'mappingSelectRepo'));
 				for (const repo of this.loadedRepos) {
-					dd.addOption(repo.fullName, repo.fullName);
+					const visBadge = translate(locale, repo.isPrivate ? 'badgePrivate' : 'badgePublic');
+					dd.addOption(repo.fullName, `${repo.fullName} [${visBadge}]`);
 				}
-				const currentFull = this.target.owner && this.target.repo ? `${this.target.owner}/${this.target.repo}` : '';
+				const currentFull = target.owner && target.repo ? `${target.owner}/${target.repo}` : '';
 				dd.setValue(currentFull).onChange((val) => {
 					const found = this.loadedRepos.find((r) => r.fullName === val);
 					if (found) {
-						this.target.owner = found.owner;
-						this.target.repo = found.name;
-						this.target.branch = found.defaultBranch || this.target.branch;
+						target.owner = found.owner;
+						target.repo = found.name;
+						target.branch = found.defaultBranch || target.branch;
 						this.loadedBranches = [];
 						this.onOpen();
 					}
@@ -197,36 +313,36 @@ export class MappingModal extends Modal {
 		}
 
 		new Setting(contentEl).setName(translate(locale, 'mappingOwner')).addText((text) => {
-			text.setPlaceholder('posido').setValue(this.target.owner).onChange((val) => {
-				this.target.owner = val.trim();
+			text.setPlaceholder('posido').setValue(target.owner).onChange((val) => {
+				target.owner = val.trim();
 			});
 		});
 
 		new Setting(contentEl).setName(translate(locale, 'mappingRepo')).addText((text) => {
-			text.setPlaceholder('my-vault').setValue(this.target.repo).onChange((val) => {
-				this.target.repo = val.trim();
+			text.setPlaceholder('my-vault').setValue(target.repo).onChange((val) => {
+				target.repo = val.trim();
 			});
 		});
 
 		new Setting(contentEl)
 			.setName(translate(locale, 'mappingBranch'))
 			.addText((text) => {
-				text.setValue(this.target.branch).onChange((val) => {
-					this.target.branch = val.trim() || 'main';
+				text.setValue(target.branch).onChange((val) => {
+					target.branch = val.trim() || 'main';
 				});
 			})
 			.addButton((btn) => {
 				btn.setButtonText(translate(locale, 'mappingLoadBranches')).onClick(() => {
-					if (!this.target.owner || !this.target.repo) {
+					if (!target.owner || !target.repo) {
 						new Notice(translate(locale, 'mappingValidationAccountRepo'));
 						return;
 					}
 					this.discoveryStatus = translate(locale, 'mappingLoadingBranches');
 					this.onOpen();
 					try {
-						const provider = this.createSelectedProvider();
+						const provider = this.createSelectedProvider(target);
 						void provider
-							.listBranches(this.target.owner, this.target.repo)
+							.listBranches(target.owner, target.repo)
 							.then((branches) => {
 								this.loadedBranches = branches;
 								this.discoveryStatus = translate(locale, 'mappingBranchesLoaded', { count: branches.length });
@@ -248,8 +364,8 @@ export class MappingModal extends Modal {
 				for (const branch of this.loadedBranches) {
 					dd.addOption(branch, branch);
 				}
-				dd.setValue(this.target.branch).onChange((val) => {
-					this.target.branch = val;
+				dd.setValue(target.branch).onChange((val) => {
+					target.branch = val;
 					this.onOpen();
 				});
 			});
@@ -260,8 +376,23 @@ export class MappingModal extends Modal {
 		}
 
 		new Setting(contentEl).setName(translate(locale, 'mappingRemotePath')).addText((text) => {
-			text.setPlaceholder('docs/notes').setValue(this.rawRemotePath).onChange((val) => {
-				this.rawRemotePath = val;
+			const idx = this.activeTargetIndex;
+			text.setPlaceholder('docs/notes').setValue(this.rawRemotePaths[idx] ?? '').onChange((val) => {
+				this.rawRemotePaths[idx] = val;
+			});
+		});
+
+		new Setting(contentEl).setName(translate(locale, 'mappingBranchMode')).addDropdown((dd) => {
+			dd.addOption('direct', translate(locale, 'branchDirect'));
+			dd.addOption('pull-request', translate(locale, 'branchPullRequest'));
+			dd.setValue(target.branchMode).onChange((val) => {
+				target.branchMode = val as BranchSyncMode;
+			});
+		});
+
+		new Setting(contentEl).setName(translate(locale, 'mappingDraftPrefix')).addText((text) => {
+			text.setPlaceholder('gitweave/sync').setValue(target.draftBranchPrefix).onChange((val) => {
+				target.draftBranchPrefix = val.trim() || 'gitweave/sync';
 			});
 		});
 
@@ -294,20 +425,6 @@ export class MappingModal extends Modal {
 			});
 		});
 
-		new Setting(contentEl).setName(translate(locale, 'mappingBranchMode')).addDropdown((dd) => {
-			dd.addOption('direct', translate(locale, 'branchDirect'));
-			dd.addOption('pull-request', translate(locale, 'branchPullRequest'));
-			dd.setValue(this.target.branchMode).onChange((val) => {
-				this.target.branchMode = val as BranchSyncMode;
-			});
-		});
-
-		new Setting(contentEl).setName(translate(locale, 'mappingDraftPrefix')).addText((text) => {
-			text.setPlaceholder('gitweave/sync').setValue(this.target.draftBranchPrefix).onChange((val) => {
-				this.target.draftBranchPrefix = val.trim() || 'gitweave/sync';
-			});
-		});
-
 		new Setting(contentEl).setName(translate(locale, 'mappingTransform')).addDropdown((dd) => {
 			dd.addOption('none', translate(locale, 'transformNone'));
 			dd.addOption('github-commonmark', translate(locale, 'transformGithub'));
@@ -322,6 +439,35 @@ export class MappingModal extends Modal {
 				this.draft.assetRemoteDir = normalizePosixPath(val) || 'assets';
 			});
 		});
+
+		// Feature 1: Public-repository safety lock (default enabled).
+		new Setting(contentEl)
+			.setName(translate(locale, 'mappingRequirePrivate'))
+			.setDesc(translate(locale, 'mappingRequirePrivateDesc'))
+			.addToggle((t) => {
+				t.setValue(this.draft.requirePrivateRepo).onChange((val) => {
+					this.draft.requirePrivateRepo = val;
+				});
+			});
+
+		// Feature 4: Commit signature verification and trusted author pull guards.
+		new Setting(contentEl)
+			.setName(translate(locale, 'mappingRequireSigned'))
+			.setDesc(translate(locale, 'mappingRequireSignedDesc'))
+			.addToggle((t) => {
+				t.setValue(this.draft.requireSignedCommits).onChange((val) => {
+					this.draft.requireSignedCommits = val;
+				});
+			});
+
+		new Setting(contentEl)
+			.setName(translate(locale, 'mappingTrustedAuthors'))
+			.setDesc(translate(locale, 'mappingTrustedAuthorsDesc'))
+			.addText((text) => {
+				text.setPlaceholder('posido, teammate').setValue(this.trustedAuthorsText).onChange((val) => {
+					this.trustedAuthorsText = val;
+				});
+			});
 
 		new Setting(contentEl).setName(translate(locale, 'mappingPrivacyEnabled')).addToggle((t) => {
 			t.setValue(this.draft.privacyGate.enabled).onChange((val) => {
@@ -382,16 +528,40 @@ export class MappingModal extends Modal {
 			text: translate(locale, 'mappingSave'),
 		});
 		saveBtn.addEventListener('click', () => {
-			if (!this.target.accountId || !this.target.owner || !this.target.repo) {
-				new Notice(translate(locale, 'mappingValidationAccountRepo'));
-				return;
-			}
 			const localCheck = validateOptionalRelativePath(this.rawLocalFolder);
-			const remoteCheck = validateOptionalRelativePath(this.rawRemotePath);
-			if (!localCheck.ok || !remoteCheck.ok) {
+			if (!localCheck.ok) {
 				new Notice(translate(locale, 'mappingValidationInvalidPath'));
 				return;
 			}
+
+			const normalizedTargets: MappingTarget[] = [];
+			const seenTuples = new Set<string>();
+			for (let i = 0; i < this.targets.length; i += 1) {
+				const item = this.targets[i];
+				if (!item) continue;
+				if (!item.accountId || !item.owner || !item.repo) {
+					new Notice(translate(locale, 'mappingValidationAccountRepo'));
+					return;
+				}
+				const remoteCheck = validateOptionalRelativePath(this.rawRemotePaths[i] ?? item.remotePath);
+				if (!remoteCheck.ok) {
+					new Notice(translate(locale, 'mappingValidationInvalidPath'));
+					return;
+				}
+				const normalizedTarget: MappingTarget = {
+					...item,
+					branch: item.branch.trim() || 'main',
+					remotePath: remoteCheck.normalized,
+				};
+				const dedupeKey = `${normalizedTarget.accountId}:${normalizedTarget.owner.toLowerCase()}/${normalizedTarget.repo.toLowerCase()}@${normalizedTarget.branch}:${normalizedTarget.remotePath}`;
+				if (seenTuples.has(dedupeKey)) {
+					new Notice(translate(locale, 'mappingValidationDuplicateTarget'));
+					return;
+				}
+				seenTuples.add(dedupeKey);
+				normalizedTargets.push(normalizedTarget);
+			}
+
 			if (this.draft.encryption.enabled) {
 				const existingPass = this.app.secretStorage.getSecret(this.draft.encryption.secretKeyId);
 				if (!this.e2eePassphrase && !existingPass) {
@@ -400,14 +570,20 @@ export class MappingModal extends Modal {
 				}
 			}
 
-			const updatedTarget: MappingTarget = {
-				...this.target,
-				remotePath: remoteCheck.normalized,
-			};
+			const trustedCommitAuthors = Array.from(
+				new Set(
+					this.trustedAuthorsText
+						.split(',')
+						.map((entry) => entry.trim())
+						.filter((entry) => entry.length > 0),
+				),
+			);
+
 			const updated: FolderMapping = {
 				...this.draft,
 				localFolder: localCheck.normalized,
-				targets: [updatedTarget, ...this.draft.targets.slice(1)],
+				trustedCommitAuthors,
+				targets: normalizedTargets,
 			};
 			void this.opts
 				.onSave(updated, this.e2eePassphrase)

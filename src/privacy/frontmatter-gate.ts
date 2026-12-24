@@ -81,83 +81,173 @@ interface FenceState {
 	length: number;
 }
 
-function detectFenceLine(trimmed: string): { char: '`' | '~'; length: number; info: string } | null {
-	const match = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+type PrivateBlockMode = 'none' | 'obsidian' | 'html';
+
+const HTML_OPEN_RE = /^<!--\s*gitweave:private\s*-->/i;
+const HTML_CLOSE_RE = /<!--\s*\/gitweave:private\s*-->/i;
+const OBSIDIAN_OPEN_RE = /^%%private\b/i;
+
+function detectOpeningFence(line: string): FenceState | null {
+	const match = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
 	if (!match) {
 		return null;
 	}
 	const marker = match[1] ?? '';
+	const rest = match[2] ?? '';
 	const char = marker[0] === '~' ? '~' : '`';
-	return {
-		char,
-		length: marker.length,
-		info: (match[2] ?? '').trim(),
-	};
+	// Per CommonMark, a backtick code fence info string cannot contain backticks (inline code span).
+	if (char === '`' && rest.includes('`')) {
+		return null;
+	}
+	return { char, length: marker.length };
+}
+
+function isClosingFence(line: string, fence: FenceState): boolean {
+	const match = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+	if (!match) {
+		return false;
+	}
+	const marker = match[1] ?? '';
+	const char = marker[0] === '~' ? '~' : '`';
+	return char === fence.char && marker.length >= fence.length;
 }
 
 /**
- * Splits Markdown into fenced-code and plain-text segments respecting exact fence
- * length (>= 3) and empty closing info strings, then strips all HTML and Obsidian
- * private blocks outside code fences.
+ * Single-pass line-based state machine that tracks fenced code blocks outside
+ * private regions, ignores fences inside private regions, detects unclosed
+ * private blocks, and preserves original bytes untouched when nothing is stripped.
  */
-export function stripPrivateBlocks(content: string): { text: string; count: number } {
-	const normalized = content.replace(/\r\n/g, '\n');
+export function stripPrivateBlocks(content: string): { text: string; count: number; unclosed: boolean } {
+	const hasCrlf = content.includes('\r\n');
+	const normalized = hasCrlf ? content.replace(/\r\n/g, '\n') : content;
 	const lines = normalized.split('\n');
-	const segments: Array<{ isCode: boolean; text: string }> = [];
-	let buffer: string[] = [];
-	let fence: FenceState | null = null;
 
-	const flush = (isCode: boolean): void => {
-		if (buffer.length > 0) {
-			segments.push({ isCode, text: buffer.join('\n') });
-			buffer = [];
-		}
-	};
+	let fence: FenceState | null = null;
+	let privateMode: PrivateBlockMode = 'none';
+	let strippedCount = 0;
+	const outLines: string[] = [];
 
 	for (const line of lines) {
-		const trimmed = line.trim();
-		const parsedFence = detectFenceLine(trimmed);
-		if (!fence && parsedFence) {
-			flush(false);
-			fence = { char: parsedFence.char, length: parsedFence.length };
-			buffer.push(line);
-			continue;
-		}
-		if (fence) {
-			buffer.push(line);
-			if (parsedFence && parsedFence.char === fence.char && parsedFence.length >= fence.length && parsedFence.info === '') {
-				flush(true);
-				fence = null;
+		if (privateMode === 'none') {
+			if (fence !== null) {
+				outLines.push(line);
+				if (isClosingFence(line, fence)) {
+					fence = null;
+				}
+				continue;
 			}
-			continue;
+			const openedFence = detectOpeningFence(line);
+			if (openedFence) {
+				fence = openedFence;
+				outLines.push(line);
+				continue;
+			}
 		}
-		buffer.push(line);
+
+		let pos = 0;
+		let kept = '';
+		let touched = privateMode !== 'none';
+
+		while (pos < line.length) {
+			if (privateMode === 'none') {
+				if (line[pos] === '`') {
+					let tickEnd = pos;
+					while (tickEnd < line.length && line[tickEnd] === '`') {
+						tickEnd += 1;
+					}
+					const tickRun = line.slice(pos, tickEnd);
+					let searchFrom = tickEnd;
+					let closedEnd = -1;
+					while (searchFrom < line.length) {
+						const idx = line.indexOf(tickRun, searchFrom);
+						if (idx === -1) {
+							break;
+						}
+						const beforeOk = idx === 0 || line[idx - 1] !== '`';
+						const afterIdx = idx + tickRun.length;
+						const afterOk = afterIdx >= line.length || line[afterIdx] !== '`';
+						if (beforeOk && afterOk) {
+							closedEnd = afterIdx;
+							break;
+						}
+						searchFrom = idx + 1;
+					}
+					if (closedEnd !== -1) {
+						kept += line.slice(pos, closedEnd);
+						pos = closedEnd;
+					} else {
+						kept += tickRun;
+						pos = tickEnd;
+					}
+					continue;
+				}
+
+				const slice = line.slice(pos);
+				const htmlOpen = HTML_OPEN_RE.exec(slice);
+				if (htmlOpen) {
+					privateMode = 'html';
+					touched = true;
+					pos += htmlOpen[0].length;
+					continue;
+				}
+				const obsOpen = OBSIDIAN_OPEN_RE.exec(slice);
+				if (obsOpen) {
+					privateMode = 'obsidian';
+					touched = true;
+					pos += obsOpen[0].length;
+					continue;
+				}
+
+				kept += line[pos] ?? '';
+				pos += 1;
+				continue;
+			}
+
+			if (privateMode === 'html') {
+				const slice = line.slice(pos);
+				const closeMatch = HTML_CLOSE_RE.exec(slice);
+				if (closeMatch && closeMatch.index !== undefined) {
+					pos += closeMatch.index + closeMatch[0].length;
+					privateMode = 'none';
+					strippedCount += 1;
+					touched = true;
+				} else {
+					pos = line.length;
+				}
+				continue;
+			}
+
+			// privateMode === 'obsidian'
+			const closeIdx = line.indexOf('%%', pos);
+			if (closeIdx !== -1) {
+				pos = closeIdx + 2;
+				privateMode = 'none';
+				strippedCount += 1;
+				touched = true;
+			} else {
+				pos = line.length;
+			}
+		}
+
+		if (!touched || kept.trim().length > 0 || (privateMode === 'none' && line.trim().length === 0)) {
+			outLines.push(kept);
+		}
 	}
-	flush(fence !== null);
 
-	let strippedCount = 0;
-	const htmlBlockRegex = /<!--\s*gitweave:private\s*-->[\s\S]*?<!--\s*\/gitweave:private\s*-->/gi;
-	const obsidianBlockRegex = /%%private\b[\s\S]*?%%/gi;
+	if (privateMode !== 'none') {
+		return { text: content, count: strippedCount, unclosed: true };
+	}
 
-	const processed = segments.map((seg) => {
-		if (seg.isCode) {
-			return seg.text;
-		}
-		let chunk = seg.text;
-		chunk = chunk.replace(htmlBlockRegex, () => {
-			strippedCount += 1;
-			return '';
-		});
-		chunk = chunk.replace(obsidianBlockRegex, () => {
-			strippedCount += 1;
-			return '';
-		});
-		// Collapse triple+ blank lines left behind by stripped block lines cleanly.
-		chunk = chunk.replace(/\n{3,}/g, '\n\n');
-		return chunk;
-	});
+	if (strippedCount === 0) {
+		return { text: content, count: 0, unclosed: false };
+	}
 
-	return { text: processed.join('\n'), count: strippedCount };
+	const collapsed = outLines.join('\n').replace(/\n{3,}/g, '\n\n');
+	return {
+		text: hasCrlf ? collapsed.replace(/\n/g, '\r\n') : collapsed,
+		count: strippedCount,
+		unclosed: false,
+	};
 }
 
 export function evaluatePrivacyGate(
@@ -214,6 +304,14 @@ export function evaluatePrivacyGate(
 
 	if (config.stripPrivateBlocks) {
 		const stripped = stripPrivateBlocks(content);
+		if (stripped.unclosed) {
+			return {
+				allowed: false,
+				reason: 'Unclosed private block marker detected',
+				transformedContent: content,
+				strippedBlockCount: 0,
+			};
+		}
 		return {
 			allowed: true,
 			transformedContent: stripped.text,

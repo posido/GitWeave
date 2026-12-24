@@ -239,11 +239,30 @@ export function isPathExcluded(
 			}
 			continue;
 		}
-		if (matchesGlob(filePath, trimmed)) {
+		// Unescape leading \# or \! literal filename prefixes per gitignore rules.
+		const effectivePattern = /^\\[#!]/.test(trimmed) ? trimmed.slice(1) : trimmed;
+		if (matchesGlob(filePath, effectivePattern)) {
 			excluded = true;
 		}
 	}
 	return excluded;
+}
+
+/**
+ * Evaluates global excludes and per-folder ignore rules independently so negation
+ * patterns (`!...`) in a synced `gitweave.ignore` file can never cancel global excludes.
+ */
+export function isPathExcludedByLayers(
+	filePath: string,
+	globalPatterns: readonly string[],
+	localPatterns: readonly string[],
+	configDir?: string,
+): boolean {
+	return (
+		isHardExcludedPath(filePath, configDir) ||
+		isPathExcluded(filePath, globalPatterns, configDir) ||
+		isPathExcluded(filePath, localPatterns, configDir)
+	);
 }
 
 export function parseIgnoreFile(content: string): string[] {

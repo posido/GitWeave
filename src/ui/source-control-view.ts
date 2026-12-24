@@ -4,6 +4,7 @@ import type {
 	FolderMapping,
 	LocalePreference,
 	MappingTarget,
+	OversizedFileEntry,
 	PlannedOperation,
 	SyncJournalEntry,
 	SyncLogEntry,
@@ -28,6 +29,7 @@ export interface SourceControlHost {
 		pullRequestMode: boolean;
 	}): Promise<void>;
 	openFileDiffFromView(mappingId: string, targetId: string, ctx: DryRunContext, op: PlannedOperation): Promise<void>;
+	openLargeFileModal(mappingId: string, file: OversizedFileEntry, onRuleAdded: () => void): void;
 	recoverJournalFromView(): Promise<void>;
 	openPluginSettings(): void;
 }
@@ -346,9 +348,16 @@ export class SourceControlView extends ItemView {
 		}
 
 		const visible = plan.operations.filter((op) => op.kind !== 'unchanged');
+		const oversized = plan.oversizedFiles ?? [];
+		const excludedWithRemote = visible.filter((op) => op.kind === 'excluded-by-gate' && Boolean(op.remoteSha));
+		if (excludedWithRemote.length > 0) {
+			list.createDiv({
+				cls: 'gitweave-alert is-warning',
+				text: translate(locale, 'excludedRemoteWarning', { count: excludedWithRemote.length }),
+			});
+		}
 		if (visible.length === 0) {
 			list.createDiv({ cls: 'gitweave-muted', text: translate(locale, 'scCleanState') });
-			return;
 		}
 
 		for (const op of visible) {
@@ -392,6 +401,33 @@ export class SourceControlView extends ItemView {
 					void this.host.openFileDiffFromView(mapping.id, target.id, this.lastContext, op);
 				}
 			});
+		}
+
+		if (oversized.length > 0) {
+			const oversizedHeader = container.createDiv({ cls: 'gitweave-section-header' });
+			oversizedHeader.createSpan({ text: translate(locale, 'scOversizedHeading') });
+			const oversizedList = container.createDiv({ cls: 'gitweave-change-list' });
+			for (const entry of oversized) {
+				const row = oversizedList.createDiv({ cls: 'gitweave-change-row' });
+				row.createSpan({
+					cls: 'gitweave-badge is-oversized',
+					text: translate(locale, 'badgeOversized'),
+				});
+				const sizeMb = (entry.sizeBytes / (1024 * 1024)).toFixed(1);
+				row.createSpan({
+					cls: 'gitweave-op-path',
+					text: `${entry.path} (${sizeMb} MB)`,
+				});
+				const ignoreBtn = row.createEl('button', {
+					cls: 'gitweave-inline-btn',
+					text: translate(locale, 'scIgnoreRuleAction'),
+				});
+				ignoreBtn.addEventListener('click', () => {
+					this.host.openLargeFileModal(mapping.id, entry, () => {
+						void this.loadPlan(mapping, target);
+					});
+				});
+			}
 		}
 	}
 }

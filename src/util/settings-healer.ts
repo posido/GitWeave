@@ -220,6 +220,12 @@ function healMapping(raw: unknown, index: number): FolderMapping | null {
 		}
 	}
 
+	const trustedCommitAuthors = Array.isArray(raw.trustedCommitAuthors)
+		? raw.trustedCommitAuthors
+			.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+			.map((item) => item.trim())
+		: [];
+
 	return {
 		id,
 		label,
@@ -233,6 +239,9 @@ function healMapping(raw: unknown, index: number): FolderMapping | null {
 		assetRemoteDir: normalizePosixPath(asString(raw.assetRemoteDir, 'assets')) || 'assets',
 		privacyGate: healPrivacyGate(raw.privacyGate),
 		encryption: healEncryption(raw.encryption, id),
+		requirePrivateRepo: asBoolean(raw.requirePrivateRepo, true),
+		requireSignedCommits: asBoolean(raw.requireSignedCommits, false),
+		trustedCommitAuthors,
 	};
 }
 
@@ -311,12 +320,42 @@ function healTargetStates(raw: unknown): Record<string, TargetSyncState> {
 				encrypted: asBoolean(fileState.encrypted, false),
 			};
 		}
+		const ownCommitShas = Array.isArray(value.ownCommitShas)
+			? value.ownCommitShas.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(-50)
+			: undefined;
+
+		let draftBranches: TargetSyncState['draftBranches'];
+		if (isRecord(value.draftBranches)) {
+			const healedDrafts: Record<string, Record<string, { localPlainSha: string; remoteBlobSha: string }>> = {};
+			for (const [branchName, branchFiles] of Object.entries(value.draftBranches)) {
+				if (!isRecord(branchFiles)) continue;
+				const entries: Record<string, { localPlainSha: string; remoteBlobSha: string }> = {};
+				for (const [relPath, entry] of Object.entries(branchFiles)) {
+					if (!isRecord(entry)) continue;
+					const cleanRel = normalizePosixPath(relPath);
+					const localPlainSha = asString(entry.localPlainSha, '');
+					const remoteBlobSha = asString(entry.remoteBlobSha, '');
+					if (cleanRel && localPlainSha && remoteBlobSha) {
+						entries[cleanRel] = { localPlainSha, remoteBlobSha };
+					}
+				}
+				if (Object.keys(entries).length > 0) {
+					healedDrafts[branchName] = entries;
+				}
+			}
+			if (Object.keys(healedDrafts).length > 0) {
+				draftBranches = healedDrafts;
+			}
+		}
+
 		output[key] = {
 			targetId: asString(value.targetId, key),
 			lastCommitSha: typeof value.lastCommitSha === 'string' ? value.lastCommitSha : null,
 			lastSyncedAt: typeof value.lastSyncedAt === 'string' ? value.lastSyncedAt : null,
 			lastError: typeof value.lastError === 'string' ? value.lastError : null,
 			files,
+			...(ownCommitShas && ownCommitShas.length > 0 ? { ownCommitShas } : {}),
+			...(draftBranches ? { draftBranches } : {}),
 		};
 	}
 	return output;
