@@ -47,12 +47,12 @@ function runGhGraphql(query, variables = {}) {
 }
 
 function isPlanGateError(output) {
-	return /Upgrade to GitHub Pro or make this repository public/i.test(output);
+	return /Upgrade to GitHub Pro or make this repository public|not enabled for this repository|Advanced Security must be enabled/i.test(output);
 }
 
-console.log(`Configuring repository settings, sponsorships, topics, and rulesets for ${repo} (modeled on SSHBay/sshbay)...`);
+console.log(`Configuring repository settings, security, sponsorships, topics, and rulesets for ${repo} (modeled on SSHBay/sshbay)...`);
 
-// 1. Repository-level merge, feature, and branch hygiene settings (works on both private and public repos).
+// 1. Repository-level merge, feature, and branch hygiene settings.
 const repoPatch = runGhApi('PATCH', `repos/${repo}`, {
 	allow_squash_merge: true,
 	allow_rebase_merge: true,
@@ -60,6 +60,7 @@ const repoPatch = runGhApi('PATCH', `repos/${repo}`, {
 	delete_branch_on_merge: true,
 	has_issues: true,
 	has_projects: true,
+	has_discussions: true,
 	has_wiki: false,
 	web_commit_signoff_required: false,
 });
@@ -68,9 +69,9 @@ if (!repoPatch.ok) {
 	console.error(`FAIL  PATCH repos/${repo}: ${repoPatch.stderr || repoPatch.stdout}`);
 	process.exit(1);
 }
-console.log('PASS  Repository settings updated (delete_branch_on_merge=true, has_wiki=false, aligned with SSHBay/sshbay).');
+console.log('PASS  Repository settings updated (delete_branch_on_merge=true, has_discussions=true, has_wiki=false).');
 
-// 2. Repository topics for discoverability when public.
+// 2. Repository topics for discoverability.
 const topicsRes = runGhApi('PUT', `repos/${repo}/topics`, {
 	names: [
 		'obsidian',
@@ -128,7 +129,42 @@ if (idQuery.ok) {
 	process.exit(1);
 }
 
-// 4. Inspect existing rulesets for idempotent create/update.
+// 4. Enable Dependabot alerts, Dependabot security updates, Secret Scanning, and Push Protection (matching SSHBay/sshbay).
+const vulnAlerts = runGhApi('PUT', `repos/${repo}/vulnerability-alerts`);
+if (vulnAlerts.ok) {
+	console.log('PASS  Dependabot vulnerability alerts enabled.');
+} else if (!ifSupported) {
+	console.error(`FAIL  PUT repos/${repo}/vulnerability-alerts: ${vulnAlerts.stderr || vulnAlerts.stdout}`);
+	process.exit(1);
+}
+
+const secFixes = runGhApi('PUT', `repos/${repo}/automated-security-fixes`);
+if (secFixes.ok) {
+	console.log('PASS  Dependabot security updates enabled.');
+} else if (!ifSupported) {
+	console.error(`FAIL  PUT repos/${repo}/automated-security-fixes: ${secFixes.stderr || secFixes.stdout}`);
+	process.exit(1);
+}
+
+const secAnalysis = runGhApi('PATCH', `repos/${repo}`, {
+	security_and_analysis: {
+		secret_scanning: { status: 'enabled' },
+		secret_scanning_push_protection: { status: 'enabled' },
+	},
+});
+if (secAnalysis.ok) {
+	console.log('PASS  Secret scanning and push protection enabled.');
+} else {
+	const combined = `${secAnalysis.stderr}\n${secAnalysis.stdout}`;
+	if (ifSupported && isPlanGateError(combined)) {
+		console.log('DEFER Secret scanning and push protection: requires public repository on GitHub Free.');
+	} else {
+		console.error(`FAIL  PATCH security_and_analysis: ${combined}`);
+		process.exit(1);
+	}
+}
+
+// 5. Inspect existing rulesets for idempotent create/update.
 const existingRes = runGhApi('GET', `repos/${repo}/rulesets`);
 if (!existingRes.ok) {
 	const combined = `${existingRes.stderr}\n${existingRes.stdout}`;
@@ -170,7 +206,7 @@ function upsertRuleset(payload) {
 	return true;
 }
 
-// 5. "Protect main" branch ruleset modeled directly on SSHBay/sshbay ruleset 28229585.
+// 6. "Protect main" branch ruleset modeled directly on SSHBay/sshbay ruleset 28229585.
 const protectMainPayload = {
 	name: 'Protect main',
 	target: 'branch',
@@ -227,18 +263,12 @@ const protectMainPayload = {
 
 upsertRuleset(protectMainPayload);
 
-// 6. "Protect release tags" ruleset so published Obsidian semver tags cannot be overwritten or deleted.
+// 7. "Protect release tags" ruleset so published Obsidian semver tags cannot be overwritten or deleted.
 const protectTagsPayload = {
 	name: 'Protect release tags',
 	target: 'tag',
 	enforcement: 'active',
-	bypass_actors: [
-		{
-			actor_id: 5,
-			actor_type: 'RepositoryRole',
-			bypass_mode: 'always',
-		},
-	],
+	bypass_actors: [],
 	conditions: {
 		ref_name: {
 			include: ['refs/tags/[0-9]*'],
