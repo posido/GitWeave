@@ -107,6 +107,7 @@ const proseTargets = [
 	resolve(root, 'README.md'),
 	resolve(root, 'CONTRIBUTING.md'),
 	resolve(root, 'SECURITY.md'),
+	resolve(root, 'docs/QUICKSTART.md'),
 	resolve(root, 'manifest.json'),
 	...listTsFiles(resolve(root, 'src')),
 ];
