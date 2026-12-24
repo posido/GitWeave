@@ -18,12 +18,12 @@ Use [BRAT](https://github.com/TfTHacker/obsidian42-brat) to install and auto-upd
 
 1. Open **Settings -> Community plugins -> Browse**, install **BRAT**, and enable it.
 2. Open **Settings -> BRAT** and click **Add Beta plugin**.
-3. Enter `https://github.com/posido/gitweave` and keep **Enable after installing the plugin** checked.
+3. Enter `https://github.com/posido/GitWeave` and keep **Enable after installing the plugin** checked.
 4. Click **Add Plugin**.
 
 ### Option C: Manual installation from GitHub Releases
 
-1. Download `main.js`, `manifest.json`, and `styles.css` from the latest release on [GitHub Releases](https://github.com/posido/gitweave/releases).
+1. Download `main.js`, `manifest.json`, and `styles.css` from the latest release on [GitHub Releases](https://github.com/posido/GitWeave/releases).
 2. Open your vault folder and create `.obsidian/plugins/gitweave/`.
 3. Copy `main.js`, `manifest.json`, and `styles.css` into `.obsidian/plugins/gitweave/`.
 4. In Obsidian, open **Settings -> Community plugins** and click the reload icon next to **Installed plugins**.
@@ -33,7 +33,7 @@ Use [BRAT](https://github.com/TfTHacker/obsidian42-brat) to install and auto-upd
 
 GitWeave syncs over HTTPS and needs a scoped personal access token from your Git host.
 
-- GitHub (fine-grained token): Open **GitHub Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens**. Restrict **Repository access** to your vault repository. Grant **Contents: Read and write**, plus **Pull requests: Read and write** if you use draft pull request mode.
+- GitHub (fine-grained token): Open **GitHub Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens**. Grant **Contents: Read and write**, plus **Pull requests: Read and write** for draft PR mode and **Issues: Read and write** for issue sync. Add **Administration: Read and write** if you create new repositories from inside Obsidian. For secret gists, a classic token with the `gist` scope works as well.
 - GitLab: Create a **Project access token** or **Personal access token** with the `api` scope.
 - Forgejo / Gitea: Open **Settings -> Applications** and create a token with **repository (read and write)** permission.
 
@@ -48,13 +48,14 @@ GitWeave syncs over HTTPS and needs a scoped personal access token from your Git
 
 1. Under **Settings -> GitWeave -> Folder mappings**, click **Add mapping**.
 2. Enter a **Mapping label** and set **Vault folder**. Leave **Vault folder** empty to sync the entire vault, or enter a subfolder such as `Notes/Work`.
-3. Pick your **Forge account** and click **Load repositories**.
-4. Select your repository, then click **Load branches** and pick your target branch (for example `main`).
-5. Choose **Sync direction** (`Bidirectional`, `Push only`, or `Pull only`) and **Auto-sync schedule** (`Manual only`, `On interval`, `On file change`, or `On startup`).
-6. Choose **Commit mode** (`Direct commit to target branch` or `Draft branch and pull request`).
-7. Keep **Enable privacy gate** and **Enable pre-push secret guard** turned on.
-8. Optional: turn on **Enable end-to-end encryption** and enter an **Encryption passphrase** to encrypt files locally before upload.
-9. Click **Save mapping**.
+3. Pick your **Forge account** and click **Load repositories**, or click **Create repository** to create a private repository right from Obsidian.
+4. Select your repository (`[Private]` or `[Public]` badge shown), then click **Load branches** and pick your target branch (for example `main`).
+5. Keep **Require private repository** turned on unless you intentionally publish this folder to a public repository.
+6. Choose **Sync direction** (`Bidirectional`, `Push only`, or `Pull only`) and **Auto-sync schedule** (`Manual only`, `On interval`, `On file change`, or `On startup`).
+7. Choose **Commit mode** (`Direct commit to target branch` or `Draft branch and pull request`).
+8. Keep **Enable privacy gate** and **Enable pre-push secret guard** turned on.
+9. Optional: turn on **Enable end-to-end encryption** and enter an **Encryption passphrase** to encrypt files locally before upload.
+10. Click **Save mapping**. See [docs/FEATURES.md](FEATURES.md) for multi-forge fan-out, signature verification, private note sharing, vault changelogs, issue sync, and large-file rules.
 
 ## 5. Run your first sync and browse note history
 

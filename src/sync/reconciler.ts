@@ -250,6 +250,21 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		return input.stagedPaths.has(path);
 	};
 
+	const attachRemoteRetentionNote = (
+		op: PlannedOperation,
+		remote: RemoteFileSnapshot | undefined,
+	): PlannedOperation => {
+		if (!remote) {
+			return op;
+		}
+		const baseReason = op.reason ?? 'Excluded by privacy gate';
+		return {
+			...op,
+			remoteSha: remote.sha,
+			reason: `${baseReason}. Warning: a previously synced copy still exists on the remote repository (and in Git history).`,
+		};
+	};
+
 	const checkPrivacyOnly = (
 		path: string,
 		local: LocalFileSnapshot,
@@ -337,7 +352,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 			if (local && (!remote || localSha !== remoteSha)) {
 				const privacy = checkPrivacyOnly(path, local);
 				if (privacy.excludedOp) {
-					rawOperations.push(privacy.excludedOp);
+					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
 					continue;
 				}
 				if (!isStaged(path)) {
@@ -398,6 +413,26 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		// Pull-only direction
 		if (input.direction === 'pull-only') {
 			if (remote && (!local || remoteSha !== localSha)) {
+				if (local) {
+					const privacy = checkPrivacyOnly(path, local);
+					if (privacy.excludedOp) {
+						rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
+						continue;
+					}
+					if (privacy.strippedBlocks > 0) {
+						rawOperations.push({
+							kind: 'conflict',
+							path,
+							localSha: local.sha,
+							remoteSha: remote.sha,
+							baseSha: baseSha ?? undefined,
+							byteDelta: remote.byteLength - local.byteLength,
+							strippedBlocks: privacy.strippedBlocks,
+							reason: 'Remote note changed while local note contains private blocks; review to avoid losing private text.',
+						});
+						continue;
+					}
+				}
 				rawOperations.push({
 					kind: local ? 'pull-update' : 'pull-create',
 					path,
@@ -407,6 +442,23 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 					byteDelta: remote.byteLength - (local?.byteLength ?? 0),
 				});
 			} else if (!remote && base && local) {
+				const privacy = checkPrivacyOnly(path, local);
+				if (privacy.excludedOp) {
+					rawOperations.push(privacy.excludedOp);
+					continue;
+				}
+				if (privacy.strippedBlocks > 0) {
+					rawOperations.push({
+						kind: 'conflict',
+						path,
+						localSha: local.sha,
+						baseSha: baseSha ?? undefined,
+						byteDelta: -local.byteLength,
+						strippedBlocks: privacy.strippedBlocks,
+						reason: 'Remote note was deleted while local note contains private blocks.',
+					});
+					continue;
+				}
 				rawOperations.push({
 					kind: 'pull-delete',
 					path,
@@ -431,7 +483,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 			if (local) {
 				const privacy = checkPrivacyOnly(path, local);
 				if (privacy.excludedOp) {
-					rawOperations.push(privacy.excludedOp);
+					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
 					continue;
 				}
 				if (!isStaged(path)) {
@@ -482,6 +534,38 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		}
 
 		if (!localChanged && remoteChanged) {
+			if (local) {
+				const privacy = checkPrivacyOnly(path, local);
+				if (privacy.excludedOp) {
+					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
+					continue;
+				}
+				if (privacy.strippedBlocks > 0) {
+					if (remote) {
+						rawOperations.push({
+							kind: 'three-way-merge',
+							path,
+							localSha: local.sha,
+							remoteSha: remote.sha,
+							baseSha: baseSha ?? undefined,
+							byteDelta: remote.byteLength - local.byteLength,
+							strippedBlocks: privacy.strippedBlocks,
+							reason: 'Remote note changed while local note contains private blocks; merging to preserve private text.',
+						});
+					} else {
+						rawOperations.push({
+							kind: 'conflict',
+							path,
+							localSha: local.sha,
+							baseSha: baseSha ?? undefined,
+							byteDelta: -local.byteLength,
+							strippedBlocks: privacy.strippedBlocks,
+							reason: 'Remote note was deleted while local note contains private blocks.',
+						});
+					}
+					continue;
+				}
+			}
 			if (remote) {
 				rawOperations.push({
 					kind: local ? 'pull-update' : 'pull-create',
@@ -507,7 +591,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		if (local) {
 			const privacy = checkPrivacyOnly(path, local);
 			if (privacy.excludedOp) {
-				rawOperations.push(privacy.excludedOp);
+				rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
 				continue;
 			}
 			const secretOp = checkSecretGuard(path, local, privacy.transformedText, privacy.strippedBlocks);

@@ -72,6 +72,12 @@ export class TimeMachineModal extends Modal {
 							previewCol.empty();
 							const meta = previewCol.createDiv({ cls: 'gitweave-history-meta' });
 							meta.createSpan({ cls: 'gitweave-commit-sha', text: commit.shortSha });
+							if (commit.verified) {
+								meta.createSpan({
+									cls: 'gitweave-verified-pill',
+									text: translate(locale, 'badgeVerified'),
+								});
+							}
 							meta.createSpan({ text: `${commit.authorName} - ${formatLocalDateTime(commit.dateIso, locale)}` });
 
 							const actions = previewCol.createDiv({ cls: 'gitweave-history-actions' });
@@ -162,7 +168,14 @@ export class TimeMachineModal extends Modal {
 						attr: { type: 'button' },
 					});
 					const top = rowEl.createDiv({ cls: 'gitweave-commit-top' });
-					top.createSpan({ cls: 'gitweave-commit-sha', text: commit.shortSha });
+					const leftMeta = top.createSpan({ cls: 'gitweave-commit-top-left' });
+					leftMeta.createSpan({ cls: 'gitweave-commit-sha', text: commit.shortSha });
+					if (commit.verified) {
+						leftMeta.createSpan({
+							cls: 'gitweave-verified-pill',
+							text: translate(locale, 'badgeVerified'),
+						});
+					}
 					top.createSpan({
 						cls: 'gitweave-commit-date',
 						text: formatLocalDate(commit.dateIso, locale),

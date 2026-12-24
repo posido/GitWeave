@@ -9,12 +9,18 @@ import { generateSaltBase64 } from '../src/crypto/e2ee';
 import type {
 	AtomicCommitRequest,
 	AtomicCommitResult,
+	BranchCommitDetail,
 	ConnectionTestResult,
+	CreateIssueParams,
+	CreateRepositoryParams,
 	EnsurePullRequestParams,
 	FileCommitEntry,
 	GitForgeProvider,
+	NoteShareResult,
 	RemoteBranchTree,
+	RemoteIssue,
 	RemoteRepository,
+	UpsertNoteShareParams,
 } from '../src/providers/provider';
 import { GitWeaveSyncEngine } from '../src/sync/engine';
 import {
@@ -125,6 +131,27 @@ class InMemoryForgeProvider implements GitForgeProvider {
 		return Promise.resolve([]);
 	}
 
+	getRepositoryInfo(owner: string, repo: string): Promise<RemoteRepository> {
+		return Promise.resolve({
+			owner,
+			name: repo,
+			fullName: `${owner}/${repo}`,
+			defaultBranch: 'main',
+			isPrivate: true,
+		});
+	}
+
+	createRepository(params: CreateRepositoryParams): Promise<RemoteRepository> {
+		const owner = params.owner || 'posido';
+		return Promise.resolve({
+			owner,
+			name: params.name,
+			fullName: `${owner}/${params.name}`,
+			defaultBranch: 'main',
+			isPrivate: params.isPrivate ?? true,
+		});
+	}
+
 	listBranches(): Promise<string[]> {
 		return Promise.resolve(Array.from(this.branches.keys()));
 	}
@@ -230,6 +257,48 @@ class InMemoryForgeProvider implements GitForgeProvider {
 		}
 		return Promise.resolve(new Uint8Array(file));
 	}
+
+	listRecentBranchCommits(): Promise<BranchCommitDetail[]> {
+		return Promise.resolve([]);
+	}
+
+	upsertNoteShare(params: UpsertNoteShareParams): Promise<NoteShareResult> {
+		return Promise.resolve({
+			id: params.existingId ?? 'share-1',
+			url: 'https://gist.github.com/share-1',
+			updated: Boolean(params.existingId),
+		});
+	}
+
+	listIssues(): Promise<RemoteIssue[]> {
+		return Promise.resolve([]);
+	}
+
+	createIssue(_o: string, _r: string, params: CreateIssueParams): Promise<RemoteIssue> {
+		return Promise.resolve({
+			number: 1,
+			title: params.title,
+			body: params.body,
+			state: 'open',
+			labels: params.labels ?? [],
+			url: 'https://github.com/posido/vault/issues/1',
+			author: 'posido',
+			updatedAt: '2026-12-24T08:00:00Z',
+		});
+	}
+
+	updateIssueState(_o: string, _r: string, issueNumber: number, state: 'open' | 'closed'): Promise<RemoteIssue> {
+		return Promise.resolve({
+			number: issueNumber,
+			title: `Issue #${issueNumber}`,
+			body: '',
+			state,
+			labels: [],
+			url: `https://github.com/posido/vault/issues/${issueNumber}`,
+			author: 'posido',
+			updatedAt: '2026-12-24T08:00:00Z',
+		});
+	}
 }
 
 function makeMappingAndTarget(overrides: Partial<FolderMapping> = {}, targetOverrides: Partial<MappingTarget> = {}) {
@@ -256,6 +325,9 @@ function makeMappingAndTarget(overrides: Partial<FolderMapping> = {}, targetOver
 		intervalMinutes: 15,
 		transformProfile: 'none',
 		assetRemoteDir: 'assets',
+		requirePrivateRepo: true,
+		requireSignedCommits: false,
+		trustedCommitAuthors: [],
 		privacyGate: { ...DEFAULT_PRIVACY_GATE },
 		encryption: { ...DEFAULT_ENCRYPTION, secretKeyId: 'gitweave-e2ee-map-1' },
 		...overrides,

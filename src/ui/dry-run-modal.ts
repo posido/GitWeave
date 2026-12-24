@@ -1,5 +1,5 @@
 import { Modal, type App } from 'obsidian';
-import type { DryRunPlan, LocalePreference, PlannedOperation } from '../types';
+import type { DryRunPlan, LocalePreference, OversizedFileEntry, PlannedOperation } from '../types';
 import { getOperationBadgeLabel, translate } from '../i18n';
 import type { LineDiffResult } from '../merge/diff';
 
@@ -9,6 +9,7 @@ export interface DryRunModalOptions {
 	plan: DryRunPlan;
 	loadDiff: (op: PlannedOperation) => Promise<LineDiffResult>;
 	onExecute: () => Promise<void>;
+	onIgnoreLargeFile?: (file: OversizedFileEntry) => void;
 }
 
 function renderDiffBox(container: HTMLElement, diff: LineDiffResult, emptyText: string): void {
@@ -102,6 +103,13 @@ export class DryRunModal extends Modal {
 		});
 
 		const visibleOps = plan.operations.filter((op) => op.kind !== 'unchanged');
+		const excludedWithRemote = visibleOps.filter((op) => op.kind === 'excluded-by-gate' && Boolean(op.remoteSha));
+		if (excludedWithRemote.length > 0) {
+			contentEl.createDiv({
+				cls: 'gitweave-alert is-warning',
+				text: translate(locale, 'excludedRemoteWarning', { count: excludedWithRemote.length }),
+			});
+		}
 		if (visibleOps.length === 0) {
 			contentEl.createDiv({ cls: 'gitweave-empty-state', text: translate(locale, 'dryRunEmpty') });
 		} else {
@@ -146,6 +154,34 @@ export class DryRunModal extends Modal {
 
 				if (op.reason) {
 					itemEl.createDiv({ cls: 'gitweave-op-reason', text: op.reason });
+				}
+			}
+		}
+
+		const oversized = plan.oversizedFiles ?? [];
+		if (oversized.length > 0) {
+			const oversizedHeader = contentEl.createDiv({ cls: 'gitweave-section-header' });
+			oversizedHeader.createSpan({ text: translate(locale, 'scOversizedHeading') });
+			const oversizedList = contentEl.createDiv({ cls: 'gitweave-op-list' });
+			for (const entry of oversized) {
+				const row = oversizedList.createDiv({ cls: 'gitweave-op-row' });
+				row.createSpan({
+					cls: 'gitweave-badge is-oversized',
+					text: translate(locale, 'badgeOversized'),
+				});
+				const sizeMb = (entry.sizeBytes / (1024 * 1024)).toFixed(1);
+				row.createSpan({
+					cls: 'gitweave-op-path',
+					text: `${entry.path} (${sizeMb} MB)`,
+				});
+				if (this.opts.onIgnoreLargeFile) {
+					const ignoreBtn = row.createEl('button', {
+						cls: 'gitweave-inline-btn',
+						text: translate(locale, 'scIgnoreRuleAction'),
+					});
+					ignoreBtn.addEventListener('click', () => {
+						this.opts.onIgnoreLargeFile?.(entry);
+					});
 				}
 			}
 		}

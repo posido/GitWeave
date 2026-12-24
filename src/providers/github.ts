@@ -1,16 +1,24 @@
 import type { PullRequestResult } from '../types';
 import { base64ToBytes, bytesToBase64 } from '../util/encoding';
 import { ForgeHttpClient, ForgeHttpError, parseRateLimitRemaining, type HttpClientOptions } from './http';
-import type {
-	AtomicCommitRequest,
-	AtomicCommitResult,
-	ConnectionTestResult,
-	EnsurePullRequestParams,
-	FileCommitEntry,
-	GitForgeProvider,
-	RemoteBranchTree,
-	RemoteRepository,
-	RemoteTreeEntry,
+import {
+	validateRepositoryName,
+	type AtomicCommitRequest,
+	type AtomicCommitResult,
+	type BranchCommitDetail,
+	type CommitFileChange,
+	type ConnectionTestResult,
+	type CreateIssueParams,
+	type CreateRepositoryParams,
+	type EnsurePullRequestParams,
+	type FileCommitEntry,
+	type GitForgeProvider,
+	type NoteShareResult,
+	type RemoteBranchTree,
+	type RemoteIssue,
+	type RemoteRepository,
+	type RemoteTreeEntry,
+	type UpsertNoteShareParams,
 } from './provider';
 
 interface GitHubUserResponse {
@@ -20,7 +28,7 @@ interface GitHubUserResponse {
 interface GitHubRepoResponse {
 	name: string;
 	full_name: string;
-	default_branch: string;
+	default_branch?: string;
 	private: boolean;
 	owner: { login: string };
 }
@@ -77,10 +85,37 @@ interface GitHubPullResponse {
 interface GitHubCommitListItem {
 	sha: string;
 	html_url: string;
+	author?: { login?: string } | null;
 	commit: {
 		message: string;
 		author?: { name?: string; date?: string };
+		verification?: { verified?: boolean; reason?: string };
 	};
+}
+
+interface GitHubCommitDetailResponse extends GitHubCommitListItem {
+	files?: Array<{
+		filename: string;
+		status: string;
+		previous_filename?: string;
+	}>;
+}
+
+interface GitHubGistResponse {
+	id: string;
+	html_url: string;
+}
+
+interface GitHubIssueResponse {
+	number: number;
+	title: string;
+	body?: string | null;
+	state: string;
+	html_url: string;
+	updated_at: string;
+	user?: { login?: string } | null;
+	labels?: Array<{ name?: string } | string>;
+	pull_request?: unknown;
 }
 
 function encodePathSegments(path: string): string {
@@ -99,6 +134,54 @@ function extractExactRef(data: GitHubRefItem | GitHubRefItem[] | undefined, bran
 		return null;
 	}
 	return data.object?.sha ? data : null;
+}
+
+function mapGitHubCommit(item: GitHubCommitListItem): FileCommitEntry {
+	return {
+		sha: item.sha,
+		shortSha: item.sha.slice(0, 7),
+		message: (item.commit.message.split('\n')[0] ?? '').trim(),
+		authorName: item.commit.author?.name ?? item.author?.login ?? 'Unknown',
+		authorUsername: item.author?.login,
+		dateIso: item.commit.author?.date ?? '',
+		url: item.html_url,
+		verified: item.commit.verification?.verified === true,
+		verificationReason: item.commit.verification?.reason,
+	};
+}
+
+function mapGitHubFileStatus(status: string): CommitFileChange['status'] {
+	switch (status) {
+		case 'added':
+			return 'added';
+		case 'removed':
+			return 'removed';
+		case 'renamed':
+			return 'renamed';
+		default:
+			return 'modified';
+	}
+}
+
+function mapGitHubIssue(item: GitHubIssueResponse): RemoteIssue {
+	const labels: string[] = [];
+	for (const label of item.labels ?? []) {
+		if (typeof label === 'string' && label.trim()) {
+			labels.push(label.trim());
+		} else if (typeof label === 'object' && label?.name) {
+			labels.push(label.name);
+		}
+	}
+	return {
+		number: item.number,
+		title: item.title,
+		body: item.body ?? '',
+		state: item.state === 'closed' ? 'closed' : 'open',
+		labels,
+		url: item.html_url,
+		author: item.user?.login ?? 'Unknown',
+		updatedAt: item.updated_at ?? '',
+	};
 }
 
 export class GitHubProvider implements GitForgeProvider {
@@ -139,9 +222,59 @@ export class GitHubProvider implements GitForgeProvider {
 			owner: repo.owner.login,
 			name: repo.name,
 			fullName: repo.full_name,
-			defaultBranch: repo.default_branch,
-			isPrivate: repo.private,
+			defaultBranch: repo.default_branch || 'main',
+			isPrivate: Boolean(repo.private),
 		}));
+	}
+
+	async getRepositoryInfo(owner: string, repo: string): Promise<RemoteRepository> {
+		const res = await this.http.request<GitHubRepoResponse>({
+			method: 'GET',
+			path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+			headers: this.authHeaders,
+		});
+		return {
+			owner: res.json.owner.login,
+			name: res.json.name,
+			fullName: res.json.full_name,
+			defaultBranch: res.json.default_branch || 'main',
+			isPrivate: Boolean(res.json.private),
+		};
+	}
+
+	async createRepository(params: CreateRepositoryParams): Promise<RemoteRepository> {
+		const safeName = validateRepositoryName(params.name);
+		const isPrivate = params.isPrivate ?? true;
+		const trimmedOwner = params.owner?.trim() ?? '';
+		let useOrg = false;
+		if (trimmedOwner.length > 0) {
+			const me = await this.http.request<GitHubUserResponse>({
+				method: 'GET',
+				path: '/user',
+				headers: this.authHeaders,
+			});
+			useOrg = trimmedOwner.toLowerCase() !== me.json.login.toLowerCase();
+		}
+		const endpoint = useOrg ? `/orgs/${encodeURIComponent(trimmedOwner)}/repos` : '/user/repos';
+
+		const created = await this.http.request<GitHubRepoResponse>({
+			method: 'POST',
+			path: endpoint,
+			headers: this.authHeaders,
+			body: {
+				name: safeName,
+				description: params.description?.trim() ?? '',
+				private: isPrivate,
+				auto_init: true,
+			},
+		});
+		return {
+			owner: created.json.owner.login,
+			name: created.json.name,
+			fullName: created.json.full_name,
+			defaultBranch: created.json.default_branch || 'main',
+			isPrivate: Boolean(created.json.private),
+		};
 	}
 
 	async listBranches(owner: string, repo: string): Promise<string[]> {
@@ -177,7 +310,6 @@ export class GitHubProvider implements GitForgeProvider {
 
 		const exactRef = refRes.status === 404 ? null : extractExactRef(refRes.json, branch);
 		if (!exactRef) {
-			// Distinguish an empty repository from a missing branch name on an existing repository.
 			const commitsCheck = await this.http.request<GitHubCommitListItem[]>({
 				method: 'GET',
 				path: `/repos/${encOwner}/${encRepo}/commits?per_page=1`,
@@ -468,14 +600,58 @@ export class GitHubProvider implements GitForgeProvider {
 			path: `/repos/${encOwner}/${encRepo}/commits?${query}`,
 			headers: this.authHeaders,
 		});
-		return res.json.map((item) => ({
-			sha: item.sha,
-			shortSha: item.sha.slice(0, 7),
-			message: (item.commit.message.split('\n')[0] ?? '').trim(),
-			authorName: item.commit.author?.name ?? 'Unknown',
-			dateIso: item.commit.author?.date ?? '',
-			url: item.html_url,
-		}));
+		return res.json.map(mapGitHubCommit);
+	}
+
+	async listRecentBranchCommits(
+		owner: string,
+		repo: string,
+		branch: string,
+		options: { remotePath?: string; sinceIso?: string; limit?: number; includeFiles?: boolean } = {},
+	): Promise<BranchCommitDetail[]> {
+		const encOwner = encodeURIComponent(owner);
+		const encRepo = encodeURIComponent(repo);
+		const limit = Math.min(50, Math.max(1, options.limit ?? 20));
+		const queryParts = [`sha=${encodeURIComponent(branch)}`, `per_page=${limit}`];
+		if (options.remotePath) {
+			queryParts.push(`path=${encodeURIComponent(options.remotePath)}`);
+		}
+		if (options.sinceIso) {
+			queryParts.push(`since=${encodeURIComponent(options.sinceIso)}`);
+		}
+		const res = await this.http.request<GitHubCommitListItem[]>({
+			method: 'GET',
+			path: `/repos/${encOwner}/${encRepo}/commits?${queryParts.join('&')}`,
+			headers: this.authHeaders,
+			allowStatuses: [404, 409],
+		});
+		if (res.status === 404 || res.status === 409 || !Array.isArray(res.json)) {
+			return [];
+		}
+
+		const includeFiles = options.includeFiles ?? true;
+		const out: BranchCommitDetail[] = [];
+		const fileLimit = Math.min(res.json.length, 25);
+		for (let i = 0; i < res.json.length; i += 1) {
+			const item = res.json[i];
+			if (!item) continue;
+			const base = mapGitHubCommit(item);
+			let files: CommitFileChange[] = [];
+			if (includeFiles && i < fileLimit) {
+				const detail = await this.http.request<GitHubCommitDetailResponse>({
+					method: 'GET',
+					path: `/repos/${encOwner}/${encRepo}/commits/${encodeURIComponent(item.sha)}`,
+					headers: this.authHeaders,
+				});
+				files = (detail.json.files ?? []).map((f) => ({
+					path: f.filename,
+					status: mapGitHubFileStatus(f.status),
+					previousPath: f.previous_filename,
+				}));
+			}
+			out.push({ ...base, files });
+		}
+		return out;
 	}
 
 	async readFileAtCommit(
@@ -501,5 +677,116 @@ export class GitHubProvider implements GitForgeProvider {
 			throw new Error(`Remote file "${remotePath}" at commit ${commitSha} has no blob SHA.`);
 		}
 		return this.readBlob(owner, repo, res.json.sha);
+	}
+
+	async upsertNoteShare(params: UpsertNoteShareParams): Promise<NoteShareResult> {
+		const fileName = params.filename.trim() || 'note.md';
+		if (params.existingId) {
+			const prevName = params.previousFilename?.trim();
+			const filesPayload: Record<string, { filename?: string; content: string }> =
+				prevName && prevName !== fileName
+					? { [prevName]: { filename: fileName, content: params.content } }
+					: { [fileName]: { content: params.content } };
+			const updated = await this.http.request<GitHubGistResponse>({
+				method: 'PATCH',
+				path: `/gists/${encodeURIComponent(params.existingId)}`,
+				headers: this.authHeaders,
+				body: {
+					description: params.description,
+					files: filesPayload,
+				},
+			});
+			return {
+				id: updated.json.id,
+				url: updated.json.html_url,
+				updated: true,
+			};
+		}
+
+		const created = await this.http.request<GitHubGistResponse>({
+			method: 'POST',
+			path: '/gists',
+			headers: this.authHeaders,
+			body: {
+				description: params.description,
+				public: Boolean(params.isPublic),
+				files: {
+					[fileName]: { content: params.content },
+				},
+			},
+		});
+		return {
+			id: created.json.id,
+			url: created.json.html_url,
+			updated: false,
+		};
+	}
+
+	async listIssues(
+		owner: string,
+		repo: string,
+		state: 'open' | 'closed' | 'all' = 'open',
+		limit = 50,
+	): Promise<RemoteIssue[]> {
+		const encOwner = encodeURIComponent(owner);
+		const encRepo = encodeURIComponent(repo);
+		const targetLimit = Math.min(100, Math.max(1, limit));
+		const perPage = Math.min(100, Math.max(targetLimit, 50));
+		const collected: RemoteIssue[] = [];
+
+		for (let page = 1; page <= 2 && collected.length < targetLimit; page += 1) {
+			const res = await this.http.request<GitHubIssueResponse[]>({
+				method: 'GET',
+				path: `/repos/${encOwner}/${encRepo}/issues?state=${encodeURIComponent(state)}&per_page=${perPage}&page=${page}`,
+				headers: this.authHeaders,
+			});
+			const batch = Array.isArray(res.json) ? res.json : [];
+			for (const item of batch) {
+				if (!item.pull_request) {
+					collected.push(mapGitHubIssue(item));
+					if (collected.length >= targetLimit) {
+						break;
+					}
+				}
+			}
+			if (batch.length < perPage) {
+				break;
+			}
+		}
+
+		return collected;
+	}
+
+	async createIssue(owner: string, repo: string, params: CreateIssueParams): Promise<RemoteIssue> {
+		const encOwner = encodeURIComponent(owner);
+		const encRepo = encodeURIComponent(repo);
+		const res = await this.http.request<GitHubIssueResponse>({
+			method: 'POST',
+			path: `/repos/${encOwner}/${encRepo}/issues`,
+			headers: this.authHeaders,
+			body: {
+				title: params.title,
+				body: params.body,
+				...(params.labels && params.labels.length > 0 ? { labels: params.labels } : {}),
+			},
+		});
+		return mapGitHubIssue(res.json);
+	}
+
+	async updateIssueState(
+		owner: string,
+		repo: string,
+		issueNumber: number,
+		state: 'open' | 'closed',
+	): Promise<RemoteIssue> {
+		const encOwner = encodeURIComponent(owner);
+		const encRepo = encodeURIComponent(repo);
+		const res = await this.http.request<GitHubIssueResponse>({
+			method: 'PATCH',
+			path: `/repos/${encOwner}/${encRepo}/issues/${issueNumber}`,
+			headers: this.authHeaders,
+			body: { state },
+		});
+		return mapGitHubIssue(res.json);
 	}
 }

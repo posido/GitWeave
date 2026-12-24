@@ -10,8 +10,8 @@
 
 <p>
   <a href="docs/QUICKSTART.md">Quickstart</a> &middot;
+  <a href="docs/FEATURES.md">Features</a> &middot;
   <a href="#installation">Install</a> &middot;
-  <a href="#features">Features</a> &middot;
   <a href="#permissions-and-network-disclosures">Security &amp; Scorecard</a> &middot;
   <a href="SECURITY.md">Security Policy</a> &middot;
   <a href="https://github.com/sponsors/posido">Sponsor</a>
@@ -23,8 +23,8 @@
   <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white" alt="TypeScript strict" />
   <img src="https://img.shields.io/badge/Runtime_Deps-0-0f172a" alt="Zero runtime dependencies" />
   <img src="https://img.shields.io/badge/Scorecard-0_Cautions-22c55e" alt="0 Scorecard Cautions" />
-  <a href="https://github.com/posido/gitweave/actions/workflows/ci.yml"><img src="https://github.com/posido/gitweave/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/posido/gitweave/actions/workflows/codeql.yml"><img src="https://github.com/posido/gitweave/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" /></a>
+  <a href="https://github.com/posido/GitWeave/actions/workflows/ci.yml"><img src="https://github.com/posido/GitWeave/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/posido/GitWeave/actions/workflows/codeql.yml"><img src="https://github.com/posido/GitWeave/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2563eb" alt="MIT License" /></a>
   <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-38d591" alt="PRs welcome" /></a>
   <a href="https://github.com/sponsors/posido"><img src="https://img.shields.io/badge/Sponsor-posido-db61a2?logo=githubsponsors&logoColor=white" alt="Sponsor posido" /></a>
@@ -42,16 +42,18 @@ GitWeave syncs your entire Obsidian vault or selected folders with GitHub, GitLa
 
 ## Features
 
-- Whole vault or multi-folder mappings: sync one folder, several independent folders, or your full vault across multiple repositories and branches. Per-folder exclude rules live in an optional `gitweave.ignore` file inside each mapped folder.
+See [docs/FEATURES.md](docs/FEATURES.md) for the complete reference of every feature and workflow.
+
+- Private-first repository creation and public-repo safety lock: create private repositories directly inside Obsidian (default private, danger warning for public). Every new mapping enables `Require private repository` by default and aborts outbound sync if the target repo is public.
+- Multi-forge fan-out and per-folder mappings: sync one folder or your entire vault across multiple GitHub, GitLab, and Forgejo/Gitea targets at once. Per-folder ignore rules live in `gitweave.ignore`.
 - Atomic single-commit sync: GitWeave uses the GitHub Git Data API, GitLab batch commits API, and Forgejo/Gitea 1.18+ batch contents API. Each sync lands as one commit with rename detection.
-- Sidebar source control and dry-run diff preview: stage or unstage individual notes and switch mappings or targets. Enter commit messages, inspect unified diffs before upload, and review recent activity.
-- Note history without a `.git` folder: browse remote commit history per note on desktop and mobile. Compare any revision against your buffer, then restore with a backup snapshot or save a copy.
-- Pre-push secret guard and privacy gate: GitWeave scans staged outbound notes for leaked tokens, API keys, and PEM private keys before upload. Frontmatter gates (`sync: false`, `private: true`, optional `publish: true`) exclude private notes, and private blocks (`%%private ... %%` or `<!-- gitweave:private -->...<!-- /gitweave:private -->`) strip on push while local files stay untouched.
-- Crash-safe sync journal and 3-way merge: GitWeave persists transaction phases across mobile suspensions or network drops and saves pre-apply snapshots under `_gitweave-backups/`. Expired snapshots move to Obsidian trash via `FileManager.trashFile`. Non-overlapping edits merge automatically, while overlapping edits open an interactive conflict modal.
-- Optional client-side end-to-end encryption: GitWeave encrypts mapped files locally with WebCrypto PBKDF2-SHA-256 (600,000 iterations) and AES-256-GCM. Each `GWV2` envelope embeds its random salt, iteration count, and IV while binding the relative path into GCM AAD. A second device only needs the same passphrase.
-- Draft branch and pull/merge request mode: push changes to a working branch from Obsidian. GitWeave creates or updates the matching GitHub pull request, GitLab merge request, or Forgejo pull request.
-- Markdown and static-site pipeline: optionally rewrite wikilinks, embeds, callouts, and routed asset paths for GitHub CommonMark or Quartz/Astro static sites without changing local Obsidian syntax.
-- English and German interface: GitWeave detects the Obsidian language via `getLanguage()` and supports manual override in settings.
+- Sidebar source control, dry-run diffs, and smart large-file assistant: stage individual notes, inspect unified diffs, and exclude oversized files in one click via `gitweave.ignore`.
+- Note history and signature verification without `.git`: browse remote commit history per note on desktop and mobile with `Verified` signature badges. Optionally enforce signed commits or trusted commit authors on pull.
+- Share private gists or snippets, vault changelogs, and issue sync: share single notes as GitHub Secret Gists (unlisted link) or GitLab Private Snippets (account-protected) after secret scanning. Generate API-native vault changelogs with wikilinks and sync repository issues bidirectionally as Markdown notes.
+- Pre-push secret guard and privacy gate: block leaked tokens, API keys, and PEM keys before upload. Exclude private notes via YAML frontmatter (`sync: false`, `private: true`, optional `publish: true`) and strip `%%private ... %%` blocks on upload.
+- Crash-safe sync journal, backups, and 3-way merge: recover interrupted syncs cleanly, snapshot local files to `_gitweave-backups/` before writes, and resolve overlapping edits interactively.
+- Client-side end-to-end encryption (`GWV2`): optionally encrypt mapped file contents with WebCrypto PBKDF2-SHA-256 (600,000 iterations) and AES-256-GCM bound to each file path. File names, folders, and approximate sizes remain visible on the remote host.
+- Draft branch pull/merge requests, Markdown transforms, and bilingual UI: push to draft branches with automatic PR or MR creation. Rewrite links for GitHub or Quartz/Astro, and switch between English and German.
 
 ## Permissions and network disclosures
 
@@ -67,10 +69,10 @@ GitWeave follows Obsidian Developer Policies and Community Scorecard rules:
 Requires Obsidian 1.13.0 or newer on desktop or mobile. Follow the full step-by-step setup guide in [docs/QUICKSTART.md](docs/QUICKSTART.md).
 
 1. Obsidian Community Plugins (recommended once listed): Open **Settings -> Community plugins -> Browse**, search for **GitWeave**, click **Install**, and click **Enable**.
-2. BRAT (1-click install and updates on desktop and mobile): Install **BRAT** from Community plugins, open **Settings -> BRAT -> Add Beta plugin**, and enter `https://github.com/posido/gitweave`.
-3. Manual install from GitHub Releases: Download `main.js`, `manifest.json`, and `styles.css` from [GitHub Releases](https://github.com/posido/gitweave/releases) into `<Vault>/.obsidian/plugins/gitweave/`. Reload plugins in Obsidian and toggle **GitWeave** on.
+2. BRAT (1-click install and updates on desktop and mobile): Install **BRAT** from Community plugins, open **Settings -> BRAT -> Add Beta plugin**, and enter `https://github.com/posido/GitWeave`.
+3. Manual install from GitHub Releases: Download `main.js`, `manifest.json`, and `styles.css` from [GitHub Releases](https://github.com/posido/GitWeave/releases) into `<Vault>/.obsidian/plugins/gitweave/`. Reload plugins in Obsidian and toggle **GitWeave** on.
 
-See [docs/QUICKSTART.md](docs/QUICKSTART.md) for token scopes (GitHub, GitLab, Forgejo/Gitea), folder mappings, E2EE setup, and second-device sync.
+See [docs/QUICKSTART.md](docs/QUICKSTART.md) for token scopes, folder mappings, and second-device setup, and [docs/FEATURES.md](docs/FEATURES.md) for the full feature guide.
 
 ## Development and verification
 

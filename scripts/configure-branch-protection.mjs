@@ -7,7 +7,7 @@ const repoFlagIndex = process.argv.indexOf('--repo');
 const repo =
 	repoFlagIndex !== -1 && process.argv[repoFlagIndex + 1]
 		? process.argv[repoFlagIndex + 1]
-		: 'posido/gitweave';
+		: 'posido/GitWeave';
 
 const [owner, repoName] = repo.split('/');
 if (!owner || !repoName) {
@@ -170,7 +170,7 @@ if (!existingRes.ok) {
 	const combined = `${existingRes.stderr}\n${existingRes.stdout}`;
 	if (ifSupported && isPlanGateError(combined)) {
 		console.log('DEFER Repository rulesets ("Protect main" and "Protect release tags"): GitHub Free blocks rulesets while repo is private (HTTP 403).');
-		console.log('      Run `npm run repo:protect` immediately after switching posido/gitweave to public.');
+		console.log('      Run `npm run repo:protect` immediately after switching posido/GitWeave to public.');
 		process.exit(0);
 	}
 	console.error(`FAIL  GET repos/${repo}/rulesets: ${combined}`);
