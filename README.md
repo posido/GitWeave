@@ -9,7 +9,8 @@
 <p><strong>Atomic multi-forge Git sync for Obsidian desktop and mobile over pure HTTPS.</strong></p>
 
 <p>
-  <a href="#setup">Quickstart</a> &middot;
+  <a href="docs/QUICKSTART.md">Quickstart</a> &middot;
+  <a href="#installation">Install</a> &middot;
   <a href="#features">Features</a> &middot;
   <a href="#permissions-and-network-disclosures">Security &amp; Scorecard</a> &middot;
   <a href="SECURITY.md">Security Policy</a> &middot;
@@ -61,13 +62,15 @@ GitWeave follows Obsidian Developer Policies and Community Scorecard rules:
 - Vault access: GitWeave reads and writes files only through Obsidian `Vault` and `FileManager` APIs inside your mappings and `_gitweave-backups/`. Expired backups and pulled deletions use `FileManager.trashFile()`.
 - Zero system execution: GitWeave avoids `child_process`, Node `fs`, `eval`, `new Function`, `localStorage`, `atob`, `btoa`, and clipboard APIs.
 
-## Setup
+## Installation
 
-1. Install GitWeave in Obsidian 1.13.0 or newer.
-2. Open **Settings -> GitWeave -> Forge accounts** and add a GitHub, GitLab, or Forgejo account. Use a fine-grained personal access token with `Contents: Read and write` (plus `Pull requests: Read and write` for pull request mode).
-3. Click **Test connection** and save.
-4. Under **Folder mappings**, add a mapping and leave **Vault folder** empty for whole-vault sync. Load repositories and branches or enter them manually, then pick direction, privacy gate, and E2EE options.
-5. Open **Source control** from the ribbon or command palette, click **Refresh** or **Preview diff**, and click **Sync now**.
+Requires Obsidian 1.13.0 or newer on desktop or mobile. Follow the full step-by-step setup guide in [docs/QUICKSTART.md](docs/QUICKSTART.md).
+
+1. Obsidian Community Plugins (recommended once listed): Open **Settings -> Community plugins -> Browse**, search for **GitWeave**, click **Install**, and click **Enable**.
+2. BRAT (1-click install and updates on desktop and mobile): Install **BRAT** from Community plugins, open **Settings -> BRAT -> Add Beta plugin**, and enter `https://github.com/posido/gitweave`.
+3. Manual install from GitHub Releases: Download `main.js`, `manifest.json`, and `styles.css` from [GitHub Releases](https://github.com/posido/gitweave/releases) into `<Vault>/.obsidian/plugins/gitweave/`. Reload plugins in Obsidian and toggle **GitWeave** on.
+
+See [docs/QUICKSTART.md](docs/QUICKSTART.md) for token scopes (GitHub, GitLab, Forgejo/Gitea), folder mappings, E2EE setup, and second-device sync.
 
 ## Development and verification
 
