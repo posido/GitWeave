@@ -227,6 +227,16 @@
 	color: var(--text-normal);
 }
 
+/* Centers the capital letters themselves. Line boxes round differently per system and font, which moved the text up. */
+@supports (text-box: trim-both cap alphabetic) {
+	.gitweave-badge {
+		display: inline-block;
+		padding: 5px 6px;
+		text-align: center;
+		text-box: trim-both cap alphabetic;
+	}
+}
+
 .gitweave-badge.is-push-create,
 .gitweave-badge.is-pull-create {
 	background-color: color-mix(in srgb, var(--color-green) 20%, transparent);
