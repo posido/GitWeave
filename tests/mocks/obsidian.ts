@@ -127,6 +127,14 @@ export class Modal {
 		this.app = app;
 		this.contentEl = {};
 		this.modalEl = {};
+		// Obsidian 1.16 sets these undocumented fields. A getter of the same name in a dialog makes this throw.
+		Object.entries({
+			shouldRestoreSelection: true, selection: null, win: null, shouldAnimateOpen: true, isOpen: false,
+			hasInitialInputFocus: true, dimBackground: true, bgOpacity: '0.85', isAnimated: false, scope: {},
+			containerEl: {}, bgEl: {}, headerEl: {}, titleEl: {},
+		}).forEach(([name, value]) => {
+			(this as unknown as Record<string, unknown>)[name] = value;
+		});
 	}
 	open(): void {
 		// no-op
