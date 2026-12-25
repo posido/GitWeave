@@ -217,8 +217,10 @@ export function decodeFallbackSecretScanText(relPath: string, bytes: Uint8Array)
 
 	const isAsciiText = (b: number): boolean => (b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d;
 	const isExplicitText = isEnvFile || TEXT_LIKE_EXTENSIONS.has(ext);
-	const content = bytes.filter((b) => b !== 0);
-	const isMostlyAscii = content.length > 0 && content.filter(isAsciiText).length / content.length >= 0.85;
+	const isAsciiPart = (part: Uint8Array): boolean =>
+		part.length > 0 && part.filter(isAsciiText).length >= part.length * 0.85;
+	// A script can carry a binary payload behind its text, so the first part counts as well.
+	const isMostlyAscii = isAsciiPart(bytes.filter((b) => b !== 0)) || isAsciiPart(bytes.subarray(0, 1024));
 	const latin1 = (): string => new TextDecoder('iso-8859-1', { fatal: false }).decode(bytes).replace(/\0+/g, ' ');
 	if ((bytes.byteLength & 1) === 0) {
 		// UTF-16 text in Cyrillic, Greek or CJK has few ASCII characters, and CJK characters such as U+6700 look

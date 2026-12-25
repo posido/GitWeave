@@ -111,9 +111,7 @@ export function sanitizeSecretKeyId(rawId: string, fallback: string): string {
 		.toLowerCase()
 		.replace(/[^a-z0-9-]+/g, '-')
 		.replace(/-+/g, '-')
-		.replace(/^-|-$/g, '')
-		// Reserved for passphrases that wait, see `waitingPassphraseId`.
-		.replace(/-next$/, '-next-key');
+		.replace(/^-|-$/g, '');
 	return cleaned || fallback;
 }
 
@@ -527,6 +525,9 @@ export function healSettings(
 			mappings.push(healed);
 		}
 	}
+	// Only a hand-edited file can hold an ID that is reserved for the waiting passphrase of a mapping.
+	const waitingIds = new Set(mappings.map((mapping) => waitingPassphraseId(mapping.encryption.secretKeyId)));
+	const freeSecretKeyId = (id: string): string => (waitingIds.has(id) ? `${id}-key` : id);
 
 	return {
 		schemaVersion: CURRENT_SCHEMA_VERSION,
@@ -536,8 +537,11 @@ export function healSettings(
 		maxFileSizeMb: clampNumber(raw.maxFileSizeMb, 1, 100, DEFAULT_SETTINGS.maxFileSizeMb),
 		commitMessageTemplate: asString(raw.commitMessageTemplate, DEFAULT_SETTINGS.commitMessageTemplate).trim() || DEFAULT_SETTINGS.commitMessageTemplate,
 		globalExcludes: mergedExcludes,
-		accounts,
-		mappings,
+		accounts: accounts.map((account) => ({ ...account, secretKeyId: freeSecretKeyId(account.secretKeyId) })),
+		mappings: mappings.map((mapping) => ({
+			...mapping,
+			encryption: { ...mapping.encryption, secretKeyId: freeSecretKeyId(mapping.encryption.secretKeyId) },
+		})),
 	};
 }
 

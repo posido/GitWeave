@@ -1783,31 +1783,8 @@ export class GitWeaveSyncEngine {
 			const plannedDeletes = plan.operations.filter(
 				(op) => op.kind === 'push-delete' && prevDraftFiles[op.path]?.deleted !== true,
 			).length;
-			// The same goes for a remote folder that somebody emptied or renamed. Untouched notes follow the host
-			// even if the plan calls them a conflict, so they count too. Edited ones open the conflict dialog.
-			const isUntouchedHere = (path: string): boolean => {
-				const local = ctx.localPrepared[path];
-				const tracked = ctx.promotedBaselines?.[path] ?? targetStateBefore?.files[path];
-				return local !== undefined && isUntouchedSinceSync(local, tracked);
-			};
-			const plannedTrashes = plan.operations.filter(
-				(op) =>
-					op.kind === 'pull-delete' ||
-					(op.kind === 'conflict' &&
-						op.remoteSha === undefined &&
-						options.resolvedConflicts?.[op.path] === undefined &&
-						isUntouchedHere(op.path)),
-			).length;
-			const wouldEmptyHost = plannedDeletes > 1 && Object.keys(ctx.localPrepared).length === 0;
-			const wouldEmptyVault = plannedTrashes > 1 && Object.keys(ctx.remoteByRelativePath).length === 0;
-			if (
-				(wouldEmptyHost || wouldEmptyVault) &&
-				!options.confirmedPlan &&
-				(options.stagedPaths === undefined || options.stagedPaths === null)
-			) {
-				const message = wouldEmptyHost
-					? this.t('abortEmptyVault', { count: plannedDeletes, mapping: mapping.label })
-					: this.t('abortEmptyRemote', { count: plannedTrashes, mapping: mapping.label });
+			const needsReviewedPlan = !options.confirmedPlan && !options.stagedPaths;
+			const abortForReview = async (message: string): Promise<SyncExecutionWithConflicts> => {
 				await this.appendLog('error', message, mapping.id, target.id);
 				return {
 					mappingId: mapping.id,
@@ -1823,6 +1800,9 @@ export class GitWeaveSyncEngine {
 					snapshotDir: null,
 					message,
 				};
+			};
+			if (plannedDeletes > 1 && Object.keys(ctx.localPrepared).length === 0 && needsReviewedPlan) {
+				return await abortForReview(this.t('abortEmptyVault', { count: plannedDeletes, mapping: mapping.label }));
 			}
 
 			const promotedBaselines = ctx.promotedBaselines ?? {};
@@ -2315,6 +2295,17 @@ export class GitWeaveSyncEngine {
 						reason: op.reason,
 					});
 				}
+			}
+
+			// The same goes for a remote folder that somebody emptied or renamed. Some notes only turn out here to
+			// follow the host without asking.
+			const plannedTrashes = plan.operations.filter(
+				(op) =>
+					op.kind === 'pull-delete' ||
+					(resolvedActions.get(op.path)?.kind === 'delete-both' && !options.resolvedConflicts?.[op.path]),
+			).length;
+			if (plannedTrashes > 1 && Object.keys(ctx.remoteByRelativePath).length === 0 && needsReviewedPlan) {
+				return await abortForReview(this.t('abortEmptyRemote', { count: plannedTrashes, mapping: mapping.label }));
 			}
 
 			if (postMergeSecretFindings.length > 0) {
@@ -3127,16 +3118,18 @@ export class GitWeaveSyncEngine {
 								!syncedFiles[file.path] &&
 								!ctx.isIgnored?.(file.path),
 						);
+				const probes = [
+					...Object.entries(ctx.remoteByRelativePath).map(([path, info]) => ({ path, ...info })),
+					...draftProbes,
+				];
+				// Files over the size limit are not downloaded for this either, unless there is nothing else.
+				const probesInLimit = probes.filter((file) => file.size <= maxProbeBytes);
 				await this.assertPassphraseMatchesRemote(
 					provider,
 					mapping,
 					target,
 					passphrase,
-					// Files over the size limit are not downloaded for this either.
-					[
-						...Object.entries(ctx.remoteByRelativePath).map(([path, info]) => ({ path, ...info })),
-						...draftProbes,
-					].filter((file) => file.size <= maxProbeBytes),
+					probesInLimit.length > 0 ? probesInLimit : probes.sort((a, b) => a.size - b.size).slice(0, 1),
 					syncedFiles,
 				);
 			}

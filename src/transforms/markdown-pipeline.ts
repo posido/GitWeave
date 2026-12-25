@@ -1093,7 +1093,7 @@ function rewriteParagraphOutbound(
 	return out;
 }
 
-/** The formula that a line with only `$$` opens in this block and that ends in a later one, if there is one. */
+/** The formula that starts with `$$` at the start of a line in this block and ends in a later one, if there is one. */
 function findOpenFormula(body: string, start: number, end: number): { start: number; end: number } | null {
 	if (!body.slice(start, end).includes('$$')) {
 		return null;
@@ -1102,7 +1102,7 @@ function findOpenFormula(body: string, start: number, end: number): { start: num
 	let opened = -1;
 	let pos = start;
 	for (const token of tokenizeParagraphOutsideInlineCode(body, start, end)) {
-		const match = token.kind === 'plain' ? /^[ \t]*\$\$[ \t]*$/m.exec(token.text) : null;
+		const match = token.kind === 'plain' ? /^[ \t]*\$\$/m.exec(token.text) : null;
 		if (match) {
 			opened = pos + match.index;
 			break;
@@ -1155,7 +1155,7 @@ function transformBodyOutsideFences(
 		// Clone once per block in O(1) and step mutably to find scopeEnd in O(L).
 		const probe = cloneCommonMarkStepperState(state);
 		let scopeEnd = findInlineBlockScopeEnd(body, i, kind, probe);
-		// Blank lines end a paragraph, but not a formula that was opened by a line with only `$$`.
+		// Blank lines and list markers end a paragraph, but not a formula that began on a line of its own.
 		const formula = findOpenFormula(body, i, scopeEnd);
 		const textEnd = formula?.start ?? scopeEnd;
 		if (textEnd > i) {

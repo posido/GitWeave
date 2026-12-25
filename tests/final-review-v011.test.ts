@@ -2214,6 +2214,17 @@ describe('final review, round 4: sync', () => {
 		await first.write('b.md', 'same tOO');
 		await first.sync();
 		expect(read).not.toContain(larger);
+
+		// If there is nothing smaller, a mistyped passphrase still has to show up before the upload.
+		const large = new MockProvider();
+		const desktop = new Device(mapping(), large);
+		await desktop.write('rec.txt', 'x'.repeat(1024 * 1024 + 100));
+		await desktop.sync();
+		const phone = new Device(mapping(), large);
+		phone.data = { ...phone.data, settings: { ...phone.data.settings, maxFileSizeMb: 1 } };
+		phone.passphrase = 'typo';
+		await phone.write('memo.txt', 'memo');
+		expect((await phone.sync()).message).toContain('wrong passphrase');
 	});
 
 	it('produces the same encrypted bytes on a retry, but not for changed content', async () => {
@@ -2273,13 +2284,18 @@ describe('final review, round 4: sync', () => {
 		expect(blocked.status).toBe('aborted');
 		expect(blocked.message).toContain('2 synced files would be moved to the trash here');
 		expect(await device.read('a.md')).toBe('a');
-		// Notes edited here are not trashed, they only need an answer.
+		// Notes edited here, or with private blocks, are not trashed. They only need an answer.
 		await device.write('a.md', 'a2');
 		await device.write('b.md', 'b2');
 		expect((await device.sync()).status).toBe('needs-conflict-resolution');
 		await device.write('a.md', 'a');
 		await device.write('b.md', 'b');
 		expect((await device.sync({ confirmedPlan: true })).appliedPulls).toBe(2);
+		const second = new Device(makeMapping(), new MockProvider());
+		for (const name of ['a.md', 'b.md']) await second.write(name, `${name}\n%%private\nmine\n%%\n`);
+		await second.sync();
+		removeRemote(second.provider, 'remote-2', 'a.md', 'b.md');
+		expect((await second.sync()).status).toBe('needs-conflict-resolution');
 	});
 
 	it('handles a file on one side and a folder of the same name on the other', async () => {
@@ -2852,11 +2868,12 @@ describe('final review, round 5', () => {
 	});
 
 	it('reserves the names of waiting passphrases', () => {
-		const healed = healPersistedData({
-			settings: { mappings: [{ id: 'm', targets: [], encryption: { enabled: true, secretKeyId: 'gitweave-e2ee-x-next' } }] },
-		});
-		expect(healed.settings.mappings[0]?.encryption.secretKeyId).toBe('gitweave-e2ee-x-next-key');
-		expect(healPersistedData(JSON.parse(JSON.stringify(healed))).settings.mappings[0]?.encryption.secretKeyId).toBe('gitweave-e2ee-x-next-key');
+		const idsOf = (...ids: string[]) => {
+			const mappings = ids.map((secretKeyId, i) => ({ id: `m${i}`, targets: [], encryption: { enabled: true, secretKeyId } }));
+			return healPersistedData({ settings: { mappings } }).settings.mappings.map((m) => m.encryption.secretKeyId);
+		};
+		expect(idsOf('x', 'x-next')).toEqual(['x', 'x-next-key']);
+		expect(idsOf('x-next')).toEqual(['x-next']);
 	});
 
 	it('asks about a note whose last synced version Forgejo no longer has', async () => {
@@ -2918,6 +2935,10 @@ describe('final review, round 5', () => {
 		const text = `${'最一言　漢字かな'.repeat(60)}\n${token}\n`;
 		const utf16 = new Uint8Array(new Uint16Array(Array.from(text, (ch) => ch.charCodeAt(0))).buffer);
 		expect(decodeFallbackSecretScanText('notes.txt', utf16)).toContain(token);
+		// A script can carry a compressed payload.
+		const payload = new Uint8Array(41501).map((_, i) => (i * 31) % 256);
+		payload.set(utf8ToBytes(`#!/bin/sh\nexport T=${token}\n${'# text\n'.repeat(200)}`));
+		expect(decodeFallbackSecretScanText('setup.run', payload)).toContain(token);
 		// Zero bytes at the start of an ASCII log are padding, not UTF-16.
 		const padded = new Uint8Array(402);
 		padded.set(utf8ToBytes(`${'plain text '.repeat(12)}\n${token}`), 201);
@@ -2933,6 +2954,8 @@ describe('final review, round 5', () => {
 		);
 		const aligned = '$$\\begin{aligned}\na &= [[b]]\n\\end{aligned}\n$$\n';
 		expect(convert(`${aligned}\nSee [[Note]].\n\n$$\nc\n$$\n`)).toBe(`${aligned}\nSee [Note](Note.md).\n\n$$\nc\n$$\n`);
+		const withList = '$$\\begin{aligned}\na &= [[b]]\n+ c\n\\end{aligned}\n$$\n';
+		expect(convert(`${withList}\nSee [[Note]].\n\n$$\nc\n$$\n`)).toBe(`${withList}\nSee [Note](Note.md).\n\n$$\nc\n$$\n`);
 		expect(convert('[[a]]:\n$$\nf(x) = [[x]]\n\ng(x) = 1\n$$\n[[b]]\n')).toBe('[a](a.md):\n$$\nf(x) = [[x]]\n\ng(x) = 1\n$$\n[b](b.md)\n');
 	});
 
