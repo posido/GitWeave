@@ -1095,19 +1095,23 @@ function rewriteParagraphOutbound(
 
 /** The formula that a line with only `$$` opens in this block and that ends in a later one, if there is one. */
 function findOpenFormula(body: string, start: number, end: number): { start: number; end: number } | null {
-	let opened = -1;
-	let contentStart = end;
-	for (let pos = start; pos < end; ) {
-		const nl = body.indexOf('\n', pos);
-		const next = nl === -1 ? body.length : nl + 1;
-		if (body.slice(pos, next).trim() === '$$') {
-			opened = opened === -1 ? pos : -1;
-			contentStart = next;
-		}
-		pos = next;
+	if (!body.slice(start, end).includes('$$')) {
+		return null;
 	}
-	const close = opened === -1 ? -1 : body.indexOf('$$', contentStart);
-	if (close < end) {
+	// Formulas that end inside the block are tokens of their own, so a `$$` in plain text is an open one.
+	let opened = -1;
+	let pos = start;
+	for (const token of tokenizeParagraphOutsideInlineCode(body, start, end)) {
+		const match = token.kind === 'plain' ? /^[ \t]*\$\$[ \t]*$/m.exec(token.text) : null;
+		if (match) {
+			opened = pos + match.index;
+			break;
+		}
+		pos += token.text.length;
+	}
+	const isOwnLine = opened === start || body[opened - 1] === '\n';
+	const close = opened === -1 || !isOwnLine ? -1 : body.indexOf('$$', end);
+	if (close === -1) {
 		return null;
 	}
 	const nl = body.indexOf('\n', close);

@@ -1220,10 +1220,14 @@ export class GitWeaveSyncEngine {
 
 		// A file on one side and a folder of that name on the other cannot both exist. Uploading the file would
 		// replace the whole folder on the host. It is fine if this sync removes one of them anyway.
+		const allRemotePaths = remoteTree.entries.flatMap((entry) => stripPrefix(entry.path, target.remotePath) || []);
+		const remotePathSet = new Set(allRemotePaths);
+		const localPathSet = new Set(localPathsSeen);
 		const willBeTrashedHere = (path: string): boolean => {
 			const prepared = localPrepared[path];
 			return (
 				mapping.direction !== 'push-only' &&
+				!remotePathSet.has(path) &&
 				prepared?.isReplaceable === true &&
 				isUntouchedSinceSync(prepared, targetState.files[path])
 			);
@@ -1233,6 +1237,7 @@ export class GitWeaveSyncEngine {
 			const remote = remoteSnapshots[path];
 			return (
 				mapping.direction !== 'pull-only' &&
+				!localPathSet.has(path) &&
 				tracked !== undefined &&
 				remote !== undefined &&
 				unmatchedWithheldPaths.size === 0 &&
@@ -1240,13 +1245,20 @@ export class GitWeaveSyncEngine {
 				(mapping.direction === 'push-only' || tracked.remoteBlobSha === remote.sha)
 			);
 		};
+		// Names are compared without regard to case, so one side may already hold both of them. Then nothing new
+		// is in the way there, and files that both sides have keep syncing.
 		const withholdClash = (localPath: string, remotePath: string): void => {
-			if (localPrepared[localPath]) {
+			const hostHasLocalFolder = (): boolean => {
+				// The local folder that has the name of the remote file, for a local path inside it.
+				const folder = localPath.length > remotePath.length ? localPath.slice(0, remotePath.length + 1) : '';
+				return folder !== '' && allRemotePaths.some((path) => path.startsWith(folder));
+			};
+			if (localPrepared[localPath] && !remotePathSet.has(localPath) && !hostHasLocalFolder()) {
 				reportWithheld(localPath, 'planFolderClash', { localSha: localSnapshots[localPath]?.sha });
 				withholdLocal(localPath);
 			}
 			const remote = remoteSnapshots[remotePath];
-			if (remote) {
+			if (remote && !localPathSet.has(remotePath)) {
 				reportWithheld(remotePath, 'planFolderClash', { remoteSha: remote.sha });
 				withheldPaths.add(remotePath);
 				delete remoteSnapshots[remotePath];
@@ -1254,7 +1266,6 @@ export class GitWeaveSyncEngine {
 			}
 		};
 		// Files that are skipped for another reason, such as an ignore rule, are in the way just the same.
-		const allRemotePaths = remoteTree.entries.flatMap((entry) => stripPrefix(entry.path, target.remotePath) || []);
 		const folderClashes = [
 			...findFolderClashes(localPathsSeen, allRemotePaths).map(({ file, below }) => ({ local: file, remote: below })),
 			...findFolderClashes(allRemotePaths, localPathsSeen).map(({ file, below }) => ({ local: below, remote: file })),
@@ -1319,7 +1330,18 @@ export class GitWeaveSyncEngine {
 				}
 				const existingTracked = targetState.files[relPath];
 				const trackedRemoteSha = existingTracked?.remoteBlobSha || '__none__';
-				if (draftEntry.baseRemoteSha !== undefined && draftEntry.baseRemoteSha !== trackedRemoteSha) {
+				// The record of an excluded note is dropped once its copy on the host is gone. Its draft stays known,
+				// because the user still has to hear about it.
+				const local = localPrepared[relPath];
+				const isExcludedNote =
+					existingTracked === undefined &&
+					local?.textContent !== undefined &&
+					!evaluatePrivacyGate(relPath, local.textContent, mapping.privacyGate).allowed;
+				if (
+					draftEntry.baseRemoteSha !== undefined &&
+					draftEntry.baseRemoteSha !== trackedRemoteSha &&
+					!isExcludedNote
+				) {
 					consumedDraftEntries.push({ branch: draftBranchName, path: relPath });
 					continue;
 				}
@@ -3301,11 +3323,16 @@ export class GitWeaveSyncEngine {
 
 				/** Moving the last file out of a folder leaves the folder, which would block a file of that name. */
 				const trashEmptyFolder = async (vaultPath: string): Promise<void> => {
-					if (
-						this.deps.vault.folderExists(vaultPath) &&
-						this.deps.vault.listFilesUnder(vaultPath).length === 0
-					) {
-						await this.deps.vault.trashFile(vaultPath);
+					// Most file systems ignore case, so a folder `Todo` blocks a file `todo` as well.
+					const siblings = this.deps.vault.listSubfolders?.(getParentDirectory(vaultPath)) ?? [vaultPath];
+					for (const folder of siblings) {
+						if (
+							folder.toLowerCase() === vaultPath.toLowerCase() &&
+							this.deps.vault.folderExists(folder) &&
+							this.deps.vault.listFilesUnder(folder).length === 0
+						) {
+							await this.deps.vault.trashFile(folder);
+						}
 					}
 				};
 

@@ -111,7 +111,9 @@ export function sanitizeSecretKeyId(rawId: string, fallback: string): string {
 		.toLowerCase()
 		.replace(/[^a-z0-9-]+/g, '-')
 		.replace(/-+/g, '-')
-		.replace(/^-|-$/g, '');
+		.replace(/^-|-$/g, '')
+		// Reserved for passphrases that wait, see `waitingPassphraseId`.
+		.replace(/-next$/, '-next-key');
 	return cleaned || fallback;
 }
 

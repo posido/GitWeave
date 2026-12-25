@@ -217,9 +217,10 @@ export function decodeFallbackSecretScanText(relPath: string, bytes: Uint8Array)
 
 	const isAsciiText = (b: number): boolean => (b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d;
 	const isExplicitText = isEnvFile || TEXT_LIKE_EXTENSIONS.has(ext);
-	const sampleLen = Math.min(bytes.byteLength, 1024);
-	const isMostlyAscii = bytes.subarray(0, sampleLen).filter(isAsciiText).length / sampleLen >= 0.85;
-	if (!isMostlyAscii && (bytes.byteLength & 1) === 0) {
+	const content = bytes.filter((b) => b !== 0);
+	const isMostlyAscii = content.length > 0 && content.filter(isAsciiText).length / content.length >= 0.85;
+	const latin1 = (): string => new TextDecoder('iso-8859-1', { fatal: false }).decode(bytes).replace(/\0+/g, ' ');
+	if ((bytes.byteLength & 1) === 0) {
 		// UTF-16 text in Cyrillic, Greek or CJK has few ASCII characters, and CJK characters such as U+6700 look
 		// like ASCII in the wrong byte order. Spaces and line breaks tell the two apart.
 		const little = { ascii: 0, blank: 0 };
@@ -235,14 +236,12 @@ export function decodeFallbackSecretScanText(relPath: string, bytes: Uint8Array)
 		const isLittle = little.blank === big.blank ? little.ascii >= big.ascii : little.blank > big.blank;
 		const { ascii } = isLittle ? little : big;
 		if (ascii > 0 && (isExplicitText || ascii / (bytes.byteLength / 2) >= 0.02)) {
-			return new TextDecoder(isLittle ? 'utf-16le' : 'utf-16be', { fatal: false }).decode(bytes);
+			// Zero bytes can also be mere padding, for example in a log after a crash, so scan both readings.
+			const utf16 = new TextDecoder(isLittle ? 'utf-16le' : 'utf-16be', { fatal: false }).decode(bytes);
+			return isMostlyAscii ? `${latin1()}\n${utf16}` : `${utf16}\n${latin1()}`;
 		}
 	}
-	if (!isMostlyAscii && !isExplicitText) {
-		return undefined;
-	}
-
-	return new TextDecoder('iso-8859-1', { fatal: false }).decode(bytes).replace(/\0+/g, ' ');
+	return isMostlyAscii || isExplicitText ? latin1() : undefined;
 }
 
 const LFS_POINTER_START = 'version https://git-lfs.github.com/spec/v1';

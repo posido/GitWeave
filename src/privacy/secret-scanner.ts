@@ -174,24 +174,51 @@ export function withOriginalLines<T extends { line: number }>(
 		}
 		return start !== null && blockEnd !== '';
 	});
-	const lineNumbers: number[] = [];
+	const scannedLines = scanned.split(/\r?\n/);
+	/** 0-based line in the note, or -1 for a line that was rewritten or only partly removed. */
+	const exact: number[] = [];
 	let next = 0;
-	let changedLines = 0;
-	for (const line of scanned.split(/\r?\n/)) {
+	for (const line of scannedLines) {
 		const isMatch = (candidate: string, index: number): boolean => index >= next && candidate === line;
 		const visible = originalLines.findIndex((candidate, index) => isMatch(candidate, index) && !isPrivate[index]);
 		const found = visible === -1 ? originalLines.findIndex(isMatch) : visible;
-		if (found === -1) {
-			// A line that was only partly removed or rewritten: count on from the last known one.
-			lineNumbers.push(Math.min(next + changedLines + 1, originalLines.length));
-			changedLines += 1;
-		} else {
-			lineNumbers.push(found + 1);
-			next = found + 1;
-			changedLines = 0;
-		}
+		exact.push(found);
+		next = found === -1 ? next : found + 1;
 	}
-	return findings.map((finding) => ({ ...finding, line: lineNumbers[finding.line - 1] ?? finding.line }));
+	const lineOf = (index: number): number => {
+		const known = exact[index];
+		if (known === undefined || known !== -1) {
+			return (known ?? index) + 1;
+		}
+		// Of the lines between its known neighbors, a rewritten line comes from the most similar one.
+		const from = Math.max(-1, ...exact.slice(0, index)) + 1;
+		const to = exact.slice(index + 1).find((line) => line !== -1) ?? originalLines.length;
+		let best = Math.min(from, originalLines.length - 1);
+		let bestScore = -1;
+		for (let i = from; i < to; i += 1) {
+			const score = isPrivate[i] ? 0 : commonEnds(originalLines[i] ?? '', scannedLines[index] ?? '');
+			if (score > bestScore) {
+				best = i;
+				bestScore = score;
+			}
+		}
+		return best + 1;
+	};
+	return findings.map((finding) => ({ ...finding, line: lineOf(finding.line - 1) }));
+}
+
+/** Number of equal characters at the start and the end of both texts. */
+function commonEnds(a: string, b: string): number {
+	const max = Math.min(a.length, b.length);
+	let start = 0;
+	while (start < max && a[start] === b[start]) {
+		start += 1;
+	}
+	let end = 0;
+	while (end < max - start && a[a.length - 1 - end] === b[b.length - 1 - end]) {
+		end += 1;
+	}
+	return start + end;
 }
 
 export function scanForSecrets(

@@ -2470,7 +2470,7 @@ describe('final review, round 4: rules, text and hosts', () => {
 		const device = new Device(makeMapping(), new MockProvider());
 		await device.write('a.md', note);
 		expect((await device.sync()).secretFindings.map((finding) => finding.line)).toEqual([8]);
-		expect(withOriginalLines([{ line: 2 }, { line: 3 }], 'a\nx\nb [[c]]\nd', 'a\nb [c](c.md)\nd')).toEqual([{ line: 2 }, { line: 4 }]);
+		expect(withOriginalLines([{ line: 2 }, { line: 3 }], 'a\nx\nb [[c]]\nd', 'a\nb [c](c.md)\nd')).toEqual([{ line: 3 }, { line: 4 }]);
 	});
 
 	it('redacts tokens but not ordinary words, and names a realistic wait', async () => {
@@ -2791,6 +2791,54 @@ describe('final review, round 5', () => {
 		expect(await reasonOf(device, 'Plan')).toBe(en.planFolderClash);
 	});
 
+	it('keeps syncing files whose clashing names both sides already have', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		await device.write('Todo', 'file');
+		await device.write('todo/a.md', 'note');
+		await device.sync();
+		await provider.seedRemoteFile('main', 'todo/a.md', 'edited on the host', 'remote-2');
+		await device.write('Todo', 'edited here');
+		expect((await device.sync()).status).toBe('synced');
+		expect(remoteText(provider, 'Todo')).toBe('edited here');
+		expect(await device.read('todo/a.md')).toBe('edited on the host');
+
+		// The host has a file next to the folder. It stays there, and the notes in the folder keep syncing.
+		await device.write('docs/a.md', 'a');
+		await device.sync();
+		await provider.seedRemoteFile('main', 'Docs', 'x', 'remote-3');
+		await device.write('docs/a.md', 'a2');
+		await device.write('docs/sub/new.md', 'new');
+		await device.sync();
+		expect(remoteText(provider, 'docs/a.md')).toBe('a2');
+		expect(remotePaths(provider)).toContain('docs/sub/new.md');
+		expect(await reasonOf(device, 'Docs')).toBe(en.planFolderClash);
+		expect(device.vault.fileExists('Notes/Docs')).toBe(false);
+	});
+
+	it('keeps warning about a draft after the copy on the base branch was deleted', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		await device.write('a.md', 'v1');
+		await device.write('b.md', 'b');
+		await device.sync();
+		await device.write('a.md', 'v2');
+		await device.sync({ overrideBranchMode: 'pull-request' });
+		await device.write('a.md', '---\nprivate: true\n---\nv2');
+		removeRemote(provider, 'remote-2', 'a.md');
+		await device.sync();
+		await device.sync();
+		expect(await reasonOf(device, 'a.md')).toContain('still in the draft branch');
+	});
+
+	it('reserves the names of waiting passphrases', () => {
+		const healed = healPersistedData({
+			settings: { mappings: [{ id: 'm', targets: [], encryption: { enabled: true, secretKeyId: 'gitweave-e2ee-x-next' } }] },
+		});
+		expect(healed.settings.mappings[0]?.encryption.secretKeyId).toBe('gitweave-e2ee-x-next-key');
+		expect(healPersistedData(JSON.parse(JSON.stringify(healed))).settings.mappings[0]?.encryption.secretKeyId).toBe('gitweave-e2ee-x-next-key');
+	});
+
 	it('asks about a note whose last synced version Forgejo no longer has', async () => {
 		const provider = new MockProvider();
 		Object.assign(provider, { kind: 'forgejo' });
@@ -2850,6 +2898,10 @@ describe('final review, round 5', () => {
 		const text = `${'最一言　漢字かな'.repeat(60)}\n${token}\n`;
 		const utf16 = new Uint8Array(new Uint16Array(Array.from(text, (ch) => ch.charCodeAt(0))).buffer);
 		expect(decodeFallbackSecretScanText('notes.txt', utf16)).toContain(token);
+		// Zero bytes at the start of an ASCII log are padding, not UTF-16.
+		const padded = new Uint8Array(402);
+		padded.set(utf8ToBytes(`${'plain text '.repeat(12)}\n${token}`), 201);
+		expect(decodeFallbackSecretScanText('server.log', padded)).toContain(token);
 		expect(decodeFallbackSecretScanText('data.bin2', new Uint8Array(4096).map((_, i) => (i * 7) % 251))).toBeUndefined();
 	});
 
@@ -2859,12 +2911,16 @@ describe('final review, round 5', () => {
 		expect(convert('Formula:\n$$\na\n\n$$\n\nSee [[Note]].\n\n$$\nc\n$$\n')).toBe(
 			'Formula:\n$$\na\n\n$$\n\nSee [Note](Note.md).\n\n$$\nc\n$$\n',
 		);
+		const aligned = '$$\\begin{aligned}\na &= [[b]]\n\\end{aligned}\n$$\n';
+		expect(convert(`${aligned}\nSee [[Note]].\n\n$$\nc\n$$\n`)).toBe(`${aligned}\nSee [Note](Note.md).\n\n$$\nc\n$$\n`);
 		expect(convert('[[a]]:\n$$\nf(x) = [[x]]\n\ng(x) = 1\n$$\n[[b]]\n')).toBe('[a](a.md):\n$$\nf(x) = [[x]]\n\ng(x) = 1\n$$\n[b](b.md)\n');
 	});
 
 	it('points at the uploaded line, not at the same line in a private block', () => {
 		const original = 'a\n%%private\nkey\n%%\nkey\n';
 		expect(withOriginalLines([{ line: 2 }], original, 'a\nkey\n')).toEqual([{ line: 5 }]);
+		const linked = '---\ntags: [ops]\n---\nDeploy via [[Runbook]] with key\n';
+		expect(withOriginalLines([{ line: 1 }], linked, 'Deploy via [Runbook](Runbook.md) with key\n')).toEqual([{ line: 4 }]);
 	});
 
 	it('keeps issue folders of repositories such as .github and notes in another language', async () => {
