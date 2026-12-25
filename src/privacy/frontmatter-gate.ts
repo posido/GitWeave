@@ -977,7 +977,9 @@ export function parseFrontmatter(content: string, gateKeys?: ReadonlySet<string>
 					properties[key] = lower === 'true' ? true : lower === 'false' ? false : rawVal.trim();
 				} else if (typeof rawVal === 'number') {
 					properties[key] = String(rawVal);
-				} else if (rawVal !== null && rawVal !== undefined) {
+				} else if (rawVal === null) {
+					properties[key] = '';
+				} else {
 					complexKeys.add(key);
 				}
 			}
@@ -2009,6 +2011,46 @@ export function parseFrontmatter(content: string, gateKeys?: ReadonlySet<string>
 		...(complexKeys.size > 0 ? { complexKeys } : {}),
 		...(duplicateKeys.size > 0 ? { duplicateKeys } : {}),
 	};
+}
+
+const CLEAR_NO_WORDS = new Set(['no', 'off', 'n', '0', 'nein']);
+
+function isClearNo(value: string | boolean | undefined): boolean {
+	return value === false || (typeof value === 'string' && CLEAR_NO_WORDS.has(value.toLowerCase()));
+}
+
+/** What editors turn the line "---" into: escaped, indented, another kind of rule, or typographic dashes. */
+function isDelimiterLike(line: string): boolean {
+	const marks = line.replace(/[\s\\\u200B-\u200D\u2060\uFEFF]/g, '');
+	return /^(?:-{2,}|[*_]{3,}|[-\u2013\u2014]*[\u2013\u2014][-\u2013\u2014]*)$/.test(marks);
+}
+
+/**
+ * True when a note starts with something that was meant as frontmatter but is not, and that names a privacy key.
+ * Such a note looks protected to its author, although Obsidian and GitWeave see plain text.
+ */
+function hasDamagedFrontmatter(content: string, gateKeys: string[]): boolean {
+	const lines = content.split(/\r\n?|[\n\u2028\u2029]/);
+	const openIndex = lines.findIndex((line) => line.replace(/[\s\u200B-\u200D\u2060\uFEFF]/g, '') !== '');
+	if (openIndex < 0 || !isDelimiterLike(lines[openIndex] ?? '')) {
+		return false;
+	}
+	const names = gateKeys.map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+	const gateEntry = new RegExp(`(?:^|[\\s"'*_\`{,])(?:${names})["'*_\`]*\\s*:`, 'i');
+	for (const rawLine of lines.slice(openIndex + 1)) {
+		const line = rawLine.replace(/\\/g, '');
+		if (isDelimiterLike(rawLine)) {
+			return false;
+		}
+		if (gateEntry.test(line)) {
+			return true;
+		}
+		// Blank lines, entries, comments, list items and indented lines can belong to frontmatter. Other text cannot.
+		if (line.trim() !== '' && !line.includes(':') && !/^(?:\s|[-*+#])/.test(line)) {
+			return false;
+		}
+	}
+	return false;
 }
 
 interface FenceState {
@@ -9452,6 +9494,14 @@ export function evaluatePrivacyGate(
 		};
 	}
 	const { properties } = parsedFrontmatter;
+	if (parsedFrontmatter.bodyStartIndex === 0 && hasDamagedFrontmatter(content, ['private', 'publish', 'sync', excludeKey])) {
+		return {
+			allowed: false,
+			reason: 'Excluded because the frontmatter does not start with "---" in the first line',
+			transformedContent: content,
+			strippedBlockCount: 0,
+		};
+	}
 
 	const hasDuplicatePublish =
 		config.requirePublishFrontmatter && Boolean(parsedFrontmatter.duplicateKeys?.has('publish'));
@@ -9494,7 +9544,7 @@ export function evaluatePrivacyGate(
 	}
 
 	const excludeValue = properties[excludeKey];
-	if (excludeValue === false || (typeof excludeValue === 'string' && excludeValue.toLowerCase() === 'exclude')) {
+	if (isClearNo(excludeValue) || (typeof excludeValue === 'string' && excludeValue.toLowerCase() === 'exclude')) {
 		return {
 			allowed: false,
 			reason: `Excluded by frontmatter "${excludeKey}: ${String(excludeValue)}"`,
@@ -9507,6 +9557,16 @@ export function evaluatePrivacyGate(
 		return {
 			allowed: false,
 			reason: 'Excluded by frontmatter "private: true"',
+			transformedContent: content,
+			strippedBlockCount: 0,
+		};
+	}
+
+	// An empty or unusual value is most likely meant as private, so only a clear no lets the note leave the vault.
+	if (properties.private !== undefined && !isClearNo(properties.private)) {
+		return {
+			allowed: false,
+			reason: `Excluded because frontmatter "${`private: ${properties.private}`.trim()}" is not set to "false"`,
 			transformedContent: content,
 			strippedBlockCount: 0,
 		};

@@ -7,12 +7,22 @@ const FAKE_GITHUB = ['ghp', '_1234567890abcdefghij1234567890'].join('');
 const FAKE_AWS = ['AKIA', '1234567890ABCDEF'].join('');
 const FAKE_PEM = ['-----BEGIN ', 'PRIVATE KEY-----'].join('');
 
+const HELD_BACK = ['sync-false', 'private-true', 'private-empty', 'private-other', 'damaged-header'];
+
 function buildNote(s) {
 	const parts = [];
 	if (s.frontmatter === 'sync-false') {
 		parts.push('---\nsync: false\n---');
 	} else if (s.frontmatter === 'private-true') {
 		parts.push('---\nprivate: true\n---');
+	} else if (s.frontmatter === 'private-empty') {
+		parts.push('---\nprivate:\n---');
+	} else if (s.frontmatter === 'private-other') {
+		parts.push('---\nprivate: ja\n---');
+	} else if (s.frontmatter === 'private-false') {
+		parts.push('---\nprivate: false\n---');
+	} else if (s.frontmatter === 'damaged-header') {
+		parts.push('\\---\n\nprivate: true\n\n\\---');
 	} else if (s.frontmatter === 'publish-true') {
 		parts.push('---\npublish: true\n---');
 	}
@@ -33,7 +43,7 @@ function buildNote(s) {
 }
 
 function expectedGateAllowed(s) {
-	if (s.frontmatter === 'sync-false' || s.frontmatter === 'private-true') return false;
+	if (HELD_BACK.includes(s.frontmatter)) return false;
 	if (s.requirePublish && s.frontmatter !== 'publish-true') return false;
 	return true;
 }
@@ -66,7 +76,7 @@ function evaluatePrivacy(s) {
 }
 
 const initStates = [];
-for (const frontmatter of ['none', 'sync-false', 'private-true', 'publish-true']) {
+for (const frontmatter of ['none', 'publish-true', 'private-false', ...HELD_BACK]) {
 	for (const hasPrivateBlock of [false, true]) {
 		for (const secretKind of ['none', 'github-pat', 'aws-key', 'pem', 'placeholder']) {
 			for (const requirePublish of [false, true]) {
@@ -117,7 +127,7 @@ runPropertyModel({
 	invariants: [
 		{
 			name: 'excluded-notes-blocked',
-			holds: (s) => !s.evaluated || !['sync-false', 'private-true'].includes(s.frontmatter) || s.gateAllowed === false,
+			holds: (s) => !s.evaluated || !HELD_BACK.includes(s.frontmatter) || s.gateAllowed === false,
 		},
 		{
 			name: 'private-blocks-never-leak',

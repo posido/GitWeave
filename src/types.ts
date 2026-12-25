@@ -140,6 +140,8 @@ export interface SecretFinding {
 	ruleLabel: string;
 	redactedPreview: string;
 	fingerprint?: string;
+	/** Checksum of path, rule and credential. A permanent approval stores only this. */
+	approvalKey?: string;
 }
 
 export interface OversizedFileEntry {

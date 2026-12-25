@@ -1,4 +1,5 @@
 import type { SecretFinding } from '../types';
+import { hashTextDual32Hex } from '../util/encoding';
 
 interface SecretRule {
 	id: string;
@@ -221,10 +222,24 @@ function commonEnds(a: string, b: string): number {
 	return start + end;
 }
 
+/**
+ * What a permanent approval covers. The rule for private keys matches only the header, which all keys share,
+ * so the approval has to include the key itself.
+ */
+function approvedText(ruleId: string, candidate: string, lines: readonly string[], lineIdx: number): string {
+	if (ruleId !== 'private-key-pem') {
+		return candidate;
+	}
+	const rest = lines.slice(lineIdx);
+	const end = rest.findIndex((line) => line.includes('-----END'));
+	return rest.slice(0, end === -1 ? undefined : end + 1).join('\n');
+}
+
 export function scanForSecrets(
 	path: string,
 	content: string,
 	allowedRuleIds: readonly string[] = [],
+	approvedKeys?: ReadonlySet<string>,
 ): SecretFinding[] {
 	const allowed = new Set(allowedRuleIds);
 	const findings: SecretFinding[] = [];
@@ -266,13 +281,19 @@ export function scanForSecrets(
 					}
 					if (!matchedCandidatesOnLine.has(rawCandidate)) {
 						matchedCandidatesOnLine.add(rawCandidate);
-						findings.push({
-							path,
-							line: lineIdx + 1,
-							ruleId: rule.id,
-							ruleLabel: rule.label,
-							redactedPreview: redactSecret(rawCandidate),
-						});
+						const approvalKey = hashTextDual32Hex(
+							`${path}\0${rule.id}\0${approvedText(rule.id, rawCandidate, lines, lineIdx)}`,
+						);
+						if (!approvedKeys?.has(approvalKey)) {
+							findings.push({
+								path,
+								line: lineIdx + 1,
+								ruleId: rule.id,
+								ruleLabel: rule.label,
+								redactedPreview: redactSecret(rawCandidate),
+								approvalKey,
+							});
+						}
 					}
 					match = matcher.exec(windowText);
 				}

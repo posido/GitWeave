@@ -328,6 +328,8 @@ export const en = {
 	planGateDuplicateKey: 'Excluded because frontmatter contains conflicting duplicate "{{key}}" keys',
 	planGateComplexKey: 'Excluded because frontmatter "{{key}}" uses multi-line or tagged YAML syntax that cannot be evaluated safely',
 	planGateFrontmatter: 'Excluded by frontmatter "{{entry}}"',
+	planGateUnclearPrivate: 'Excluded because frontmatter "{{entry}}" is not set to "false"',
+	planGateDamagedFrontmatter: 'Excluded because the frontmatter does not start with "---" in the first line',
 	planGatePublishRequired: 'Skipped because frontmatter "publish: true" is required',
 	planGateOpenPrivateBlock: 'Unclosed or ambiguous private block marker detected',
 	planSecretBlocked: 'Blocked {{count}} potential secret finding(s).',

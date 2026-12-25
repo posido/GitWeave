@@ -330,6 +330,8 @@ export const de: Record<TranslationKey, string> = {
 	planGateDuplicateKey: 'Ausgeschlossen, weil der Schlüssel "{{key}}" im Frontmatter mehrfach mit widersprüchlichen Werten vorkommt',
 	planGateComplexKey: 'Ausgeschlossen, weil "{{key}}" im Frontmatter mehrzeiliges oder getaggtes YAML nutzt, das sich nicht sicher auswerten lässt',
 	planGateFrontmatter: 'Durch Frontmatter "{{entry}}" ausgeschlossen',
+	planGateUnclearPrivate: 'Ausgeschlossen, weil im Frontmatter "{{entry}}" steht und nicht "private: false"',
+	planGateDamagedFrontmatter: 'Ausgeschlossen, weil das Frontmatter nicht in der ersten Zeile mit "---" beginnt',
 	planGatePublishRequired: 'Übersprungen, weil im Frontmatter "publish: true" fehlt',
 	planGateOpenPrivateBlock: 'Nicht geschlossener oder mehrdeutiger privater Block gefunden',
 	planSecretBlocked: '{{count}} mögliche Zugangsdaten gefunden und blockiert.',

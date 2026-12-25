@@ -10,6 +10,7 @@ import type {
 import { translate, type TranslationKey } from '../i18n';
 import { evaluatePrivacyGate } from '../privacy/frontmatter-gate';
 import { scanForSecrets, withOriginalLines } from '../privacy/secret-scanner';
+import { hashTextDual32Hex } from '../util/encoding';
 import { isSafeRelativePath, normalizePosixPath } from '../util/paths';
 
 export interface LocalFileSnapshot {
@@ -43,6 +44,8 @@ export interface ReconcileInput {
 	privacyGate: PrivacyGateConfig;
 	allowSecretsOverride?: boolean;
 	approvedSecretFingerprints?: ReadonlySet<string>;
+	/** Approval keys of findings that the user allowed for good. */
+	approvedSecretKeys?: ReadonlySet<string>;
 	/** Language of the reasons shown in the plan. Defaults to English. */
 	locale?: LocalePreference;
 }
@@ -60,6 +63,13 @@ function translateGateReason(reason: string, t: Translate): string {
 	if (reason === 'Unclosed or ambiguous private block marker detected') {
 		return t('planGateOpenPrivateBlock');
 	}
+	if (reason === 'Excluded because the frontmatter does not start with "---" in the first line') {
+		return t('planGateDamagedFrontmatter');
+	}
+	const unclear = /^Excluded because frontmatter "([\s\S]*)" is not set to "false"$/.exec(reason);
+	if (unclear) {
+		return t('planGateUnclearPrivate', { entry: unclear[1] ?? '' });
+	}
 	const duplicate = /^Excluded because frontmatter contains conflicting duplicate "([\s\S]*)" keys$/.exec(reason);
 	if (duplicate) {
 		return t('planGateDuplicateKey', { key: duplicate[1] ?? '' });
@@ -73,19 +83,6 @@ function translateGateReason(reason: string, t: Translate): string {
 		return t('planGateFrontmatter', { entry: entry[1] ?? '' });
 	}
 	return reason;
-}
-
-function hashTextDual32Hex(input: string): string {
-	let h1 = 0x811c9dc5;
-	let h2 = 0x9e3779b9;
-	for (let i = 0; i < input.length; i += 1) {
-		const ch = input.charCodeAt(i);
-		h1 ^= ch;
-		h1 = Math.imul(h1, 0x01000193) >>> 0;
-		h2 ^= ch + (i & 0xff);
-		h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
-	}
-	return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
 }
 
 /**
@@ -391,7 +388,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		) {
 			return null;
 		}
-		const rawFindings = scanForSecrets(path, scanText, input.privacyGate.allowedRuleIds);
+		const rawFindings = scanForSecrets(path, scanText, input.privacyGate.allowedRuleIds, input.approvedSecretKeys);
 		const unapproved = rawFindings
 			.map((finding) => ({
 				...finding,
