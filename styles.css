@@ -139,8 +139,10 @@
 
 .gitweave-section-header {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	justify-content: space-between;
+	gap: 4px 8px;
 	font-size: var(--font-ui-smaller);
 	font-weight: var(--font-semibold);
 	text-transform: uppercase;
@@ -151,14 +153,14 @@
 }
 
 .gitweave-stage-tools {
-	display: inline-flex;
-	gap: 8px;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 8px;
 }
 
-.gitweave-link-btn {
-	background: transparent;
-	border: none;
-	box-shadow: none;
+/* Obsidian draws every button as a centered box with one line of text. These rules name the parent to win over that. */
+.gitweave-stage-tools .gitweave-link-btn {
+	background-color: transparent;
 	color: var(--text-accent);
 	font-size: var(--font-ui-smaller);
 	padding: 0 4px;
@@ -184,21 +186,28 @@
 	background-color: var(--background-secondary);
 }
 
-.gitweave-file-btn {
+.gitweave-change-row .gitweave-file-btn {
 	flex: 1;
 	min-width: 0;
+	height: auto;
+	justify-content: flex-start;
+	white-space: normal;
 	overflow-wrap: anywhere;
 	text-align: left;
-	background: transparent;
-	border: none;
-	box-shadow: none;
+	background-color: transparent;
 	padding: 4px 0;
 	color: var(--text-normal);
 	cursor: pointer;
 }
 
-.gitweave-file-btn:hover {
+.gitweave-change-row .gitweave-file-btn:hover {
 	color: var(--text-accent);
+}
+
+/* Keeps the focus ring, which Obsidian draws as a shadow. */
+.gitweave-stage-tools .gitweave-link-btn:not(:focus-visible),
+.gitweave-change-row .gitweave-file-btn:not(:focus-visible) {
+	box-shadow: none;
 }
 
 .gitweave-badge {
@@ -311,6 +320,14 @@
 	font-weight: var(--font-semibold);
 }
 
+.gitweave-op-list > button {
+	height: auto;
+	min-height: var(--input-height);
+	padding-block: 6px;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
 .gitweave-op-item {
 	display: flex;
 	flex-direction: column;
@@ -331,6 +348,7 @@
 .gitweave-muted {
 	color: var(--text-muted);
 	font-size: var(--font-ui-small);
+	overflow-wrap: anywhere;
 }
 
 .gitweave-empty-state {
@@ -582,13 +600,14 @@
 	.gitweave-link-btn,
 	.gitweave-file-btn,
 	.gitweave-inline-btn,
+	.gitweave-op-list > button,
 	.gitweave-modal-footer button,
 	.gitweave-history-actions button,
 	.gitweave-conflict-actions button {
 		min-height: 44px;
 	}
 
-	.gitweave-link-btn {
+	.gitweave-stage-tools .gitweave-link-btn {
 		padding: 0 10px;
 	}
 
