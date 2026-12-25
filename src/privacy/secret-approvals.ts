@@ -1,4 +1,4 @@
-import { sanitizeSecretKeyId } from '../util/settings-healer';
+import { hashTextDual32Hex } from '../util/encoding';
 
 /** The part of Obsidian's secret storage that is needed here. */
 interface KeyValueStore {
@@ -7,24 +7,39 @@ interface KeyValueStore {
 }
 
 /**
- * Permanent approvals of the secret guard, one entry per mapping. They hold only checksums, and even those stay in
- * the system keychain of this device, because data.json can be copied to other places together with the vault.
+ * Permanent approvals of the secret guard, one entry per target repository. They hold only checksums, and even those
+ * stay in the system keychain of this device, because data.json can be copied to other places together with the vault.
+ * Approvals for encrypted uploads have their own entry, so they end when encryption is turned off.
  */
-function approvalsId(mappingId: string): string {
-	return sanitizeSecretKeyId(`gitweave-approved-${mappingId}`, 'gitweave-approved');
+function approvalsId(targetId: string, isEncrypted: boolean): string {
+	return `gitweave-approved-${hashTextDual32Hex(targetId)}${isEncrypted ? '-encrypted' : ''}`;
 }
 
-export function readApprovedSecrets(store: KeyValueStore, mappingId: string): ReadonlySet<string> {
-	return new Set((store.getSecret(approvalsId(mappingId)) ?? '').split(' ').filter(Boolean));
+function readEntry(store: KeyValueStore, id: string): string[] {
+	return (store.getSecret(id) ?? '').split(' ').filter(Boolean);
 }
 
-export function approveSecrets(store: KeyValueStore, mappingId: string, approvalKeys: readonly string[]): void {
-	const all = new Set([...readApprovedSecrets(store, mappingId), ...approvalKeys]);
-	store.setSecret(approvalsId(mappingId), Array.from(all).join(' '));
+/** What may be uploaded readable may also be uploaded encrypted, but not the other way round. */
+export function readApprovedSecrets(store: KeyValueStore, targetId: string, isEncrypted: boolean): ReadonlySet<string> {
+	const readable = readEntry(store, approvalsId(targetId, false));
+	return new Set(isEncrypted ? [...readable, ...readEntry(store, approvalsId(targetId, true))] : readable);
 }
 
-export function clearApprovedSecrets(store: KeyValueStore, mappingId: string): void {
-	if (store.getSecret(approvalsId(mappingId))) {
-		store.setSecret(approvalsId(mappingId), '');
+export function approveSecrets(
+	store: KeyValueStore,
+	targetId: string,
+	isEncrypted: boolean,
+	approvalKeys: readonly string[],
+): void {
+	const id = approvalsId(targetId, isEncrypted);
+	store.setSecret(id, Array.from(new Set([...readEntry(store, id), ...approvalKeys])).join(' '));
+}
+
+export function clearApprovedSecrets(store: KeyValueStore, targetId: string): void {
+	for (const isEncrypted of [false, true]) {
+		const id = approvalsId(targetId, isEncrypted);
+		if (store.getSecret(id)) {
+			store.setSecret(id, '');
+		}
 	}
 }

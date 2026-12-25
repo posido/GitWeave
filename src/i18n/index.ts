@@ -97,6 +97,6 @@ export function formatLocalDateTime(input: Date | string, preference: LocalePref
 		day: '2-digit',
 		hour: '2-digit',
 		minute: '2-digit',
-		hour12: false,
+		hourCycle: 'h23',
 	}).format(parsed);
 }

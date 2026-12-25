@@ -63,7 +63,7 @@ function translateGateReason(reason: string, t: Translate): string {
 	if (reason === 'Unclosed or ambiguous private block marker detected') {
 		return t('planGateOpenPrivateBlock');
 	}
-	if (reason === 'Excluded because the frontmatter does not start with "---" in the first line') {
+	if (reason === 'Excluded because the frontmatter at the start of the note is damaged') {
 		return t('planGateDamagedFrontmatter');
 	}
 	const unclear = /^Excluded because frontmatter "([\s\S]*)" is not set to "false"$/.exec(reason);

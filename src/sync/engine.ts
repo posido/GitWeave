@@ -80,8 +80,8 @@ export interface SyncEngineDependencies {
 	vault: VaultStorageAdapter;
 	getProvider: (accountId: string) => Promise<GitForgeProvider>;
 	getE2eePassphrase: (mapping: FolderMapping) => Promise<string | null>;
-	/** Approval keys of findings that the user allowed for good in this mapping. */
-	getApprovedSecretKeys?: (mapping: FolderMapping) => ReadonlySet<string>;
+	/** Approval keys of findings that the user allowed for good in this repository. */
+	getApprovedSecretKeys?: (mapping: FolderMapping, target: MappingTarget) => ReadonlySet<string>;
 	getPersistedData: () => GitWeavePersistedData;
 	savePersistedData: (next: GitWeavePersistedData) => Promise<void>;
 	getConfigDir?: () => string;
@@ -1420,7 +1420,7 @@ export class GitWeaveSyncEngine {
 			privacyGate: mapping.privacyGate,
 			allowSecretsOverride: options.allowSecretsOverride,
 			approvedSecretFingerprints: options.approvedSecretFingerprints,
-			approvedSecretKeys: this.deps.getApprovedSecretKeys?.(mapping),
+			approvedSecretKeys: this.deps.getApprovedSecretKeys?.(mapping, target),
 			locale: settings.locale,
 		});
 		const heldOperations: PlannedOperation[] =
@@ -1983,7 +1983,7 @@ export class GitWeaveSyncEngine {
 						relPath,
 						gate.transformedContent,
 						mapping.privacyGate.allowedRuleIds,
-						this.deps.getApprovedSecretKeys?.(mapping),
+						this.deps.getApprovedSecretKeys?.(mapping, target),
 					)
 						.map((finding) => ({
 							...finding,

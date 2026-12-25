@@ -88,7 +88,8 @@ export const en = {
 	secretOverride: 'Push anyway once',
 	secretAllowAlways: 'Always allow',
 	secretAllowAlwaysDesc:
-		'"Always allow" pushes and remembers exactly the credentials shown here, in these files and on this device. If one changes, GitWeave asks again. Uploaded credentials stay in the Git history, even if you delete them later.',
+		'"Always allow" pushes to {{repository}} and remembers exactly the credentials shown here, for this repository, these files and this device. If one changes, GitWeave asks again. Uploaded credentials stay in the Git history, even if you delete them later.',
+	secretAlwaysAllowed: 'Always allowed, does not stop a sync',
 	secretLineInfo: '{{path}} (line {{line}}): {{rule}} ({{preview}})',
 	secretScanClean: 'Secret scan finished with zero findings.',
 	secretScanFound: 'Secret scan detected {{count}} potential finding(s).',
@@ -111,7 +112,7 @@ export const en = {
 	conflictSelectedEarlier: 'Selected: the text you entered before.',
 	conflictSelectedKept: 'Selected: the text you entered before. The file has changed since then, so check your text again.',
 	conflictSettled:
-		'GitWeave did not use the text you entered for {{paths}}, because the file has changed or is no longer in conflict. Copy your text if you still need it, then close this dialog.',
+		'GitWeave did not use the text you entered for {{paths}}, because its content has changed or there is no conflict any more. Copy your text if you still need it, then close this dialog.',
 	dialogSettled: '{{mapping}}: The open dialog was closed because there is nothing left to decide.',
 
 	accountModalTitleAdd: 'Add forge account',
@@ -337,7 +338,7 @@ export const en = {
 	planGateComplexKey: 'Excluded because frontmatter "{{key}}" uses multi-line or tagged YAML syntax that cannot be evaluated safely',
 	planGateFrontmatter: 'Excluded by frontmatter "{{entry}}"',
 	planGateUnclearPrivate: 'Excluded because frontmatter "{{entry}}" is not set to "false"',
-	planGateDamagedFrontmatter: 'Excluded because the frontmatter does not start with "---" in the first line',
+	planGateDamagedFrontmatter: 'Excluded because the frontmatter at the start of the note is damaged (expected "---" in the first line and after the last entry)',
 	planGatePublishRequired: 'Skipped because frontmatter "publish: true" is required',
 	planGateOpenPrivateBlock: 'Unclosed or ambiguous private block marker detected',
 	planSecretBlocked: 'Blocked {{count}} potential secret finding(s).',
@@ -431,7 +432,7 @@ export const en = {
 	planUnicodeClashLocal: 'Not synced: the host has a file whose name differs only in special characters. Rename one of them.',
 	previewRemoteUnreadable: 'The version of "{{path}}" on the host cannot be shown because it was stored with other encryption settings.',
 	historyRevisionEncrypted: 'This version cannot be decrypted. It can only be shown while encryption is turned on for "{{mapping}}" with the passphrase used at that time.',
-	mappingExcludeKeyDesc: 'Notes with this frontmatter key set to false or exclude are not uploaded.',
+	mappingExcludeKeyDesc: 'Notes with this frontmatter key set to false, no, off, nein, 0 or exclude are not uploaded.',
 	issueUnknownStateSuffix: ' {{count}} note(s) left alone because issue_state is neither open nor closed, for example {{path}}.',
 	changelogBranchMissing: 'Branch "{{branch}}" was not found in "{{target}}", or the token cannot read it. No changelog was written.',
 	noticePassphraseWaiting: 'The new passphrase takes effect as soon as the running sync has finished.',

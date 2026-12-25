@@ -49,18 +49,23 @@ function expectedGateAllowed(s) {
 	return true;
 }
 
-/** Permanent approvals as the dialog stores them: for the credential in this note, or for another one of its kind. */
+/** Permanent approvals as the dialog stores them. Only one for this credential, repository and kind of upload counts. */
 function approvedKeys(s, text) {
 	const entries = new Map();
 	const store = { getSecret: (id) => entries.get(id) ?? null, setSecret: (id, value) => entries.set(id, value) };
 	const shown =
-		s.approval === 'same'
-			? scanForSecrets('notes/sample.md', text, [])
-			: s.approval === 'other'
+		s.approval === 'none'
+			? []
+			: s.approval === 'other-credential'
 				? scanForSecrets('notes/sample.md', text.replace(/1234567890|(PRIVATE KEY-----)/g, '$10987654321'), [])
-				: [];
-	approveSecrets(store, 'map', shown.map((finding) => finding.approvalKey));
-	return readApprovedSecrets(store, 'map');
+				: scanForSecrets('notes/sample.md', text, []);
+	approveSecrets(
+		store,
+		s.approval === 'other-target' ? 'target-2' : 'target-1',
+		s.approval === 'encrypted-only',
+		shown.map((finding) => finding.approvalKey),
+	);
+	return readApprovedSecrets(store, 'target-1', false);
 }
 
 const REAL_SECRETS = ['github-pat', 'aws-key', 'pem'];
@@ -97,7 +102,7 @@ for (const frontmatter of ['none', 'publish-true', 'private-false', ...HELD_BACK
 	for (const hasPrivateBlock of [false, true]) {
 		for (const secretKind of ['none', 'github-pat', 'aws-key', 'pem', 'placeholder']) {
 			for (const requirePublish of [false, true]) {
-				for (const approval of ['none', 'same', 'other']) {
+				for (const approval of ['none', 'same', 'other-credential', 'other-target', 'encrypted-only']) {
 					initStates.push({
 						evaluated: false,
 						frontmatter,
@@ -121,7 +126,7 @@ runPropertyModel({
 	name: 'gitweave privacy gate and secret scanner',
 	assumptions: [
 		'Covers representative synthetic GitHub PAT, AWS key, PEM header, and placeholder control values',
-		'A permanent approval covers either the credential in the note or another one of the same kind',
+		'A permanent approval was given for this finding, for another credential, for another target, or for encrypted uploads',
 		'Evaluates all combinations of frontmatter rules, private blocks, and requirePublishFrontmatter',
 	],
 	refuses: 'throw',

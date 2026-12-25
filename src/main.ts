@@ -122,7 +122,8 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			vault: this.vaultAdapter,
 			getProvider: (accountId) => this.resolveProvider(accountId),
 			getE2eePassphrase: (mapping) => Promise.resolve(this.app.secretStorage.getSecret(mapping.encryption.secretKeyId)),
-			getApprovedSecretKeys: (mapping) => readApprovedSecrets(this.app.secretStorage, mapping.id),
+			getApprovedSecretKeys: (mapping, target) =>
+				readApprovedSecrets(this.app.secretStorage, target.id, mapping.encryption.enabled),
 			getPersistedData: () => this.persisted,
 			savePersistedData: (next) =>
 				this.enqueuePersistedSave(async () => {
@@ -1123,6 +1124,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			await this.saveData(candidatePersisted);
 			this.settings = nextSettings;
 			this.persisted = candidatePersisted;
+			this.forgetApprovals(prevMapping, sanitizedMapping);
 			const replacesPassphrase = e2eePassphraseInput
 				? this.storePassphrase(mapping.encryption.secretKeyId, e2eePassphraseInput)
 				: false;
@@ -1134,6 +1136,15 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			this.refreshOpenSourceControlViews();
 			return replacesPassphrase;
 		});
+	}
+
+	/** Permanent approvals belong to one repository, so they end with the target that points to it. */
+	private forgetApprovals(before: FolderMapping | undefined, after: FolderMapping | undefined): void {
+		for (const { id } of before?.targets ?? []) {
+			if (!after?.targets.some((target) => target.id === id)) {
+				clearApprovedSecrets(this.app.secretStorage, id);
+			}
+		}
 	}
 
 	/** After a passphrase change the next sync uploads every file again, so one passphrase opens them all. */
@@ -1197,7 +1208,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			await this.saveData(candidatePersisted);
 			this.settings = nextSettings;
 			this.persisted = candidatePersisted;
-			clearApprovedSecrets(this.app.secretStorage, mappingId);
+			this.forgetApprovals(removed, undefined);
 			if (removed && !nextMappings.some((m) => m.encryption.secretKeyId === removed.encryption.secretKeyId)) {
 				// Nothing else can use this passphrase: a new mapping gets a new ID.
 				const { secretKeyId } = removed.encryption;
@@ -1672,7 +1683,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				this.showsTargetProblem = false;
 				this.updateStatusBar('syncing');
 				const syncResult = await this.engine.executeSync(livePair.mapping, livePair.target, options);
-				return { result: syncResult, pausedLabel: null as string | null, missingTarget: false };
+				return { result: syncResult, pausedLabel: null as string | null, missingTarget: false, livePair };
 			});
 			const { result, pausedLabel, missingTarget } = queued;
 
@@ -1693,6 +1704,9 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				return false;
 			}
 
+			const syncedMapping = queued.livePair?.mapping ?? mapping;
+			const syncedTarget = queued.livePair?.target ?? target;
+			let askedBefore: { question: string; remindedAt: number } | undefined;
 			// If the user closed the dialog, scheduled syncs do not open it again for the same files.
 			if (result.status === 'blocked-secret' || result.status === 'needs-conflict-resolution') {
 				const question = JSON.stringify([
@@ -1709,16 +1723,18 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 					this.remindWithoutStatusBar(target.id, `${mapping.label}: ${result.message}`);
 					return false;
 				}
+				askedBefore = this.askedAutomatically.get(target.id);
 				this.askedAutomatically.set(target.id, { question, remindedAt: Date.now() });
-				this.dialogBranchModes.set(target.id, options.overrideBranchMode ?? target.branchMode);
+				this.dialogBranchModes.set(target.id, options.overrideBranchMode ?? syncedTarget.branchMode);
 			}
 
 			if (result.status === 'blocked-secret') {
 				this.showTargetResult(target.id, 'action-needed');
 				// A conflict dialog holds the decisions that led here. It stays below and is there again afterwards.
 				const openDialog = this.activeTargetModals.get(target.id);
-				const conflictBelow = openDialog instanceof ConflictModal ? openDialog : null;
-				if (!conflictBelow) {
+				const conflictBelow =
+					openDialog instanceof ConflictModal ? openDialog : openDialog && this.conflictDialogsBelow.get(openDialog);
+				if (openDialog !== conflictBelow) {
 					openDialog?.close();
 				}
 				const showSecretModal = (modal: SecretGuardModal): void => {
@@ -1732,8 +1748,11 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 					if (this.activeTargetModals.get(target.id) !== modal) {
 						return;
 					}
-					if (conflictBelow) {
+					if (conflictBelow?.isOpen) {
 						this.activeTargetModals.set(target.id, conflictBelow);
+						if (askedBefore) {
+							this.askedAutomatically.set(target.id, askedBefore);
+						}
 					} else {
 						this.activeTargetModals.delete(target.id);
 					}
@@ -1745,18 +1764,28 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 					}
 				}
 				const secretFindings = result.secretFindings;
-				const allowAlways = (): void =>
-					approveSecrets(
-						this.app.secretStorage,
-						mapping.id,
-						secretFindings.flatMap((finding) => finding.approvalKey ?? []),
-					);
+				const approvalKeys = secretFindings.flatMap((finding) => finding.approvalKey ?? []);
+				const allowAlways = {
+					// Without a checksum for every finding, the push would stop again right away.
+					...(approvalKeys.length === secretFindings.length
+						? {
+								onAllowAlways: (): void =>
+									approveSecrets(
+										this.app.secretStorage,
+										target.id,
+										syncedMapping.encryption.enabled,
+										approvalKeys,
+									),
+							}
+						: {}),
+					repository: `${syncedTarget.owner}/${syncedTarget.repo}`,
+				};
 				if (trigger === 'auto') {
 					const modal = new SecretGuardModal({
 						app: this.app,
 						locale: this.settings.locale,
 						findings: secretFindings,
-						onAllowAlways: allowAlways,
+						...allowAlways,
 						onOverrideOnce: async () => {
 							await this.executeTargetWithModals(
 								mapping,
@@ -1782,7 +1811,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 						app: this.app,
 						locale: this.settings.locale,
 						findings: secretFindings,
-						onAllowAlways: allowAlways,
+						...allowAlways,
 						onOverrideOnce: async () => {
 							continued = true;
 							try {
@@ -1816,7 +1845,8 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 
 			if (result.status === 'needs-conflict-resolution' && result.conflictItems) {
 				this.showTargetResult(target.id, 'action-needed');
-				const earlierChoices = { ...this.closeTargetDialogs(target.id), ...options.resolvedConflicts };
+				const closed = this.closeTargetDialogs(target.id);
+				const earlierChoices = { ...options.resolvedConflicts, ...closed.choices };
 				const conflictItems = result.conflictItems;
 				if (trigger === 'auto') {
 					const modal = new ConflictModal({
@@ -1824,6 +1854,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 						locale: this.settings.locale,
 						conflicts: conflictItems,
 						earlierChoices,
+						earlierTexts: closed.texts,
 						onResolve: async (resolutions) => {
 							return this.executeTargetWithModals(
 								mapping,
@@ -1856,6 +1887,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 						locale: this.settings.locale,
 						conflicts: conflictItems,
 						earlierChoices,
+						earlierTexts: closed.texts,
 						onResolve: async (resolutions) => {
 							continued = true;
 							try {
@@ -1919,9 +1951,13 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			);
 			const answeredDialog = this.activeTargetModals.get(target.id);
 			if (trigger === 'auto') {
-				this.closeSettledDialog(mapping, target);
-			} else if (answeredDialog instanceof ConflictModal && unusedTexts.length > 0) {
-				answeredDialog.showSettled(unusedTexts);
+				this.closeSettledDialog(syncedMapping, syncedTarget);
+			} else if (unusedTexts.length > 0) {
+				const dialog =
+					answeredDialog instanceof ConflictModal
+						? answeredDialog
+						: this.openTextsToCopy(target.id, options.resolvedConflicts ?? {});
+				dialog.showSettled(unusedTexts);
 			}
 			if (result.pullRequest) {
 				this.notify(
@@ -1989,34 +2025,61 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		}
 	}
 
-	/** Closes the dialogs of a target and returns the text that the user entered in them. */
-	private closeTargetDialogs(targetId: string): Record<string, ConflictResolutionChoice> {
+	/** Closes the dialogs of a target and returns what the user entered in them. */
+	private closeTargetDialogs(targetId: string): {
+		choices: Record<string, ConflictResolutionChoice>;
+		texts: Record<string, string>;
+	} {
 		const top = this.activeTargetModals.get(targetId);
-		if (!top) {
-			return {};
-		}
-		const below = this.conflictDialogsBelow.get(top);
+		const below = top && this.conflictDialogsBelow.get(top);
 		const conflictDialog = top instanceof ConflictModal ? top : below;
-		const enteredTexts = conflictDialog?.enteredTexts ?? {};
+		const entered = {
+			choices: conflictDialog?.enteredChoices ?? {},
+			texts: conflictDialog?.enteredTexts ?? {},
+		};
 		this.activeTargetModals.delete(targetId);
-		top.close();
+		top?.close();
 		below?.close();
-		return enteredTexts;
+		return entered;
+	}
+
+	/** The user closed the dialog while its answers were on their way, and then the sync could not use the text. */
+	private openTextsToCopy(targetId: string, earlierChoices: Record<string, ConflictResolutionChoice>): ConflictModal {
+		const modal = new ConflictModal({
+			app: this.app,
+			locale: this.settings.locale,
+			conflicts: [],
+			earlierChoices,
+			onResolve: () => Promise.resolve(false),
+			onModalClose: () => {
+				if (this.activeTargetModals.get(targetId) === modal) {
+					this.activeTargetModals.delete(targetId);
+				}
+			},
+		});
+		if (!this.activeTargetModals.has(targetId)) {
+			this.activeTargetModals.set(targetId, modal);
+		}
+		modal.open();
+		return modal;
 	}
 
 	/** The question of an open dialog is settled once a scheduled sync gets through without asking it. */
 	private closeSettledDialog(mapping: FolderMapping, target: MappingTarget): void {
-		const dialog = this.activeTargetModals.get(target.id);
-		const { branchMode } = this.findMappingAndTarget(mapping.id, target.id)?.target ?? target;
-		if (!dialog || (this.dialogBranchModes.get(target.id) ?? branchMode) !== branchMode) {
+		const top = this.activeTargetModals.get(target.id);
+		if (!top || (this.dialogBranchModes.get(target.id) ?? target.branchMode) !== target.branchMode) {
 			return;
 		}
-		const enteredPaths = dialog instanceof ConflictModal ? Object.keys(dialog.enteredTexts) : [];
-		if (dialog instanceof ConflictModal && enteredPaths.length > 0) {
-			dialog.showSettled(enteredPaths);
+		const conflictDialog = top instanceof ConflictModal ? top : this.conflictDialogsBelow.get(top);
+		if (top !== conflictDialog) {
+			top.close();
+		}
+		const enteredPaths = Object.keys(conflictDialog?.enteredTexts ?? {});
+		if (conflictDialog?.isOpen && enteredPaths.length > 0) {
+			conflictDialog.showSettled(enteredPaths);
 			return;
 		}
-		dialog.close();
+		conflictDialog?.close();
 		this.tell(translate(this.settings.locale, 'dialogSettled', { mapping: mapping.label }));
 	}
 
@@ -2631,7 +2694,9 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 					}
 				}
 
-				const approvedSecretKeys = readApprovedSecrets(this.app.secretStorage, mapping.id);
+				const approvals = mapping.targets.map((target) =>
+					readApprovedSecrets(this.app.secretStorage, target.id, mapping.encryption.enabled),
+				);
 				const files = this.vaultAdapter.listFilesUnder(mapping.localFolder);
 				for (const entry of files) {
 					if (this.isUnloaded) {
@@ -2653,9 +2718,10 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 					}
 					// Approvals belong to the path inside the mapping, while the dialog shows the path in the vault.
 					const scan = (text: string): SecretFinding[] =>
-						scanForSecrets(relPath, text, mapping.privacyGate.allowedRuleIds, approvedSecretKeys).map((finding) => ({
+						scanForSecrets(relPath, text, mapping.privacyGate.allowedRuleIds).map((finding) => ({
 							...finding,
 							path: entry.path,
+							isAlwaysAllowed: approvals.every((keys) => keys.has(finding.approvalKey ?? '')),
 						}));
 					const rawText = tryDecodeStrictUtf8Text(bytes);
 					if (rawText === null) {

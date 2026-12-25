@@ -90,7 +90,8 @@ export const de: Record<TranslationKey, string> = {
 	secretOverride: 'Einmalig trotzdem pushen',
 	secretAllowAlways: 'Dauerhaft erlauben',
 	secretAllowAlwaysDesc:
-		'"Dauerhaft erlauben" pusht und merkt sich genau die hier gezeigten Zugangsdaten, in diesen Dateien und auf diesem Gerät. Ändern sie sich, fragt GitWeave wieder. Hochgeladene Zugangsdaten bleiben in der Git-Historie, auch wenn du sie später löschst.',
+		'"Dauerhaft erlauben" pusht nach {{repository}} und merkt sich genau die hier gezeigten Zugangsdaten, und zwar für dieses Repository, diese Dateien und dieses Gerät. Ändern sie sich, fragt GitWeave wieder. Hochgeladene Zugangsdaten bleiben in der Git-Historie, auch wenn du sie später löschst.',
+	secretAlwaysAllowed: 'Dauerhaft erlaubt, hält keinen Sync auf',
 	secretLineInfo: '{{path}} (Zeile {{line}}): {{rule}} - {{preview}}',
 	secretScanClean: 'Secret-Prüfung ohne Funde abgeschlossen.',
 	secretScanFound: 'Secret-Prüfung meldet {{count}} mögliche Fundstelle(n).',
@@ -113,7 +114,7 @@ export const de: Record<TranslationKey, string> = {
 	conflictSelectedEarlier: 'Ausgewählt: dein zuvor eingegebener Text.',
 	conflictSelectedKept: 'Ausgewählt: dein zuvor eingegebener Text. Die Datei hat sich seitdem geändert, prüfe deinen Text also noch einmal.',
 	conflictSettled:
-		'GitWeave hat deinen Text für {{paths}} nicht übernommen, weil sich die Datei geändert hat oder kein Konflikt mehr besteht. Kopiere deinen Text, falls du ihn noch brauchst, und schließe dann den Dialog.',
+		'GitWeave hat deinen Text für {{paths}} nicht übernommen, weil sich der Inhalt geändert hat oder kein Konflikt mehr besteht. Kopiere deinen Text, falls du ihn noch brauchst, und schließe dann den Dialog.',
 	dialogSettled: '{{mapping}}: Der offene Dialog wurde geschlossen, weil es nichts mehr zu entscheiden gibt.',
 
 	accountModalTitleAdd: 'Git-Konto hinzufügen',
@@ -339,7 +340,7 @@ export const de: Record<TranslationKey, string> = {
 	planGateComplexKey: 'Ausgeschlossen, weil "{{key}}" im Frontmatter mehrzeiliges oder getaggtes YAML nutzt, das sich nicht sicher auswerten lässt',
 	planGateFrontmatter: 'Durch Frontmatter "{{entry}}" ausgeschlossen',
 	planGateUnclearPrivate: 'Ausgeschlossen, weil im Frontmatter "{{entry}}" steht und nicht "private: false"',
-	planGateDamagedFrontmatter: 'Ausgeschlossen, weil das Frontmatter nicht in der ersten Zeile mit "---" beginnt',
+	planGateDamagedFrontmatter: 'Ausgeschlossen, weil das Frontmatter am Anfang der Notiz beschädigt ist (erwartet: "---" in der ersten Zeile und nach dem letzten Eintrag)',
 	planGatePublishRequired: 'Übersprungen, weil im Frontmatter "publish: true" fehlt',
 	planGateOpenPrivateBlock: 'Nicht geschlossener oder mehrdeutiger privater Block gefunden',
 	planSecretBlocked: '{{count}} mögliche Zugangsdaten gefunden und blockiert.',
@@ -433,7 +434,7 @@ export const de: Record<TranslationKey, string> = {
 	planUnicodeClashLocal: 'Nicht synchronisiert: Auf dem Host liegt eine Datei, deren Name sich nur in Sonderzeichen unterscheidet. Benenne eine der beiden um.',
 	previewRemoteUnreadable: 'Die Fassung von "{{path}}" auf dem Host lässt sich nicht anzeigen, weil sie mit anderen Verschlüsselungseinstellungen gespeichert wurde.',
 	historyRevisionEncrypted: 'Diese Fassung lässt sich nicht entschlüsseln. Sie ist nur lesbar, solange für "{{mapping}}" die Verschlüsselung mit der damaligen Passphrase eingeschaltet ist.',
-	mappingExcludeKeyDesc: 'Notizen, in deren Frontmatter dieser Schlüssel auf false oder exclude steht, werden nicht hochgeladen.',
+	mappingExcludeKeyDesc: 'Notizen, in deren Frontmatter dieser Schlüssel auf false, no, off, nein, 0 oder exclude steht, werden nicht hochgeladen.',
 	issueUnknownStateSuffix: ' {{count}} Notiz(en) nicht angetastet, weil issue_state weder open noch closed ist, zum Beispiel {{path}}.',
 	changelogBranchMissing: 'Der Branch "{{branch}}" wurde in "{{target}}" nicht gefunden, oder das Token darf ihn nicht lesen. Es wurde kein Changelog geschrieben.',
 	noticePassphraseWaiting: 'Die neue Passphrase gilt, sobald der laufende Sync fertig ist.',

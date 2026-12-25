@@ -2013,7 +2013,7 @@ export function parseFrontmatter(content: string, gateKeys?: ReadonlySet<string>
 	};
 }
 
-const CLEAR_NO_WORDS = new Set(['no', 'off', 'n', '0', 'nein']);
+const CLEAR_NO_WORDS = new Set(['no', 'off', '0', 'nein']);
 
 function isClearNo(value: string | boolean | undefined): boolean {
 	return value === false || (typeof value === 'string' && CLEAR_NO_WORDS.has(value.toLowerCase()));
@@ -2022,31 +2022,37 @@ function isClearNo(value: string | boolean | undefined): boolean {
 /** What editors turn the line "---" into: escaped, indented, another kind of rule, or typographic dashes. */
 function isDelimiterLike(line: string): boolean {
 	const marks = line.replace(/[\s\\\u200B-\u200D\u2060\uFEFF]/g, '');
-	return /^(?:-{2,}|[*_]{3,}|[-\u2013\u2014]*[\u2013\u2014][-\u2013\u2014]*)$/.test(marks);
+	return /^(?:-{2,}|[*_]{3,})$/.test(marks) || (/^[-\u2013\u2014]+$/.test(marks) && /[\u2013\u2014]/.test(marks));
 }
 
+const MAX_DAMAGED_FRONTMATTER_LINES = 50;
+
 /**
- * True when a note starts with something that was meant as frontmatter but is not, and that names a privacy key.
- * Such a note looks protected to its author, although Obsidian and GitWeave see plain text.
+ * True when a note starts with something that was meant as frontmatter but is not, and that has an entry which can
+ * keep the note local. Such a note looks protected to its author, although Obsidian and GitWeave see plain text.
  */
-function hasDamagedFrontmatter(content: string, gateKeys: string[]): boolean {
+function hasDamagedFrontmatter(content: string, excludeKeys: string[]): boolean {
 	const lines = content.split(/\r\n?|[\n\u2028\u2029]/);
 	const openIndex = lines.findIndex((line) => line.replace(/[\s\u200B-\u200D\u2060\uFEFF]/g, '') !== '');
 	if (openIndex < 0 || !isDelimiterLike(lines[openIndex] ?? '')) {
 		return false;
 	}
-	const names = gateKeys.map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-	const gateEntry = new RegExp(`(?:^|[\\s"'*_\`{,])(?:${names})["'*_\`]*\\s*:`, 'i');
-	for (const rawLine of lines.slice(openIndex + 1)) {
+	const names = ['private', ...excludeKeys].map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+	const quotes = '["\'*_`]*';
+	const privateLine = new RegExp(`^[\\s{]*${quotes}private${quotes}\\s*:`, 'i');
+	// Elsewhere in a line, or for other keys, only a single word after the colon looks like an entry and not like prose.
+	const entry = new RegExp(`(?:^|[\\s"'*_\`{,])(?:${names})${quotes}\\s*:\\s*[^\\s,}]*[\\s,}]*(?:$|[^\\s:]+:)`, 'i');
+	for (const rawLine of lines.slice(openIndex + 1, openIndex + 1 + MAX_DAMAGED_FRONTMATTER_LINES)) {
 		const line = rawLine.replace(/\\/g, '');
 		if (isDelimiterLike(rawLine)) {
 			return false;
 		}
-		if (gateEntry.test(line)) {
+		const isListItem = /^\s*[-*+]\s/.test(line);
+		if (!isListItem && (privateLine.test(line) || entry.test(line))) {
 			return true;
 		}
 		// Blank lines, entries, comments, list items and indented lines can belong to frontmatter. Other text cannot.
-		if (line.trim() !== '' && !line.includes(':') && !/^(?:\s|[-*+#])/.test(line)) {
+		if (line.trim() !== '' && !isListItem && !line.includes(':') && !/^[\s#]/.test(line)) {
 			return false;
 		}
 	}
@@ -9494,10 +9500,10 @@ export function evaluatePrivacyGate(
 		};
 	}
 	const { properties } = parsedFrontmatter;
-	if (parsedFrontmatter.bodyStartIndex === 0 && hasDamagedFrontmatter(content, ['private', 'publish', 'sync', excludeKey])) {
+	if (parsedFrontmatter.bodyStartIndex === 0 && hasDamagedFrontmatter(content, ['sync', excludeKey])) {
 		return {
 			allowed: false,
-			reason: 'Excluded because the frontmatter does not start with "---" in the first line',
+			reason: 'Excluded because the frontmatter at the start of the note is damaged',
 			transformedContent: content,
 			strippedBlockCount: 0,
 		};

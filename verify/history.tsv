@@ -672,3 +672,11 @@ ts	id	event	commit	hash	note	result
 2026-12-25T15:12:23Z	journal-recovery	sync	8ad33e1	5866501a1fa98737	Read the 0.1.2 changes: approvals, stricter private entry, dialogs keep entered text. Models re-run.	holds
 2026-12-25T15:12:24Z	sync-system-model	sync	8ad33e1	898351a59a3e803b	Read the 0.1.2 changes: approvals, stricter private entry, dialogs keep entered text. Models re-run.	holds
 2026-12-25T15:12:25Z	privacy-secret-gate	sync	8ad33e1	f0503309edfb1b91	Read the 0.1.2 changes: approvals, stricter private entry, dialogs keep entered text. Models re-run.	holds
+2026-12-25T15:36:25Z	reconciler-safety	run	a5b41dd	af3b501fe2982043	exit 0, 0.2 s	holds
+2026-12-25T15:36:25Z	privacy-secret-gate	run	a5b41dd	0f0723e1b0d6b1f5	exit 0, 0.3 s	holds
+2026-12-25T15:36:26Z	journal-recovery	run	a5b41dd	5866501a1fa98737	exit 0, 0.2 s	holds
+2026-12-25T15:36:26Z	sync-system-model	run	a5b41dd	fc23c2d15df476ee	exit 0, 0.2 s	holds
+2026-12-25T15:36:27Z	reconciler-safety	sync	a5b41dd	af3b501fe2982043	Read the review fixes: approvals per target and upload kind, narrower damaged-frontmatter check. Models re-run.	holds
+2026-12-25T15:36:28Z	journal-recovery	sync	a5b41dd	5866501a1fa98737	Read the review fixes: approvals per target and upload kind, narrower damaged-frontmatter check. Models re-run.	holds
+2026-12-25T15:36:28Z	sync-system-model	sync	a5b41dd	fc23c2d15df476ee	Read the review fixes: approvals per target and upload kind, narrower damaged-frontmatter check. Models re-run.	holds
+2026-12-25T15:36:29Z	privacy-secret-gate	sync	a5b41dd	0f0723e1b0d6b1f5	Read the review fixes: approvals per target and upload kind, narrower damaged-frontmatter check. Models re-run.	holds

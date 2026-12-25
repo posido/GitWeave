@@ -142,6 +142,8 @@ export interface SecretFinding {
 	fingerprint?: string;
 	/** Checksum of path, rule and credential. A permanent approval stores only this. */
 	approvalKey?: string;
+	/** Set by the scan command for findings that no longer stop a sync. */
+	isAlwaysAllowed?: boolean;
 }
 
 export interface OversizedFileEntry {

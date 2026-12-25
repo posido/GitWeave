@@ -48,7 +48,7 @@ Hosts begrenzen, wie viele Anfragen ein Konto senden darf, GitHub zum Beispiel a
 
 Vor dem Upload durchsucht GitWeave vorgemerkte Textdateien nach API-Schlüsseln, Zugriffstoken und privaten Schlüsseln im PEM-Format. Jeder Fund blockiert den Push und öffnet einen Dialog mit einer maskierten Vorschau.
 
-Mit **GitWeave: Zugeordnete Ordner nach Zugangsdaten prüfen** kannst du deine Notizen jederzeit prüfen, ohne etwas zu pushen. Der Secret-Guard hat einen eigenen Schalter und arbeitet auch, wenn der Datenschutz-Filter aus ist.
+Mit **GitWeave: Zugeordnete Ordner nach Zugangsdaten prüfen** kannst du deine Notizen jederzeit prüfen, ohne etwas zu pushen. Dauerhaft erlaubte Zugangsdaten stehen auch in der Liste und sind dort gekennzeichnet. Der Secret-Guard hat einen eigenen Schalter und arbeitet auch, wenn der Datenschutz-Filter aus ist.
 
 ### Einen Fund trotzdem hochladen
 
@@ -56,9 +56,11 @@ Der Dialog bietet drei Antworten:
 
 - **Push abbrechen** lädt nichts hoch. Entferne die Zugangsdaten aus der Notiz und synchronisiere erneut.
 - **Einmalig trotzdem pushen** lädt die gezeigten Funde dieses Mal hoch. Nach der nächsten Änderung an der Notiz fragt GitWeave wieder.
-- **Dauerhaft erlauben** merkt sich genau die gezeigten Zugangsdaten in diesen Dateien, und zwar auf diesem Gerät. Ändern sie sich, kommen neue dazu oder benennst du die Datei um, fragt GitWeave wieder. Um die Freigaben einer Zuordnung zurückzunehmen, öffne ihre Einstellungen und klicke neben **Dauerhaft erlaubte Zugangsdaten** auf **Zurücksetzen**. GitWeave speichert nur Prüfsummen der Zugangsdaten, und zwar im Schlüsselbund des Systems.
+- **Dauerhaft erlauben** lädt die gezeigten Funde ebenfalls hoch und merkt sich genau diese Zugangsdaten für dieses Repository, diese Dateien und dieses Gerät. Ändern sie sich, kommen neue dazu, benennst du die Datei um oder schaltest du die Verschlüsselung aus, fragt GitWeave wieder. Um die Freigaben einer Zuordnung zurückzunehmen, öffne ihre Einstellungen und klicke neben **Dauerhaft erlaubte Zugangsdaten** auf **Zurücksetzen**. GitWeave speichert nur Prüfsummen der Zugangsdaten, und zwar im Schlüsselbund des Systems.
 
-Willst du eine Zeile auf allen Geräten erlauben, schreib `gitweave-allow-secret` hinein. Als `%% gitweave-allow-secret %%` bleibt der Zusatz in der Leseansicht der Notiz unsichtbar. Die Prüfung überspringt dann die ganze Zeile, auch weitere Zugangsdaten darin.
+Willst du eine Zeile auf allen Geräten erlauben, schreib `gitweave-allow-secret` hinein. Als `%% gitweave-allow-secret %%` bleibt der Zusatz in der Leseansicht der Notiz unsichtbar. Die Prüfung überspringt dann die ganze Zeile, auch weitere Zugangsdaten darin. Willst du die Notiz als Gist oder Snippet teilen, schreib den Zusatz ohne `%%`, denn Kommentare werden vor dieser Prüfung entfernt.
+
+Ist ein Fund beim nächsten automatischen Sync nicht mehr da, schließt sich der Dialog von selbst.
 
 Hochgeladene Zugangsdaten bleiben in der Git-Historie, auch wenn du sie später aus der Notiz löschst. In einem Passwortmanager sind sie besser aufgehoben. Hast du welche versehentlich hochgeladen, widerrufe sie dort, wo du sie erstellt hast.
 
@@ -68,7 +70,7 @@ Hochgeladene Zugangsdaten bleiben in der Git-Historie, auch wenn du sie später 
 
 - Mit `private: true` im YAML-Frontmatter schließt du eine Notiz aus. Im Zweifel bleibt die Notiz in deinem Vault: Auch ein leeres `private:`, das Obsidian als Kästchen mit Strich zeigt, oder ein anderer Wert schließt sie aus. Nur ein klares Nein (`false`, `no`, `off`, `nein` oder `0`) erlaubt den Upload.
 - Auch `sync: false` schließt eine Notiz aus, ebenso `no`, `off`, `nein`, `0` und `exclude`. Ein leeres `sync:` tut das nicht. Diesen Schlüssel kannst du pro Zuordnung unter **Ausschluss-Schlüssel im Frontmatter** umbenennen.
-- Das Frontmatter muss in der ersten Zeile mit `---` beginnen. Manche Editoren beschädigen es und speichern zum Beispiel `\---`. Beginnt eine Notiz so und kommt dort `private`, `sync` oder `publish` vor, bleibt sie in deinem Vault.
+- Das Frontmatter muss in der ersten Zeile mit `---` beginnen und mit einem weiteren `---` enden. Manche Editoren beschädigen es und speichern zum Beispiel `\---`. Beginnt eine Notiz mit beschädigtem Frontmatter, das einen Eintrag `private` oder `sync` enthält, bleibt sie in deinem Vault.
 - Die Quellcodeverwaltung nennt bei jeder ausgeschlossenen Notiz den Grund. Liegt eine Notiz schon auf dem Host, wenn du sie ausschließt, bleibt die Kopie dort, bis du sie löschst.
 - Mit **Frontmatter "publish: true" voraussetzen** kannst du [nur markierte Notizen hochladen](#nur-markierte-notizen-hochladen).
 - Eine ausgeschlossene Notiz, die du nicht bearbeitet hast, bekommt weiterhin Änderungen vom Host. Wird sie auf dem Host gelöscht, bleibt deine Fassung erhalten.
@@ -107,12 +109,12 @@ Unverschlüsselte Dateien auf dem Host, die GitWeave nie synchronisiert hat, lä
 
 Schaltest du die Verschlüsselung für eine bestehende Zuordnung ein oder änderst die Passphrase, lädt der nächste Sync alle Dateien neu hoch. Synchronisiere vorher alle Geräte, damit auf keinem noch Änderungen mit der alten Einstellung liegen. Ändere die Einstellung dann auf einem Gerät, synchronisiere und wiederhole die Änderung auf den anderen.
 
-Zwei Dinge bleiben im Repository lesbar: ältere Fassungen in der Git-Historie und Dateien, die GitWeave nie synchronisiert hat. Soll nichts Lesbares übrig bleiben, wechsle in ein neues Repository:
+Im Repository bleiben lesbar: ältere Fassungen in der Git-Historie, Dateien, die GitWeave nie synchronisiert hat, und Notizen, die du erst nach dem Upload ausgeschlossen hast. Soll nichts Lesbares übrig bleiben, wechsle in ein neues Repository:
 
 1. Synchronisiere alle deine Geräte.
-2. Lege ein neues privates Repository ohne README an.
+2. Lege auf der Website deines Git-Hosts ein neues, leeres privates Repository an. Nimm dafür nicht **Repository neu anlegen** in GitWeave, denn das fügt eine lesbare README hinzu.
 3. Öffne die Zuordnung auf einem Gerät. Wähle das neue Repository, schalte **Ende-zu-Ende-Verschlüsselung aktivieren** ein, gib eine **Verschlüsselungs-Passphrase** ein und klicke auf **Zuordnung speichern**. Mach das alles in einem Schritt, damit nichts unverschlüsselt hochgeladen wird.
-4. Synchronisiere. GitWeave fängt mit dem neuen Repository von vorn an und lädt alle Dateien verschlüsselt hoch.
+4. Synchronisiere. Öffnet die Zuordnung Pull Requests, nutze für diesen ersten Sync direkte Commits, weil das leere Repository noch keinen Branch hat. GitWeave fängt mit dem neuen Repository von vorn an und lädt alle Dateien verschlüsselt hoch.
 5. Ändere die Zuordnung auf deinen anderen Geräten genauso, mit derselben Passphrase, und synchronisiere sie.
 6. Prüfe das neue Repository und lösche danach das alte auf dem Host.
 

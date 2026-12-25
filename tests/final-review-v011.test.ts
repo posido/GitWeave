@@ -3027,10 +3027,12 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		value = '';
 		disabled = false;
 		readOnly = false;
+		parent: FakeElement | null = null;
 		readonly ownerDocument = { activeElement: null, body: null };
 		constructor(readonly tag = 'div') {}
 		createEl(tag: string, options: { cls?: string; text?: string; attr?: Record<string, string> } = {}): FakeElement {
 			const child = new FakeElement(tag);
+			child.parent = this;
 			child.text = options.text ?? '';
 			Object.entries(options.attr ?? {}).forEach(([name, value]) => child.setAttribute(name, value));
 			if (options.cls) child.addClass(...options.cls.split(' '));
@@ -3067,6 +3069,9 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		}
 		setAttribute(name: string, value: string): void {
 			this.attributes.set(name, value);
+		}
+		remove(): void {
+			this.parent?.children.splice(this.parent.children.indexOf(this), 1);
 		}
 		insertBefore(child: FakeElement, next: FakeElement): void {
 			this.children.splice(this.children.indexOf(child), 1);
@@ -3106,6 +3111,7 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			pressed: () => content.all().filter((el) => el.attributes.get('aria-pressed') === 'true').map((el) => el.text),
 			status: () => content.all().find((el) => el.classes.has('gitweave-op-reason'))?.text,
 			alert: () => content.children.find((el) => el.attributes.get('role') === 'alert')?.text,
+			says: () => content.all().map((el) => el.text).join('\n'),
 			texts: () => content.all().filter((el) => el.tag === 'textarea').map((el) => el.value),
 		};
 	};
@@ -3144,7 +3150,7 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		expect(dialog.selected()).toEqual([en.conflictKeepBoth]);
 		expect(dialog.status()).toBe(en.conflictSelectedBoth);
 		dialog.type('my own text');
-		expect(dialog.selected()).toEqual([]);
+		expect(dialog.selected()).toEqual([en.conflictUseEntered]);
 		expect(dialog.status()).toBe(en.conflictSelectedEdited);
 		// Typing a version back in is not an edit.
 		dialog.type('theirs');
@@ -3169,10 +3175,14 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		expect(dialog.selected()).toEqual([en.conflictUseEntered]);
 		expect(dialog.status()).toBe(en.conflictSelectedKept);
 		// Looking at the new versions does not cost the text.
+		dialog.type('my corrected merge');
 		dialog.click(en.conflictUseRemote);
 		expect(dialog.editor()?.value).toBe('theirs');
+		expect((dialog.modal as ConflictModal).enteredTexts).toEqual({ 'a.md': 'my corrected merge' });
+		expect((dialog.modal as ConflictModal).enteredChoices).toEqual({});
 		dialog.click(en.conflictUseEntered);
-		expect((dialog.modal as ConflictModal).enteredTexts).toMatchObject({ 'a.md': { text: 'my merge' } });
+		expect(dialog.editor()?.value).toBe('my corrected merge');
+		expect((dialog.modal as ConflictModal).enteredChoices).toMatchObject({ 'a.md': { text: 'my corrected merge' } });
 
 		expect(openTextConflict({ 'a.md': { kind: 'use-remote' } }).selected()).toEqual([en.conflictUseRemote]);
 		const both = openTextConflict({ 'a.md': { kind: 'custom-text', text: 'old', fromBoth: true } }, { remoteText: 'newer' });
@@ -3203,11 +3213,11 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		closed: Modal[];
 		notices: string[];
 		passed: string[];
-		allowed: () => string | null;
+		allowed: () => string;
 		viewSync: (mode: 'direct' | 'pull-request') => Promise<boolean>;
 	}) => Promise<void>) => {
 		const base = createDefaultPersistedData();
-		const { plugin, notices, secrets } = makePlugin({ ...base, settings: { ...base.settings, locale: 'en', mappings: [activeMapping()] } });
+		const { plugin, notices } = makePlugin({ ...base, settings: { ...base.settings, locale: 'en', mappings: [activeMapping()] } });
 		const errors: string[] = [];
 		const passed: string[] = [];
 		(plugin.app as unknown as { workspace: { layoutReady: boolean } }).workspace.layoutReady = true;
@@ -3235,7 +3245,7 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		try {
 			await run({
 				next, opened, closed, notices, passed,
-				allowed: () => secrets.get(`gitweave-approved-${activeMapping().id}`) ?? null,
+				allowed: () => Array.from(readApprovedSecrets(plugin.app.secretStorage, 'tgt-1', false)).join(),
 				sync: (value, trigger = 'auto') => {
 					next(value);
 					return plugin.syncMapping(activeMapping(), trigger) as unknown as Promise<boolean>;
@@ -3374,11 +3384,68 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			expect(closed).toEqual([opened[1]?.modal, opened[2]?.modal, opened[0]?.modal]);
 		}));
 
+	it('keeps typed text while the user looks at another version', () =>
+		withDialogs(async ({ sync, opened, closed }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('half a sentence');
+			opened[0]?.click(en.conflictUseRemote);
+			await sync({ status: 'noop' });
+			expect(closed).toHaveLength(0);
+			expect(opened[0]?.alert()).toContain('a.md');
+		}));
+
+	it('keeps the conflict dialog known when one secret dialog replaces another', () =>
+		withDialogs(async ({ sync, next, viewSync, opened, closed }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('text with a token');
+			next(leak('a.md'));
+			opened[0]?.click(en.conflictApply);
+			await settle();
+			void viewSync('direct');
+			await settle();
+			expect(closed).toEqual([opened[1]?.modal]);
+			opened[2]?.click(en.secretCancel);
+			await settle();
+			// Closed by the user, so the next scheduled sync does not ask again, and the conflict dialog can be settled.
+			await sync(conflict('a.md'));
+			expect(opened).toHaveLength(3);
+			await sync({ status: 'noop' });
+			expect(opened[0]?.alert()).toContain('a.md');
+		}));
+
+	it('settles the conflict dialog together with the secret dialog on top of it', () =>
+		withDialogs(async ({ sync, next, opened, closed }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('text with a token');
+			next(leak('a.md'));
+			opened[0]?.click(en.conflictApply);
+			await settle();
+			await sync({ status: 'noop' });
+			await settle();
+			expect(closed).toEqual([opened[1]?.modal]);
+			expect(opened[0]?.alert()).toContain('a.md');
+			expect(opened[0]?.isDisabled(en.conflictApply)).toBe(true);
+		}));
+
+	it('shows unused text again when the dialog was closed while its answers were on their way', () =>
+		withDialogs(async ({ sync, next, opened }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('my merge');
+			next({ status: 'synced', unusedResolutions: ['a.md'] });
+			opened[0]?.click(en.conflictApply);
+			opened[0]?.click(en.conflictCancel);
+			await settle();
+			expect(opened).toHaveLength(2);
+			expect(opened[1]?.texts()).toEqual(['my merge']);
+			expect(opened[1]?.alert()).toContain('a.md');
+		}));
+
 	it('remembers a permanent approval as a checksum and then pushes', () =>
 		withDialogs(async ({ sync, next, opened, closed, allowed, passed }) => {
 			await sync(leak('a.md'));
 			expect(opened[0]?.modal).toBeInstanceOf(SecretGuardModal);
 			next({ status: 'synced', message: 'pushed' });
+			expect(opened[0]?.says()).toContain('pushes to posido/vault');
 			opened[0]?.click(en.secretAllowAlways);
 			await settle();
 			expect(allowed()).toBe('k-a.md');
@@ -3425,12 +3492,17 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		const secrets = new Map<string, string>();
 		const store = { getSecret: (id: string) => secrets.get(id) ?? null, setSecret: (id: string, value: string) => void secrets.set(id, value) };
 		const provider = new MockProvider();
-		const device = new Device(makeMapping(), provider, { getApprovedSecretKeys: (mapping) => readApprovedSecrets(store, mapping.id) });
+		const device = new Device(makeMapping(), provider, {
+			getApprovedSecretKeys: (mapping, target) => readApprovedSecrets(store, target.id, mapping.encryption.enabled),
+		});
 		const token = `ghp_${'a1B2c3D4e5F6'.repeat(3)}`;
 		await device.write('a.md', `key ${token}`);
 		const { secretFindings } = await device.sync();
-		approveSecrets(store, device.pair.mapping.id, secretFindings.flatMap((finding) => finding.approvalKey ?? []));
-		expect(Array.from(secrets.values()).join()).toMatch(/^[0-9a-f]{16}$/);
+		const keys = secretFindings.flatMap((finding) => finding.approvalKey ?? []);
+		approveSecrets(store, 'another-target', false, keys);
+		expect((await device.sync()).status).toBe('blocked-secret');
+		approveSecrets(store, device.pair.target.id, false, keys);
+		expect(Array.from(secrets.values()).join()).toMatch(/^[0-9a-f]{16},[0-9a-f]{16}$/);
 		expect((await device.sync()).status).toBe('synced');
 		await device.write('a.md', `Edited.\n\nThe key is ${token} now.`);
 		expect((await device.sync()).status).toBe('synced');
@@ -3441,19 +3513,29 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		expect((await device.sync({ resolvedConflicts })).status).toBe('synced');
 		await device.write('b.md', `key ${token}`);
 		expect((await device.sync()).secretFindings.map((finding) => finding.path)).toEqual(['b.md']);
-		clearApprovedSecrets(store, device.pair.mapping.id);
+		clearApprovedSecrets(store, device.pair.target.id);
 		await device.write('a.md', `key ${token}`);
 		expect((await device.sync()).secretFindings.map((finding) => finding.path)).toEqual(['a.md', 'b.md']);
 	});
 
-	it('forgets permanent approvals together with their mapping', async () => {
+	it('ends permanent approvals with the repository, the mapping, or the encryption they were given for', async () => {
 		const base = createDefaultPersistedData();
 		const { plugin, secrets } = makePlugin({ ...base, settings: { ...base.settings, mappings: [activeMapping()] } });
-		approveSecrets(plugin.app.secretStorage, 'map-1', ['k1', 'k2', 'k1']);
-		expect(readApprovedSecrets(plugin.app.secretStorage, 'map-1')).toEqual(new Set(['k1', 'k2']));
-		await plugin.deleteMapping('map-1');
-		expect(readApprovedSecrets(plugin.app.secretStorage, 'map-1').size).toBe(0);
+		const store = plugin.app.secretStorage;
+		const read = (id: string, isEncrypted = false) => Array.from(readApprovedSecrets(store, id, isEncrypted));
+		approveSecrets(store, 'tgt-1', false, ['k1', 'k2', 'k1']);
+		approveSecrets(store, 'tgt-1', true, ['k3']);
+		// Given for encrypted uploads, so it does not count for readable ones.
+		expect([read('tgt-1'), read('tgt-1', true)]).toEqual([['k1', 'k2'], ['k1', 'k2', 'k3']]);
+		await plugin.saveMapping({ ...activeMapping(), label: 'Renamed' }, '');
+		expect(read('tgt-1')).toEqual(['k1', 'k2']);
+		const [target] = activeMapping().targets;
+		await plugin.saveMapping({ ...activeMapping(), targets: [{ ...target!, repo: 'other' }] }, '');
 		expect(Array.from(secrets.values()).filter(Boolean)).toEqual([]);
+		const moved = plugin.settings.mappings[0]?.targets[0]?.id ?? '';
+		approveSecrets(store, moved, false, ['k4']);
+		await plugin.deleteMapping('map-1');
+		expect([read(moved), Array.from(secrets.values()).filter(Boolean)]).toEqual([[], []]);
 	});
 
 	it('leaves nothing readable when a mapping moves to a new repository together with encryption', async () => {

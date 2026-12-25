@@ -79,12 +79,25 @@ describe('permanent approvals of the secret guard', () => {
 		const note = `intro\ntoken = ${SYNTHETIC_GITHUB}`;
 		const approved = keysOf(note);
 		expect(approved).toHaveLength(1);
-		expect(approved.join()).not.toContain('ghp');
+		expect(approved.join()).toMatch(/^[0-9a-f]{16}$/);
+		expect(keysOf(note.replace('1234', '9876'))).not.toEqual(approved);
 		expect(scan(note, approved)).toEqual([]);
 		expect(scan(`more text\n\n- ${SYNTHETIC_GITHUB} # moved`, approved)).toEqual([]);
 		expect(scan(note, approved, 'b.md')).toHaveLength(1);
 		expect(scan(`${note}\naws = ${SYNTHETIC_AWS}`, approved).map((finding) => finding.ruleId)).toEqual(['aws-access-key']);
 		expect(scan(note.replace('1234', '9876'), approved)).toHaveLength(1);
+	});
+
+	it('covers the whole credential, also where the rule recognizes only its first part', () => {
+		const bot = (rest: string) => `auth_token: MTk4NjIyNDgzNDcxOTI1MjQ4.${rest}`;
+		const approved = keysOf(bot('Cl2FMQ.ZnCjm1XVW7vRze4b7Cq4se7kKWs'));
+		expect(approved).toHaveLength(1);
+		expect(scan(bot('Cl2FMQ.ZnCjm1XVW7vRze4b7Cq4se7kKWs'), approved)).toEqual([]);
+		expect(scan(bot('Cl2FMQ.AnotherSecretPart0000000000'), approved)).toHaveLength(1);
+		const twice = `${bot('Cl2FMQ.ZnCjm1XVW7vRze4b7Cq4se7kKWs')} ${bot('Cl2FMQ.AnotherSecretPart0000000000')}`;
+		expect(scan(twice, approved)).toHaveLength(1);
+		// Text without an end cannot be approved for good.
+		expect(scan(`token = ${SYNTHETIC_GITHUB}.${'x'.repeat(5000)}`).map((finding) => finding.approvalKey)).toEqual([undefined]);
 	});
 
 	it('does not extend to another private key, although all keys start with the same line', () => {
@@ -93,6 +106,9 @@ describe('permanent approvals of the secret guard', () => {
 		expect(scan(`above\n${pem('MIIabc')} below`, approved)).toEqual([]);
 		expect(scan(pem('MIIxyz'), approved)).toHaveLength(1);
 		expect(scan(`${SYNTHETIC_PEM}\nMIIabc`, approved)).toHaveLength(1);
+		const bundle = (body: string) => `-----END CERTIFICATE-----${pem(body)}`;
+		expect(scan(bundle('MIIabc'), keysOf(bundle('MIIabc')))).toEqual([]);
+		expect(scan(bundle('MIIxyz'), keysOf(bundle('MIIabc')))).toHaveLength(1);
 	});
 });
 
@@ -114,7 +130,7 @@ describe('frontmatter and block privacy gate', () => {
 	it('keeps a note with a "private" entry local unless it clearly says no', () => {
 		const isAllowed = (entry: string, body = '---\nBody') =>
 			evaluatePrivacyGate('a.md', `---\ntitle: x\n${entry}\n${body}`, DEFAULT_PRIVACY_GATE).allowed;
-		for (const entry of ['private:', 'private: ', 'private: # later', 'private: null', 'private: ~', 'private: ""', 'private: yes', 'private: ja', 'private: 1', 'Private: x', 'private: true']) {
+		for (const entry of ['private:', 'private: ', 'private: # later', 'private: null', 'private: ~', 'private: ""', 'private: yes', 'private: ja', 'private: 1', 'private: n', 'Private: x', 'private: true']) {
 			expect([entry, isAllowed(entry)]).toEqual([entry, false]);
 		}
 		for (const entry of ['private: false', 'private: False', 'private: "false"', 'private: no', 'private: No', 'private: nein', 'private: off', 'private: 0', 'privately: yes', 'title: private']) {
@@ -152,11 +168,14 @@ describe('frontmatter and block privacy gate', () => {
 			'\u200B---\nprivate: true\n---\nBody',
 			'--\nprivate: true\n--\nBody',
 			'\\---\n\ntitle: x private: true\n\n\\---\n\nBody',
+			'\\---\n\nprivate: only for me\n\n\\---\n\nBody',
+			'---\ntitle: x\n\nprivate: true\n\nBody',
+			'\\---\nsync: "false" title: x\n\\---\nBody',
 		];
 		for (const text of damaged) expect([text, isAllowed(text)]).toEqual([text, false]);
 		expect(isAllowed('\\---\n\nmy\\_sync: false\n\n\\---\n\nBody', 'my_sync')).toBe(false);
 		expect(evaluatePrivacyGate('a.md', damaged[0] ?? '', DEFAULT_PRIVACY_GATE).reason).toBe(
-			'Excluded because the frontmatter does not start with "---" in the first line',
+			'Excluded because the frontmatter at the start of the note is damaged',
 		);
 		const ordinary = [
 			'# Title\n\nprivate: true',
@@ -165,6 +184,12 @@ describe('frontmatter and block privacy gate', () => {
 			'\\---\ntitle: x\n\\---\nprivate: true',
 			'- private: true',
 			'- \n- private: true',
+			'---\n\n## 2026-12-25\n\n- Standup\n- Sync: discussed release plan',
+			'***\n\nSync: discussed the release plan\n\nBody',
+			'---\n\n- Sync: Monday\n- Private: call Anna',
+			'\\---\npublish: true\n\\---\nBody',
+			`***\n${'a: b\n'.repeat(60)}private: true`,
+			`${'\u2014'.repeat(200000)}x\nprivate: true`,
 			'---\ntitle: x\n---\n\n---\nprivate: true\n---',
 			'\\---\ntitle: x\ntags: y\n\\---\nBody',
 			'\n\nBody\n\n---\nprivate: true\n---',

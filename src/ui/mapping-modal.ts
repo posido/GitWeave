@@ -600,14 +600,15 @@ export class MappingModal extends Modal {
 			});
 		});
 
-		const approvedCount = readApprovedSecrets(this.app.secretStorage, this.draft.id).size;
+		const savedTargets = this.opts.existing?.targets ?? [];
+		const approvedCount = savedTargets.reduce((sum, { id }) => sum + readApprovedSecrets(this.app.secretStorage, id, true).size, 0);
 		if (approvedCount > 0) {
 			const approvals = new Setting(contentEl)
 				.setName(translate(locale, 'mappingApprovedSecrets'))
 				.setDesc(translate(locale, 'mappingApprovedSecretsDesc', { count: approvedCount }));
 			approvals.addButton((btn) => {
 				btn.setButtonText(translate(locale, 'mappingApprovedSecretsReset')).onClick(() => {
-					clearApprovedSecrets(this.app.secretStorage, this.draft.id);
+					savedTargets.forEach(({ id }) => clearApprovedSecrets(this.app.secretStorage, id));
 					approvals.setDesc(translate(locale, 'mappingApprovedSecretsDesc', { count: 0 }));
 					btn.setDisabled(true);
 				});
