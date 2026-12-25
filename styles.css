@@ -223,6 +223,9 @@
 	border-radius: var(--radius-s);
 	font-size: var(--font-ui-smaller);
 	font-weight: var(--font-semibold);
+
+	/* The inherited line height is a fraction of a pixel, and rounding it moves the text up. */
+	line-height: normal;
 	background-color: var(--background-modifier-border);
 	color: var(--text-normal);
 }
