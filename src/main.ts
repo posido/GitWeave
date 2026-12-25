@@ -63,6 +63,7 @@ import {
 
 const DEVICE_ID_KEY = 'gitweave-device-id';
 const REMINDER_INTERVAL_MS = 10 * 60 * 1000;
+const SCHEDULER_TICK_MS = 30 * 1000;
 
 export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPluginHost, SourceControlHost {
 	private persisted: GitWeavePersistedData = createDefaultPersistedData();
@@ -637,7 +638,8 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 					const last = this.lastIntervalRunMs.get(mapping.id) ?? 0;
 					const intervalMs = Math.max(1, mapping.intervalMinutes) * 60 * 1000;
 					// Skip a tick while the previous run still waits or works, so slow syncs do not pile up.
-					if (nowMs - last >= intervalMs && !this.pendingIntervalRuns.has(mapping.id)) {
+					// Timers fire a few milliseconds early or late, so take the tick closest to the interval.
+					if (nowMs - last >= intervalMs - SCHEDULER_TICK_MS / 2 && !this.pendingIntervalRuns.has(mapping.id)) {
 						this.lastIntervalRunMs.set(mapping.id, nowMs);
 						this.pendingIntervalRuns.add(mapping.id);
 						void this.syncMapping(mapping, 'auto', true).finally(() => {
@@ -645,7 +647,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 						});
 					}
 				}
-			}, 30000),
+			}, SCHEDULER_TICK_MS),
 		);
 	}
 
@@ -1876,6 +1878,9 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			}
 
 			this.showTargetResult(target.id, 'synced');
+			if (trigger === 'auto') {
+				this.closeSettledDialog(target.id);
+			}
 			if (result.pullRequest) {
 				this.notify(
 					'info',
@@ -1939,6 +1944,14 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			this.updateStatusBar('synced', formatLocalTime(new Date(), this.settings.locale));
 		} else {
 			this.updateStatusBar('ready');
+		}
+	}
+
+	/** The question of an open dialog is settled once a scheduled sync gets through without asking it. */
+	private closeSettledDialog(targetId: string): void {
+		const dialog = this.activeTargetModals.get(targetId);
+		if (!(dialog instanceof ConflictModal && dialog.hasCustomText)) {
+			dialog?.close();
 		}
 	}
 

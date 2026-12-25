@@ -156,7 +156,7 @@ GitWeave keeps sync states apart per device and per vault folder, so a service t
 
 Before modifying local files, GitWeave writes a snapshot under `_gitweave-backups/`. Expired snapshots and pulled deletions move to Obsidian trash via `FileManager.trashFile`.
 
-Non-overlapping concurrent edits merge automatically using a 3-way merge algorithm. Overlapping edits open an interactive conflict modal with **Use local**, **Use remote**, **Keep both**, and inline editing.
+Non-overlapping concurrent edits merge automatically using a 3-way merge algorithm. Overlapping edits open an interactive conflict modal with **Use local**, **Use remote**, **Keep both**, and inline editing. The modal starts with the local version selected and shows the current selection for each file.
 
 ## Markdown and static-site publishing transforms
 

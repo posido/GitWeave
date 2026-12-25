@@ -45,6 +45,11 @@ export class ConflictModal extends Modal {
 		}
 	}
 
+	/** True while the dialog holds text that exists nowhere else, so it must not close on its own. */
+	get hasCustomText(): boolean {
+		return Array.from(this.resolutions.values()).some((choice) => choice.kind === 'custom-text');
+	}
+
 	onOpen(): void {
 		this.isClosed = false;
 		const { contentEl } = this;
@@ -119,26 +124,33 @@ export class ConflictModal extends Modal {
 				continue;
 			}
 
+			const statusEl = card.createDiv({
+				cls: 'gitweave-op-reason',
+				text: translate(locale, 'conflictSelectedLocal'),
+				attr: { role: 'status' },
+			});
 			const textarea = card.createEl('textarea', {
 				cls: 'gitweave-conflict-editor',
 				attr: { rows: '10', 'aria-label': item.path },
 			});
 			textarea.value = item.localText;
 			interactiveEditors.push(textarea);
-			textarea.addEventListener('input', () => {
-				this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'custom-text', text: textarea.value }));
-			});
 
-			const localBtn = controls.createEl('button', { text: translate(locale, 'conflictUseLocal') });
+			const localBtn = controls.createEl('button', {
+				cls: 'is-selected',
+				text: translate(locale, 'conflictUseLocal'),
+			});
 			localBtn.addEventListener('click', () => {
 				textarea.value = item.localText;
 				this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'use-local' }));
+				showSelection(localBtn, 'conflictSelectedLocal');
 			});
 
 			const remoteBtn = controls.createEl('button', { text: translate(locale, 'conflictUseRemote') });
 			remoteBtn.addEventListener('click', () => {
 				textarea.value = item.remoteText;
 				this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'use-remote' }));
+				showSelection(remoteBtn, 'conflictSelectedRemote');
 			});
 
 			const bothBtn = controls.createEl('button', { text: translate(locale, 'conflictKeepBoth') });
@@ -146,7 +158,22 @@ export class ConflictModal extends Modal {
 				const combined = `${item.localText}\n\n${item.remoteText}`;
 				textarea.value = combined;
 				this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'custom-text', text: combined }));
+				showSelection(bothBtn, 'conflictSelectedBoth');
 			});
+			textarea.addEventListener('input', () => {
+				this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'custom-text', text: textarea.value }));
+				showSelection(null, 'conflictSelectedEdited');
+			});
+			const showSelection = (selected: HTMLButtonElement | null, status: TranslationKey): void => {
+				for (const button of [localBtn, remoteBtn, bothBtn]) {
+					button.toggleClass('is-selected', button === selected);
+				}
+				const text = translate(locale, status);
+				// Screen readers announce every change here, so do not repeat it for each typed letter.
+				if (statusEl.textContent !== text) {
+					statusEl.setText(text);
+				}
+			};
 			interactiveButtons.push(localBtn, remoteBtn, bothBtn);
 		}
 

@@ -102,6 +102,8 @@ export const en = {
 	conflictRemoteDeleted: 'Modified locally and deleted remotely.',
 	conflictSelectedLocal: 'Selected: keep local version.',
 	conflictSelectedRemote: 'Selected: use remote version.',
+	conflictSelectedBoth: 'Selected: keep both versions.',
+	conflictSelectedEdited: 'Selected: your edited text.',
 
 	accountModalTitleAdd: 'Add forge account',
 	accountModalTitleEdit: 'Edit forge account',

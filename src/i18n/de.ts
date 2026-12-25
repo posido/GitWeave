@@ -104,6 +104,8 @@ export const de: Record<TranslationKey, string> = {
 	conflictRemoteDeleted: 'Lokal geändert und auf Remote gelöscht.',
 	conflictSelectedLocal: 'Ausgewählt: lokale Version behalten.',
 	conflictSelectedRemote: 'Ausgewählt: Remote-Version übernehmen.',
+	conflictSelectedBoth: 'Ausgewählt: beide Versionen behalten.',
+	conflictSelectedEdited: 'Ausgewählt: dein bearbeiteter Text.',
 
 	accountModalTitleAdd: 'Git-Konto hinzufügen',
 	accountModalTitleEdit: 'Git-Konto bearbeiten',

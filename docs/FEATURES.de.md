@@ -156,7 +156,7 @@ Den Sync-Stand führt GitWeave getrennt nach Gerät und Vault-Ordner. Ein Dienst
 
 Bevor GitWeave lokale Dateien ändert, sichert es sie unter `_gitweave-backups/`. Abgelaufene Sicherungen und Dateien, die auf dem Host gelöscht wurden, verschiebt es über `FileManager.trashFile` in den Papierkorb von Obsidian.
 
-Gleichzeitige Änderungen an verschiedenen Stellen führt ein Drei-Wege-Merge automatisch zusammen. Überschneiden sie sich, öffnet sich ein Dialog mit **Lokal behalten**, **Remote übernehmen** und **Beide behalten**. Den Text kannst du dort auch direkt bearbeiten.
+Gleichzeitige Änderungen an verschiedenen Stellen führt ein Drei-Wege-Merge automatisch zusammen. Überschneiden sie sich, öffnet sich ein Dialog mit **Lokal behalten**, **Remote übernehmen** und **Beide behalten**. Den Text kannst du dort auch direkt bearbeiten. Vorausgewählt ist die lokale Version. Der Dialog zeigt für jede Datei an, was gerade ausgewählt ist.
 
 ## Markdown für GitHub oder eine Website umwandeln
 

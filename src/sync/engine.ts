@@ -454,8 +454,12 @@ export class GitWeaveSyncEngine {
 			return;
 		}
 		const data = this.deps.getPersistedData();
+		// A scheduled sync that waits for the user meets the same problem every time. Keep only its latest entry.
+		const previous = data.recentLogs.filter((log) => log.mappingId === mappingId && log.targetId === targetId).at(-1);
+		const repeated = level !== 'info' && previous?.level === level && previous.message === message;
+		const kept = repeated ? data.recentLogs.filter((log) => log !== previous) : data.recentLogs;
 		const nextLogs = [
-			...data.recentLogs.slice(-199),
+			...kept.slice(-199),
 			{
 				timestamp: this.now().toISOString(),
 				level,

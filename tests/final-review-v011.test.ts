@@ -44,6 +44,7 @@ import {
 	transformMarkdownInbound,
 	transformMarkdownOutbound,
 } from '../src/transforms/markdown-pipeline';
+import { ConflictModal } from '../src/ui/conflict-modal';
 import { bytesToUtf8, decodeFallbackSecretScanText, gitBlobSha1Hex, utf8ToBytes } from '../src/util/encoding';
 import {
 	findPathCollisions,
@@ -3007,5 +3008,175 @@ describe('final review, round 5', () => {
 		});
 		await (plugin as unknown as { applyWaitingPassphrases: () => Promise<void> }).applyWaitingPassphrases();
 		expect(Object.fromEntries(secrets)).toEqual({ k1: 'old', 'k1-next': 'new' });
+	});
+});
+
+describe('live test of 0.1.1 in Obsidian', () => {
+	/** Just enough of Obsidian's element helpers to click through a dialog. */
+	class FakeElement {
+		readonly children: FakeElement[] = [];
+		readonly classes = new Set<string>();
+		readonly listeners = new Map<string, () => void>();
+		text = '';
+		value = '';
+		disabled = false;
+		constructor(readonly tag = 'div') {}
+		createEl(tag: string, options: { cls?: string; text?: string } = {}): FakeElement {
+			const child = new FakeElement(tag);
+			child.text = options.text ?? '';
+			if (options.cls) child.addClass(...options.cls.split(' '));
+			this.children.push(child);
+			return child;
+		}
+		createDiv(options?: { cls?: string; text?: string }): FakeElement {
+			return this.createEl('div', options);
+		}
+		createSpan(options?: { cls?: string; text?: string }): FakeElement {
+			return this.createEl('span', options);
+		}
+		addClass(...names: string[]): void {
+			names.forEach((name) => this.classes.add(name));
+		}
+		removeClass(name: string): void {
+			this.classes.delete(name);
+		}
+		toggleClass(name: string, on: boolean): void {
+			if (on) this.classes.add(name);
+			else this.classes.delete(name);
+		}
+		setText(text: string): void {
+			this.text = text;
+		}
+		get textContent(): string {
+			return this.text;
+		}
+		empty(): void {
+			this.children.length = 0;
+		}
+		addEventListener(type: string, listener: () => void): void {
+			this.listeners.set(type, listener);
+		}
+		all(): FakeElement[] {
+			return this.children.flatMap((child) => [child, ...child.all()]);
+		}
+	}
+
+	const openTextConflict = () => {
+		const modal = new ConflictModal({
+			app: {} as never,
+			locale: 'en',
+			conflicts: [
+				{
+					path: 'a.md', isBinary: false, localExists: true, remoteExists: true, localText: 'mine', remoteText: 'theirs',
+					baseText: 'base', localRawSha: 'l', remoteBlobSha: 'r', hunks: [],
+				} as never,
+			],
+			onResolve: () => Promise.resolve(true),
+		});
+		const content = new FakeElement();
+		Object.assign(modal, { contentEl: content, modalEl: new FakeElement() });
+		modal.onOpen();
+		const find = (text: string) => content.all().find((el) => el.tag === 'button' && el.text === text);
+		return {
+			modal,
+			click: (text: string) => find(text)?.listeners.get('click')?.(),
+			type: (text: string) => {
+				const editor = content.all().find((el) => el.tag === 'textarea');
+				if (editor) editor.value = text;
+				editor?.listeners.get('input')?.();
+			},
+			selected: () => content.all().filter((el) => el.classes.has('is-selected')).map((el) => el.text),
+			status: () => content.all().find((el) => el.classes.has('gitweave-op-reason'))?.text,
+		};
+	};
+
+	const activeMapping = () => makeMapping({ schedule: 'interval', intervalMinutes: 1 }).mapping;
+	const activePlugin = () => {
+		const base = createDefaultPersistedData();
+		const { plugin } = makePlugin({ ...base, settings: { ...base.settings, mappings: [activeMapping()] } });
+		(plugin.app as unknown as { workspace: { layoutReady: boolean } }).workspace.layoutReady = true;
+		return plugin;
+	};
+
+	it('shows which version of a note the conflict dialog will use', () => {
+		const dialog = openTextConflict();
+		expect(dialog.selected()).toEqual([en.conflictUseLocal]);
+		expect(dialog.status()).toBe(en.conflictSelectedLocal);
+		dialog.click(en.conflictUseRemote);
+		expect(dialog.selected()).toEqual([en.conflictUseRemote]);
+		expect(dialog.status()).toBe(en.conflictSelectedRemote);
+		dialog.click(en.conflictKeepBoth);
+		expect(dialog.selected()).toEqual([en.conflictKeepBoth]);
+		expect(dialog.status()).toBe(en.conflictSelectedBoth);
+		dialog.type('my own text');
+		expect(dialog.selected()).toEqual([]);
+		expect(dialog.status()).toBe(en.conflictSelectedEdited);
+		dialog.click(en.conflictUseLocal);
+		expect(dialog.selected()).toEqual([en.conflictUseLocal]);
+	});
+
+	it('closes a dialog whose question is settled, but keeps text the user is editing', async () => {
+		const plugin = activePlugin();
+		const sync = (result: Record<string, unknown>, trigger: 'auto' | 'manual') => {
+			Object.assign(plugin, {
+				engine: { executeSync: () => Promise.resolve({ conflicts: [], secretFindings: [], message: '', ...result }) },
+				notify: () => undefined,
+			});
+			return plugin.syncMapping(activeMapping(), trigger);
+		};
+		const dialogs = (plugin as unknown as { activeTargetModals: Map<string, unknown> }).activeTargetModals;
+		const show = (dialog: { modal: ConflictModal }) => {
+			dialogs.set('tgt-1', dialog.modal);
+			return vi.spyOn(dialog.modal, 'close');
+		};
+		const settled = show(openTextConflict());
+		await sync({ status: 'needs-conflict-resolution', conflicts: ['a.md'], conflictItems: [] }, 'auto');
+		expect(settled).not.toHaveBeenCalled();
+		await sync({ status: 'noop' }, 'auto');
+		expect(settled).toHaveBeenCalledTimes(1);
+
+		const editing = openTextConflict();
+		editing.type('half a sentence');
+		const kept = show(editing);
+		await sync({ status: 'synced' }, 'auto');
+		expect(kept).not.toHaveBeenCalled();
+	});
+
+	it('logs a warning that repeats on every scheduled sync only once', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		await device.write('token.md', `token ghp_${'a1B2c3D4e5F6'.repeat(3)}`);
+		const warnings = () => device.data.recentLogs.filter((log) => log.level === 'warn');
+		expect((await device.sync()).status).toBe('blocked-secret');
+		expect((await device.sync()).status).toBe('blocked-secret');
+		expect(warnings()).toHaveLength(1);
+		await device.write('token.md', 'clean');
+		expect((await device.sync()).status).toBe('synced');
+		await device.write('token.md', `token ghp_${'a1B2c3D4e5F6'.repeat(3)}`);
+		expect((await device.sync()).status).toBe('blocked-secret');
+		expect(warnings()).toHaveLength(2);
+	});
+
+	it('keeps a one-minute interval although timers fire a little early', () => {
+		const plugin = activePlugin();
+		let tick: () => void = () => undefined;
+		vi.stubGlobal('window', { setInterval: (callback: () => void) => ((tick = callback), 1) });
+		const now = vi.spyOn(Date, 'now');
+		const runs: number[] = [];
+		Object.assign(plugin, {
+			lastIntervalRunMs: new Map(),
+			pendingIntervalRuns: new Set(),
+			registerInterval: () => undefined,
+			syncMapping: () => (runs.push(Date.now()), { finally: (done: () => void) => done() }),
+		});
+		(plugin as unknown as { registerScheduler: () => void }).registerScheduler();
+		const start = 1_000_000;
+		for (const offset of [0, 29_995, 59_990, 89_985, 119_980]) {
+			now.mockReturnValue(start + offset);
+			tick();
+		}
+		now.mockRestore();
+		vi.unstubAllGlobals();
+		expect(runs.map((ms) => ms - start)).toEqual([0, 59_990, 119_980]);
 	});
 });
