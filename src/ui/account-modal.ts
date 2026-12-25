@@ -4,6 +4,7 @@ import { translate } from '../i18n';
 import { createForgeProvider } from '../providers/factory';
 import { validateApiBaseUrl } from '../providers/http';
 import { getDefaultApiBaseUrl } from '../util/settings-healer';
+import { readFocusKey, restoreFocus } from './focus';
 
 export interface AccountModalOptions {
 	app: App;
@@ -36,9 +37,7 @@ export class AccountModal extends Modal {
 		this.isClosed = false;
 		const { contentEl } = this;
 		const { locale, existing } = this.opts;
-		const activeEl = contentEl.ownerDocument.activeElement;
-		const prevFocusKey =
-			activeEl && contentEl.contains(activeEl) ? activeEl.getAttribute('data-focus-key') : null;
+		const prevFocusKey = readFocusKey(contentEl);
 		contentEl.empty();
 		contentEl.addClass('gitweave-modal');
 
@@ -58,9 +57,13 @@ export class AccountModal extends Modal {
 				dd.setDisabled(this.saving);
 				dd.onChange((val) => {
 					const nextKind = val as ProviderKind;
+					const usesDefaultUrl = this.apiBaseUrl.replace(/\/+$/, '') === getDefaultApiBaseUrl(this.kind);
 					this.kind = nextKind;
-					if (!existing) {
+					// A custom URL stays, but the default URL of the previous provider would never work.
+					if (!existing || usesDefaultUrl) {
 						this.apiBaseUrl = getDefaultApiBaseUrl(nextKind);
+					}
+					if (!existing) {
 						this.label = nextKind === 'github' ? 'GitHub' : nextKind === 'gitlab' ? 'GitLab' : 'Forgejo';
 					}
 					this.onOpen();
@@ -108,7 +111,7 @@ export class AccountModal extends Modal {
 				});
 			});
 
-		const statusEl = contentEl.createDiv({ cls: 'gitweave-muted' });
+		const statusEl = contentEl.createDiv({ cls: 'gitweave-muted', attr: { role: 'status' } });
 		const footer = contentEl.createDiv({ cls: 'gitweave-modal-footer' });
 
 		const testBtn = footer.createEl('button', { text: translate(locale, 'accountTest') });
@@ -173,6 +176,7 @@ export class AccountModal extends Modal {
 		const saveBtn = footer.createEl('button', {
 			cls: 'mod-cta',
 			text: translate(locale, 'accountSave'),
+			attr: { 'data-focus-key': 'submit' },
 		});
 		saveBtn.disabled = this.saving;
 		saveBtn.addEventListener('click', () => {
@@ -217,18 +221,12 @@ export class AccountModal extends Modal {
 					new Notice(error instanceof Error ? error.message : String(error));
 					if (!this.isClosed) {
 						this.onOpen();
+						restoreFocus(this.contentEl, 'submit');
 					}
 				});
 		});
 
-		if (prevFocusKey) {
-			const el = Array.from(contentEl.querySelectorAll<HTMLElement>('[data-focus-key]')).find(
-				(item) => item.getAttribute('data-focus-key') === prevFocusKey,
-			);
-			if (el && !el.hasAttribute('disabled')) {
-				el.focus({ preventScroll: true });
-			}
-		}
+		restoreFocus(contentEl, prevFocusKey);
 	}
 
 	onClose(): void {

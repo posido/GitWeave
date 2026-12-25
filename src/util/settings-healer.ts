@@ -1,4 +1,5 @@
 import type {
+	DeviceSyncState,
 	DraftBranchFileState,
 	EncryptionConfig,
 	FolderMapping,
@@ -554,7 +555,7 @@ function healTargetStates(
 			};
 		}
 		const ownCommitShas = Array.isArray(value.ownCommitShas)
-			? value.ownCommitShas.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(-50)
+			? value.ownCommitShas.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(-500)
 			: undefined;
 
 		let draftBranches: TargetSyncState['draftBranches'];
@@ -601,6 +602,15 @@ function healTargetStates(
 			).slice(0, 50)
 			: undefined;
 
+		const heldRemoteFiles: Record<string, string> = {};
+		if (isRecord(value.heldRemoteFiles)) {
+			for (const [heldPath, heldKey] of Object.entries(value.heldRemoteFiles)) {
+				if (heldPath && typeof heldKey === 'string' && heldKey) {
+					heldRemoteFiles[heldPath] = heldKey;
+				}
+			}
+		}
+
 		output[key] = {
 			targetId: key,
 			lastCommitSha: typeof value.lastCommitSha === 'string' ? value.lastCommitSha : null,
@@ -610,6 +620,10 @@ function healTargetStates(
 			...(ownCommitShas && ownCommitShas.length > 0 ? { ownCommitShas } : {}),
 			...(draftBranches ? { draftBranches } : {}),
 			...(pendingPrBranches && pendingPrBranches.length > 0 ? { pendingPrBranches } : {}),
+			...(typeof value.lastVerifiedCommitSha === 'string' || value.lastVerifiedCommitSha === null
+				? { lastVerifiedCommitSha: value.lastVerifiedCommitSha }
+				: {}),
+			...(Object.keys(heldRemoteFiles).length > 0 ? { heldRemoteFiles } : {}),
 		};
 	}
 	return output;
@@ -665,11 +679,39 @@ function healLogs(raw: unknown): SyncLogEntry[] {
 	return logs;
 }
 
-export function healPersistedData(raw: unknown, configDir?: string): GitWeavePersistedData {
+const MAX_OTHER_DEVICES = 10;
+
+/**
+ * Splits the stored sync states into those of this device and those of others. A file sync service may
+ * deliver a `data.json` written elsewhere; its baselines describe the other device's files, and using
+ * them here would turn every note this device lacks into a deletion on the host.
+ */
+function splitDeviceStates(
+	raw: Record<string, unknown>,
+	deviceId: string | undefined,
+): { own: Record<string, unknown>; others: Record<string, unknown> } {
+	const storedDeviceId = asString(raw.deviceId, '');
+	const others = isRecord(raw.otherDevices) ? { ...raw.otherDevices } : {};
+	const topLevel = { targetStates: raw.targetStates, activeJournal: raw.activeJournal };
+	if (!deviceId || !storedDeviceId || storedDeviceId === deviceId) {
+		return { own: topLevel, others };
+	}
+	const own = isRecord(others[deviceId]) ? others[deviceId] : {};
+	delete others[deviceId];
+	others[storedDeviceId] = topLevel;
+	return { own, others };
+}
+
+export function healPersistedData(
+	raw: unknown,
+	configDir?: string,
+	deviceId?: string,
+): GitWeavePersistedData {
 	if (!isRecord(raw)) {
 		const defaults = createDefaultPersistedData();
 		return {
 			...defaults,
+			...(deviceId ? { deviceId } : {}),
 			settings: {
 				...defaults.settings,
 				globalExcludes: buildSafetyExcludes(configDir),
@@ -678,14 +720,15 @@ export function healPersistedData(raw: unknown, configDir?: string): GitWeavePer
 	}
 	const rawSettings = raw.settings ?? raw;
 	const duplicates = collectDuplicateExplicitIds(rawSettings);
+	const { own, others } = splitDeviceStates(raw, deviceId);
 	const persistedTargetStateKeys = new Set<string>(
-		isRecord(raw.targetStates) ? Object.keys(raw.targetStates) : [],
+		isRecord(own.targetStates) ? Object.keys(own.targetStates) : [],
 	);
-	const healedJournal = healJournal(raw.activeJournal);
+	const healedJournal = healJournal(own.activeJournal);
 	const recentLogs = healLogs(raw.recentLogs);
 	const warnLogs: SyncLogEntry[] = [];
-	const droppedStateIds = isRecord(raw.targetStates)
-		? Object.keys(raw.targetStates).filter((key) => duplicates.targets.has(key))
+	const droppedStateIds = isRecord(own.targetStates)
+		? Object.keys(own.targetStates).filter((key) => duplicates.targets.has(key))
 		: [];
 	if (droppedStateIds.length > 0) {
 		warnLogs.push({
@@ -726,10 +769,28 @@ export function healPersistedData(raw: unknown, configDir?: string): GitWeavePer
 			}
 		}
 	}
+	const settings = healSettings(rawSettings, configDir, persistedTargetStateKeys);
+	const liveTargetIds = new Set(settings.mappings.flatMap((m) => m.targets.map((target) => target.id)));
+	const otherDevices: Record<string, DeviceSyncState> = {};
+	for (const [otherId, otherState] of Object.entries(others).slice(-MAX_OTHER_DEVICES)) {
+		if (!isRecord(otherState)) {
+			continue;
+		}
+		otherDevices[otherId] = {
+			targetStates: Object.fromEntries(
+				Object.entries(healTargetStates(otherState.targetStates, duplicates.targets)).filter(([targetId]) =>
+					liveTargetIds.has(targetId),
+				),
+			),
+			activeJournal: healJournal(otherState.activeJournal),
+		};
+	}
 	return {
-		settings: healSettings(rawSettings, configDir, persistedTargetStateKeys),
-		targetStates: healTargetStates(raw.targetStates, duplicates.targets),
+		settings,
+		targetStates: healTargetStates(own.targetStates, duplicates.targets),
 		activeJournal: safeJournal,
 		recentLogs: [...recentLogs, ...warnLogs].slice(-200),
+		...(deviceId ? { deviceId } : {}),
+		...(Object.keys(otherDevices).length > 0 ? { otherDevices } : {}),
 	};
 }

@@ -843,7 +843,12 @@ export class ForgejoProvider implements GitForgeProvider {
 			method: 'GET',
 			path: `/repos/${encOwner}/${encRepo}/commits?${query}`,
 			headers: this.authHeaders,
+			// 404: no commit touches this path yet. 409: the repository is still empty.
+			allowStatuses: [404, 409],
 		});
+		if (res.status === 404 || res.status === 409) {
+			return [];
+		}
 		if (!Array.isArray(res.json)) {
 			throw new Error(
 				`Forgejo returned a malformed file history response for ${owner}/${repo}:${remotePath}.`,
@@ -1107,40 +1112,48 @@ export class ForgejoProvider implements GitForgeProvider {
 			const requested = params.labels.map((l) => l.trim()).filter((l) => l.length > 0);
 			if (requested.length > 0) {
 				const byLowerName = new Map<string, number>();
-				let fetchedLabels = 0;
-				const maxLabelPages = 20;
-
-				for (let labelPage = 1; labelPage <= maxLabelPages; labelPage += 1) {
-					const labelsRes = await this.http.request<ForgejoLabelResponse[]>({
-						method: 'GET',
-						path: `/repos/${encOwner}/${encRepo}/labels?limit=${FORGEJO_PAGE_SIZE}&page=${labelPage}`,
-						headers: this.authHeaders,
-						allowStatuses: [403, 404],
-					});
-					if (labelsRes.status !== 200 || !Array.isArray(labelsRes.json)) {
-						throw new Error(
-							`Unable to resolve Forgejo label IDs for "${owner}/${repo}". Omit labels or ensure your token can read repository labels.`,
+				const hasAllLabels = (): boolean => requested.every((name) => byLowerName.has(name.toLowerCase()));
+				const collectLabels = async (basePath: string): Promise<boolean> => {
+					let fetchedLabels = 0;
+					const maxLabelPages = 20;
+					for (let labelPage = 1; labelPage <= maxLabelPages && !hasAllLabels(); labelPage += 1) {
+						const labelsRes = await this.http.request<ForgejoLabelResponse[]>({
+							method: 'GET',
+							path: `${basePath}/labels?limit=${FORGEJO_PAGE_SIZE}&page=${labelPage}`,
+							headers: this.authHeaders,
+							allowStatuses: [403, 404],
+						});
+						if (labelsRes.status !== 200 || !Array.isArray(labelsRes.json)) {
+							return false;
+						}
+						const batch = labelsRes.json;
+						fetchedLabels += batch.length;
+						for (const item of batch) {
+							const lowerName = typeof item.name === 'string' ? item.name.trim().toLowerCase() : '';
+							if (typeof item.id === 'number' && lowerName && !byLowerName.has(lowerName)) {
+								byLowerName.set(lowerName, item.id);
+							}
+						}
+						const pageInfo = shouldContinueForgejoPagination(
+							labelsRes.headers,
+							batch.length,
+							FORGEJO_PAGE_SIZE,
+							fetchedLabels,
 						);
-					}
-					const batch = labelsRes.json;
-					fetchedLabels += batch.length;
-					for (const item of batch) {
-						if (typeof item.id === 'number' && typeof item.name === 'string') {
-							byLowerName.set(item.name.trim().toLowerCase(), item.id);
+						if (!pageInfo.hasMore) {
+							break;
 						}
 					}
-					if (requested.every((name) => byLowerName.has(name.toLowerCase()))) {
-						break;
-					}
-					const pageInfo = shouldContinueForgejoPagination(
-						labelsRes.headers,
-						batch.length,
-						FORGEJO_PAGE_SIZE,
-						fetchedLabels,
+					return true;
+				};
+				if (!(await collectLabels(`/repos/${encOwner}/${encRepo}`))) {
+					throw new Error(
+						`Unable to resolve Forgejo label IDs for "${owner}/${repo}". Omit labels or ensure your token can read repository labels.`,
 					);
-					if (!pageInfo.hasMore) {
-						break;
-					}
+				}
+				if (!hasAllLabels()) {
+					// Organizations share labels across repositories; user accounts answer 404 here.
+					await collectLabels(`/orgs/${encOwner}`);
 				}
 				const resolvedIds: number[] = [];
 				const missing: string[] = [];

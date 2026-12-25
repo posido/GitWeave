@@ -80,9 +80,15 @@ export function computeLineDiff(beforeText: string, afterText: string, contextLi
 		(normAfter.length === 0 || normAfter.endsWith('\n'));
 	const splitTerminated = (norm: string): string[] =>
 		norm.length === 0 ? [] : norm.slice(0, -1).split('\n');
-	const a = bothTerminatedOrEmpty ? splitTerminated(normBefore) : splitLines(normBefore);
-	const b = bothTerminatedOrEmpty ? splitTerminated(normAfter) : splitLines(normAfter);
-	return computeDiffFromArrays(a, b, contextLines);
+	if (bothTerminatedOrEmpty) {
+		return computeDiffFromArrays(splitTerminated(normBefore), splitTerminated(normAfter), contextLines);
+	}
+	// Only one side ends with a newline: do not show the end of file as an extra blank line, unless that
+	// newline is the whole difference.
+	const dropFinalNewline = (norm: string): string => (norm.endsWith('\n') ? norm.slice(0, -1) : norm);
+	const onlyNewlineDiffers = dropFinalNewline(normBefore) === dropFinalNewline(normAfter);
+	const split = (norm: string): string[] => splitLines(onlyNewlineDiffers ? norm : dropFinalNewline(norm));
+	return computeDiffFromArrays(split(normBefore), split(normAfter), contextLines);
 }
 
 function myersLineDiffBounded(a: readonly string[], b: readonly string[]): DiffLine[] | null {

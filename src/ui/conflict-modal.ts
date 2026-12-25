@@ -1,6 +1,6 @@
 import { Modal, Notice, type App } from 'obsidian';
 import type { LocalePreference } from '../types';
-import { translate } from '../i18n';
+import { translate, type TranslationKey } from '../i18n';
 import type { ConflictResolutionChoice, ConflictResolutionItem } from '../sync/engine';
 
 export interface ConflictModalOptions {
@@ -20,6 +20,14 @@ function bindChoiceVersions(
 		expectedLocalRawSha: item.localRawSha,
 		expectedRemoteBlobSha: item.remoteBlobSha,
 	};
+}
+
+/** Choosing a side on which the file was deleted deletes the other copy, so say that. */
+function selectionStatusKey(item: ConflictResolutionItem, side: 'local' | 'remote'): TranslationKey {
+	if (side === 'local') {
+		return item.localExists ? 'conflictSelectedLocal' : 'conflictSelectedDeleteRemote';
+	}
+	return item.remoteExists ? 'conflictSelectedRemote' : 'conflictSelectedDeleteLocal';
 }
 
 export class ConflictModal extends Modal {
@@ -67,7 +75,8 @@ export class ConflictModal extends Modal {
 				card.createDiv({ cls: 'gitweave-muted', text: translate(locale, reasonKey) });
 				const statusEl = card.createDiv({
 					cls: 'gitweave-op-reason',
-					text: translate(locale, 'conflictSelectedLocal'),
+					text: translate(locale, selectionStatusKey(item, 'local')),
+					attr: { role: 'status' },
 				});
 
 				const localBtn = controls.createEl('button', {
@@ -83,21 +92,21 @@ export class ConflictModal extends Modal {
 					this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'use-local' }));
 					localBtn.addClass('is-selected');
 					remoteBtn.removeClass('is-selected');
-					statusEl.setText(translate(locale, 'conflictSelectedLocal'));
+					statusEl.setText(translate(locale, selectionStatusKey(item, 'local')));
 				});
 
 				remoteBtn.addEventListener('click', () => {
 					this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'use-remote' }));
 					remoteBtn.addClass('is-selected');
 					localBtn.removeClass('is-selected');
-					statusEl.setText(translate(locale, 'conflictSelectedRemote'));
+					statusEl.setText(translate(locale, selectionStatusKey(item, 'remote')));
 				});
 
 				if (!item.isBinary) {
 					const previewText = item.localExists ? item.localText : item.remoteText;
 					const preview = card.createEl('textarea', {
 						cls: 'gitweave-conflict-editor',
-						attr: { rows: '6', readonly: 'true' },
+						attr: { rows: '6', readonly: 'true', 'aria-label': item.path },
 					});
 					preview.value = previewText;
 				}
@@ -106,7 +115,7 @@ export class ConflictModal extends Modal {
 
 			const textarea = card.createEl('textarea', {
 				cls: 'gitweave-conflict-editor',
-				attr: { rows: '10' },
+				attr: { rows: '10', 'aria-label': item.path },
 			});
 			textarea.value = item.localText;
 			interactiveEditors.push(textarea);

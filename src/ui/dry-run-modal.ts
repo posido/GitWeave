@@ -115,16 +115,27 @@ export class DryRunModal extends Modal {
 			}),
 		});
 
+		const visibleOps = plan.operations.filter((op) => op.kind !== 'unchanged');
+		const actionableOps = visibleOps.filter(
+			(op) => op.kind !== 'excluded-by-gate' && op.kind !== 'unstaged-skip' && op.kind !== 'blocked-by-secret',
+		);
+		const canExecute =
+			this.opts.mappingEnabled !== false &&
+			(actionableOps.length > 0 || Boolean(this.opts.hasPendingDraftWork)) &&
+			plan.summary.blockedBySecret === 0;
+
 		const extraPulls = this.opts.additionalPullCount ?? 0;
-		if (extraPulls > 0) {
+		if (canExecute && extraPulls > 0) {
 			contentEl.createDiv({
 				cls: 'gitweave-alert is-warning',
 				text: translate(locale, 'dryRunSingleFilePullNotice', { count: extraPulls }),
 			});
 		}
 
-		const visibleOps = plan.operations.filter((op) => op.kind !== 'unchanged');
-		const excludedWithRemote = visibleOps.filter((op) => op.kind === 'excluded-by-gate' && Boolean(op.remoteSha));
+		// Held deletions and skipped remote files have no local version; their own reason explains them.
+		const excludedWithRemote = visibleOps.filter(
+			(op) => op.kind === 'excluded-by-gate' && Boolean(op.remoteSha) && Boolean(op.localSha),
+		);
 		if (excludedWithRemote.length > 0) {
 			contentEl.createDiv({
 				cls: 'gitweave-alert is-warning',
@@ -152,11 +163,13 @@ export class DryRunModal extends Modal {
 					const diffBtn = headerEl.createEl('button', {
 						cls: 'gitweave-inline-btn',
 						text: translate(locale, 'dryRunViewDiff'),
+						attr: { 'aria-expanded': 'false' },
 					});
 					let loaded = false;
 					diffBtn.addEventListener('click', () => {
 						const hidden = diffContainer.hasClass('is-hidden');
 						diffContainer.toggleClass('is-hidden', !hidden);
+						diffBtn.setAttribute('aria-expanded', String(hidden));
 						if (hidden && !loaded) {
 							loaded = true;
 							diffContainer.setText(translate(locale, 'dryRunDiffLoading'));
@@ -216,13 +229,6 @@ export class DryRunModal extends Modal {
 		const cancelBtn = footer.createEl('button', { text: translate(locale, 'dryRunCancel') });
 		cancelBtn.addEventListener('click', () => this.close());
 
-		const actionableOps = visibleOps.filter(
-			(op) => op.kind !== 'excluded-by-gate' && op.kind !== 'unstaged-skip' && op.kind !== 'blocked-by-secret',
-		);
-		const canExecute =
-			this.opts.mappingEnabled !== false &&
-			(actionableOps.length > 0 || Boolean(this.opts.hasPendingDraftWork)) &&
-			plan.summary.blockedBySecret === 0;
 		const execBtn = footer.createEl('button', {
 			cls: 'mod-cta',
 			text: translate(locale, 'dryRunExecute'),

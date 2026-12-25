@@ -602,3 +602,15 @@ ts	id	event	commit	hash	note	result
 2026-12-25T09:31:30Z	sync-system-model	run	2eb8958	82888d076d8e7330	exit 0, 0.2 s	holds
 2026-12-25T09:31:46Z	privacy-secret-gate	sync	2eb8958	125955a7905673d5	secret-scanner.ts: a match cut off by the end of a non-final scan window and starting in the overlap is skipped, because the next window sees it whole. Regression test b1c-2 covers every start offset around the window edge.	holds
 2026-12-25T09:31:47Z	sync-system-model	sync	2eb8958	82888d076d8e7330	secret-scanner.ts: a match cut off by the end of a non-final scan window and starting in the overlap is skipped, because the next window sees it whole. Regression test b1c-2 covers every start offset around the window edge.	holds
+2026-12-25T10:00:47Z	reconciler-safety	run	93ef7bc	3feb160587da20db	exit 0, 0.2 s	holds
+2026-12-25T10:00:47Z	privacy-secret-gate	run	93ef7bc	10f09612e7c90e92	exit 0, 0.2 s	holds
+2026-12-25T10:00:47Z	journal-recovery	run	93ef7bc	ac205346011a31ef	exit 0, 0.2 s	holds
+2026-12-25T10:00:47Z	sync-system-model	run	93ef7bc	2d324fc85fd567ff	exit 0, 0.2 s	holds
+2026-12-25T10:01:50Z	reconciler-safety	sync	93ef7bc	3feb160587da20db	Reasons and abort messages are now translated by key; decisions unchanged. Secret scan no longer depends on the privacy gate switch, which only blocks more uploads.	holds
+2026-12-25T10:01:51Z	privacy-secret-gate	sync	93ef7bc	10f09612e7c90e92	Scan window overlap raised from 512 to 8192 characters so long tokens are always seen whole; rules and redaction unchanged.	holds
+2026-12-25T10:01:52Z	journal-recovery	sync	93ef7bc	ac205346011a31ef	New action keep-remote-commit replaces discard-uncommitted when the commit already reached the host and no snapshot exists; the end state is still rolled_back.	holds
+2026-12-25T10:01:53Z	sync-system-model	sync	93ef7bc	2d324fc85fd567ff	Read the same three changes: translated reasons, secret scan independent of the gate switch, wider scan overlap, keep-remote-commit label. No transition changed.	holds
+2026-12-25T10:01:54Z	reconciler-safety	run	93ef7bc	3feb160587da20db	exit 0, 0.4 s	holds
+2026-12-25T10:01:54Z	privacy-secret-gate	run	93ef7bc	10f09612e7c90e92	exit 0, 0.3 s	holds
+2026-12-25T10:01:55Z	journal-recovery	run	93ef7bc	ac205346011a31ef	exit 0, 0.2 s	holds
+2026-12-25T10:01:55Z	sync-system-model	run	93ef7bc	2d324fc85fd567ff	exit 0, 0.3 s	holds

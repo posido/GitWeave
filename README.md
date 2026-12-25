@@ -61,8 +61,9 @@ GitWeave follows Obsidian Developer Policies and Community Scorecard rules:
 
 - Network access: GitWeave calls Obsidian `requestUrl` only against the provider endpoints you configure (`https://api.github.com`, `https://gitlab.com/api/v4`, or your self-hosted Forgejo/Gitea/GitLab HTTPS API URL). It sends no telemetry, analytics, or third-party requests.
 - Credential storage: GitWeave stores personal access tokens and E2EE passphrases per device in the operating system keychain through Obsidian `SecretStorage` (`minAppVersion: 1.13.0`). It never writes secrets to `data.json` or vault files.
+- Device ID: GitWeave keeps a random ID in Obsidian's per-device app storage (`App.saveLocalStorage`) and in `data.json`, so devices that share plugin settings do not mix up their sync states. GitWeave never sends it to a host.
 - Vault access: GitWeave reads and writes files only through Obsidian `Vault` and `FileManager` APIs inside your mappings, `_gitweave-backups/`, and `_gitweave-changelogs/`. Sharing a note or creating an issue from it adds link metadata to that note's frontmatter. Expired backups and pulled deletions use `FileManager.trashFile()`.
-- Zero system execution: GitWeave avoids `child_process`, Node `fs`, `eval`, `new Function`, `localStorage`, `atob`, `btoa`, and clipboard APIs.
+- Zero system execution: GitWeave avoids `child_process`, Node `fs`, `eval`, `new Function`, direct `localStorage` access, `atob`, `btoa`, and clipboard APIs.
 
 ## Installation
 

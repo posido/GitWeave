@@ -44,7 +44,7 @@ function formatNoteLink(filePath: string, localFolder: string, remotePath: strin
 	const cleanPath = vaultPath.replace(/[\r\n\t]+/g, ' ');
 	if (cleanPath.toLowerCase().endsWith('.md')) {
 		const withoutExt = cleanPath.slice(0, -3);
-		if (!/[[\]|`<>]|<%|%>|\$=/.test(withoutExt) && !/^\$?=/.test(withoutExt.trimStart())) {
+		if (!/[[\]|`<>#^]|<%|%>|\$=/.test(withoutExt) && !/^\$?=/.test(withoutExt.trimStart())) {
 			return `[[${withoutExt}]]`;
 		}
 		return escapeDataviewInlinePrefix(escapeInlineMarkdownText(cleanPath));
@@ -67,6 +67,10 @@ export function buildVaultChangelogMarkdown(params: ChangelogBuildParams): strin
 			verifiedCount += 1;
 		}
 		for (const file of commit.files) {
+			// A commit can also touch files outside the mapped remote folder; those have no note here.
+			if (params.remotePath && stripPrefix(file.path, params.remotePath) === null) {
+				continue;
+			}
 			const link = formatNoteLink(file.path, params.localFolder, params.remotePath);
 			switch (file.status) {
 				case 'added':

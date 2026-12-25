@@ -1,6 +1,6 @@
 import { Modal, Notice, type App } from 'obsidian';
 import type { LocalePreference, SecretFinding } from '../types';
-import { translate } from '../i18n';
+import { translate, type TranslationKey } from '../i18n';
 
 export interface SecretGuardModalOptions {
 	app: App;
@@ -10,6 +10,14 @@ export interface SecretGuardModalOptions {
 	onOverrideOnce?: () => Promise<void>;
 	onModalClose?: () => void;
 }
+
+/** Token names such as "GitHub personal access token" are product terms; only descriptions are translated. */
+const TRANSLATED_RULES: Readonly<Record<string, TranslationKey>> = {
+	'private-key-pem': 'secretRulePrivateKey',
+	'generic-secret-assignment': 'secretRuleInlineCredential',
+	'unreadable-ignore-file': 'secretRuleUnreadableIgnore',
+	'unreadable-markdown-encoding': 'secretRuleUnreadableMarkdown',
+};
 
 export class SecretGuardModal extends Modal {
 	private readonly opts: SecretGuardModalOptions;
@@ -37,12 +45,13 @@ export class SecretGuardModal extends Modal {
 		const list = contentEl.createDiv({ cls: 'gitweave-secret-list' });
 		for (const finding of findings) {
 			const row = list.createDiv({ cls: 'gitweave-secret-row' });
+			const ruleKey = TRANSLATED_RULES[finding.ruleId];
 			row.createDiv({
 				cls: 'gitweave-secret-line',
 				text: translate(locale, 'secretLineInfo', {
 					path: finding.path,
 					line: finding.line,
-					rule: finding.ruleLabel,
+					rule: ruleKey ? translate(locale, ruleKey) : finding.ruleLabel,
 					preview: finding.redactedPreview,
 				}),
 			});

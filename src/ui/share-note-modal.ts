@@ -2,6 +2,7 @@ import { Modal, Notice, Setting, type App } from 'obsidian';
 import type { LocalePreference, ProviderAccount } from '../types';
 import { translate } from '../i18n';
 import type { NoteShareResult } from '../providers/provider';
+import { readFocusKey, restoreFocus } from './focus';
 
 export interface ShareNoteModalOptions {
 	app: App;
@@ -64,9 +65,7 @@ export class ShareNoteModal extends Modal {
 		this.isClosed = false;
 		const { contentEl } = this;
 		const { locale, accounts, requiresPlaintextConfirmation } = this.opts;
-		const activeEl = contentEl.ownerDocument.activeElement;
-		const prevFocusKey =
-			activeEl && contentEl.contains(activeEl) ? activeEl.getAttribute('data-focus-key') : null;
+		const prevFocusKey = readFocusKey(contentEl);
 		const updatingExisting = this.isUpdatingExisting();
 		contentEl.empty();
 		contentEl.addClass('gitweave-modal');
@@ -148,7 +147,10 @@ export class ShareNoteModal extends Modal {
 
 		const submitBtn = footer.createEl('button', {
 			cls: 'mod-cta',
-			text: translate(locale, updatingExisting ? 'shareSubmitUpdate' : 'shareSubmitCreate'),
+			text: translate(
+				locale,
+				updatingExisting ? 'shareSubmitUpdate' : this.isPublic ? 'shareSubmitCreatePublic' : 'shareSubmitCreate',
+			),
 		});
 		submitBtn.disabled = this.busy || Boolean(requiresPlaintextConfirmation && !this.plaintextConfirmed);
 		submitBtn.addEventListener('click', () => {
@@ -188,14 +190,7 @@ export class ShareNoteModal extends Modal {
 				});
 		});
 
-		if (prevFocusKey) {
-			const el = Array.from(contentEl.querySelectorAll<HTMLElement>('[data-focus-key]')).find(
-				(item) => item.getAttribute('data-focus-key') === prevFocusKey,
-			);
-			if (el && !el.hasAttribute('disabled')) {
-				el.focus({ preventScroll: true });
-			}
-		}
+		restoreFocus(contentEl, prevFocusKey);
 	}
 
 	onClose(): void {

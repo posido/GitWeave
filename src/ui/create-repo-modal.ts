@@ -2,6 +2,7 @@ import { Modal, Notice, Setting, type App } from 'obsidian';
 import type { LocalePreference } from '../types';
 import { translate } from '../i18n';
 import type { CreateRepositoryParams, RemoteRepository } from '../providers/provider';
+import { readFocusKey, restoreFocus } from './focus';
 
 export interface CreateRepoModalOptions {
 	app: App;
@@ -32,9 +33,7 @@ export class CreateRepoModal extends Modal {
 		this.isClosed = false;
 		const { contentEl } = this;
 		const { locale } = this.opts;
-		const activeEl = contentEl.ownerDocument.activeElement;
-		const prevFocusKey =
-			activeEl && contentEl.contains(activeEl) ? activeEl.getAttribute('data-focus-key') : null;
+		const prevFocusKey = readFocusKey(contentEl);
 		contentEl.empty();
 		contentEl.addClass('gitweave-modal');
 
@@ -94,7 +93,7 @@ export class CreateRepoModal extends Modal {
 			});
 		}
 
-		contentEl.createDiv({ cls: 'gitweave-muted', text: this.statusMessage });
+		contentEl.createDiv({ cls: 'gitweave-muted', text: this.statusMessage, attr: { role: 'status' } });
 		const footer = contentEl.createDiv({ cls: 'gitweave-modal-footer' });
 		const cancelBtn = footer.createEl('button', { text: translate(locale, 'dryRunCancel') });
 		cancelBtn.addEventListener('click', () => this.close());
@@ -102,6 +101,7 @@ export class CreateRepoModal extends Modal {
 		createBtn = footer.createEl('button', {
 			cls: 'mod-cta',
 			text: translate(locale, 'createRepoSubmit'),
+			attr: { 'data-focus-key': 'submit' },
 		});
 		updateCreateBtnState();
 		createBtn.addEventListener('click', () => {
@@ -131,18 +131,12 @@ export class CreateRepoModal extends Modal {
 					this.statusMessage = error instanceof Error ? error.message : String(error);
 					if (!this.isClosed) {
 						this.onOpen();
+						restoreFocus(this.contentEl, 'submit');
 					}
 				});
 		});
 
-		if (prevFocusKey) {
-			const el = Array.from(contentEl.querySelectorAll<HTMLElement>('[data-focus-key]')).find(
-				(item) => item.getAttribute('data-focus-key') === prevFocusKey,
-			);
-			if (el && !el.hasAttribute('disabled')) {
-				el.focus({ preventScroll: true });
-			}
-		}
+		restoreFocus(contentEl, prevFocusKey);
 	}
 
 	onClose(): void {

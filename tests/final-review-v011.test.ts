@@ -1,0 +1,1222 @@
+import { describe, expect, it } from 'vitest';
+import { type RequestUrlParam, type RequestUrlResponse } from 'obsidian';
+import type { FolderMapping, GitWeavePersistedData, MappingTarget, ProviderAccount, PullRequestResult } from '../src/types';
+import { buildVaultChangelogMarkdown } from '../src/changelog/changelog-generator';
+import { decryptWithPassphrase, encryptWithPassphrase, isEncryptedEnvelope } from '../src/crypto/e2ee';
+import { de } from '../src/i18n/de';
+import { en } from '../src/i18n/en';
+import {
+	formatIssueNoteMarkdown,
+	mergeIssueNotePreservingUserContent,
+	parseIssueFrontmatter,
+	syncRepositoryIssues,
+} from '../src/issues/issue-sync';
+import GitWeavePlugin from '../src/main';
+import { computeLineDiff } from '../src/merge/diff';
+import { scanForSecrets } from '../src/privacy/secret-scanner';
+import { ForgejoProvider } from '../src/providers/forgejo';
+import { GitHubProvider } from '../src/providers/github';
+import { GitLabProvider } from '../src/providers/gitlab';
+import { validateApiBaseUrl } from '../src/providers/http';
+import type {
+	AtomicCommitRequest,
+	AtomicCommitResult,
+	BranchCommitDetail,
+	CommitComparisonResult,
+	ConnectionTestResult,
+	CreateIssueParams,
+	CreateRepositoryParams,
+	EnsurePullRequestParams,
+	FileCommitEntry,
+	GitForgeProvider,
+	NoteShareResult,
+	RemoteBranchTree,
+	RemoteIssue,
+	RemoteRepository,
+	UpsertNoteShareParams,
+} from '../src/providers/provider';
+import { GitWeaveSyncEngine, type SyncEngineDependencies } from '../src/sync/engine';
+import { createJournalEntry, recoverFromJournal, transitionJournal } from '../src/sync/journal';
+import type { VaultFileEntry, VaultStorageAdapter } from '../src/sync/snapshots';
+import { transformMarkdownInbound, transformMarkdownOutbound } from '../src/transforms/markdown-pipeline';
+import { bytesToUtf8, gitBlobSha1Hex, utf8ToBytes } from '../src/util/encoding';
+import {
+	findPathCollisions,
+	isPathExcluded,
+	isPathExcludedByLayers,
+	normalizePosixPath,
+	stripPrefix,
+} from '../src/util/paths';
+import {
+	createDefaultPersistedData,
+	DEFAULT_ENCRYPTION,
+	DEFAULT_PRIVACY_GATE,
+	healPersistedData,
+} from '../src/util/settings-healer';
+
+function jsonResponse(status: number, data: unknown, headers: Record<string, string> = {}): RequestUrlResponse {
+	const text = JSON.stringify(data);
+	const buf = Buffer.from(text, 'utf8');
+	const ab = new Uint8Array(buf.byteLength);
+	ab.set(buf);
+	return { status, headers, text, json: data, arrayBuffer: ab.buffer };
+}
+
+function parseJsonBody(body: string | ArrayBuffer | undefined): Record<string, unknown> {
+	return JSON.parse(typeof body === 'string' ? body : '{}') as Record<string, unknown>;
+}
+
+const noSleep = () => Promise.resolve();
+
+class MemoryVault implements VaultStorageAdapter {
+	readonly files = new Map<string, Uint8Array>();
+	readonly folders = new Set<string>(['']);
+	readonly trashed: string[] = [];
+	writeCount = 0;
+
+	folderExists(folderPath: string): boolean {
+		const clean = normalizePosixPath(folderPath);
+		return clean === '' || this.folders.has(clean);
+	}
+
+	fileExists(filePath: string): boolean {
+		return this.files.has(normalizePosixPath(filePath));
+	}
+
+	listFilesUnder(folderPath: string): VaultFileEntry[] {
+		const clean = normalizePosixPath(folderPath);
+		const out: VaultFileEntry[] = [];
+		for (const [path, bytes] of this.files.entries()) {
+			const rel = stripPrefix(path, clean);
+			if (rel !== null && rel.length > 0) {
+				out.push({ path, size: bytes.byteLength, mtime: Date.now() });
+			}
+		}
+		return out;
+	}
+
+	readBinary(filePath: string): Promise<Uint8Array> {
+		const clean = normalizePosixPath(filePath);
+		const bytes = this.files.get(clean);
+		if (!bytes) return Promise.reject(new Error(`Missing ${clean}`));
+		return Promise.resolve(new Uint8Array(bytes));
+	}
+
+	writeBinary(filePath: string, data: Uint8Array): Promise<void> {
+		const clean = normalizePosixPath(filePath);
+		const parts = clean.split('/');
+		let dir = '';
+		for (let i = 0; i < parts.length - 1; i += 1) {
+			const seg = parts[i] ?? '';
+			dir = dir ? `${dir}/${seg}` : seg;
+			this.folders.add(dir);
+		}
+		this.files.set(clean, new Uint8Array(data));
+		this.writeCount += 1;
+		return Promise.resolve();
+	}
+
+	ensureFolder(folderPath: string): Promise<void> {
+		const clean = normalizePosixPath(folderPath);
+		if (clean) {
+			let dir = '';
+			for (const seg of clean.split('/')) {
+				dir = dir ? `${dir}/${seg}` : seg;
+				this.folders.add(dir);
+			}
+		}
+		return Promise.resolve();
+	}
+
+	renameFile(oldPath: string, newPath: string): Promise<void> {
+		const cleanOld = normalizePosixPath(oldPath);
+		const cleanNew = normalizePosixPath(newPath);
+		const data = this.files.get(cleanOld);
+		if (!data) return Promise.reject(new Error(`Missing ${cleanOld}`));
+		this.files.delete(cleanOld);
+		this.files.set(cleanNew, data);
+		return Promise.resolve();
+	}
+
+	trashFile(filePath: string): Promise<void> {
+		const clean = normalizePosixPath(filePath);
+		this.files.delete(clean);
+		this.trashed.push(clean);
+		return Promise.resolve();
+	}
+}
+
+class MockProvider implements GitForgeProvider {
+	readonly kind = 'github' as const;
+	isPrivate = true;
+	readonly branches = new Map<
+		string,
+		{ commitSha: string; files: Map<string, { sha: string; bytes: Uint8Array; mode?: string }> }
+	>();
+	readonly blobs = new Map<string, Uint8Array>();
+	readonly commitCalls: AtomicCommitRequest[] = [];
+	recentCommits: BranchCommitDetail[] = [];
+	compareResult?: CommitComparisonResult;
+	issues = new Map<number, RemoteIssue>();
+	failOnPullRequest = false;
+	prCallCount = 0;
+	onCommitHook?: () => Promise<void>;
+	private counter = 0;
+
+	constructor() {
+		this.branches.set('main', { commitSha: 'base-0', files: new Map() });
+	}
+
+	async seedRemoteFile(
+		branch: string,
+		path: string,
+		content: string,
+		commitSha = 'remote-1',
+		mode?: string,
+	): Promise<string> {
+		const bytes = utf8ToBytes(content);
+		const sha = await gitBlobSha1Hex(bytes);
+		this.blobs.set(sha, bytes);
+		const existing = this.branches.get(branch) ?? { commitSha, files: new Map() };
+		existing.commitSha = commitSha;
+		existing.files.set(path, { sha, bytes, ...(mode ? { mode } : {}) });
+		this.branches.set(branch, existing);
+		return sha;
+	}
+
+	testConnection(): Promise<ConnectionTestResult> {
+		return Promise.resolve({ ok: true, username: 'posido', rateLimitRemaining: 5000, message: 'ok' });
+	}
+
+	listRepositories(): Promise<RemoteRepository[]> {
+		return Promise.resolve([]);
+	}
+
+	getRepositoryInfo(owner: string, repo: string): Promise<RemoteRepository> {
+		return Promise.resolve({
+			owner,
+			name: repo,
+			fullName: `${owner}/${repo}`,
+			defaultBranch: 'main',
+			isPrivate: this.isPrivate,
+		});
+	}
+
+	createRepository(params: CreateRepositoryParams): Promise<RemoteRepository> {
+		return Promise.resolve({
+			owner: params.owner || 'posido',
+			name: params.name,
+			fullName: `${params.owner || 'posido'}/${params.name}`,
+			defaultBranch: 'main',
+			isPrivate: params.isPrivate ?? true,
+		});
+	}
+
+	listBranches(): Promise<string[]> {
+		return Promise.resolve(Array.from(this.branches.keys()));
+	}
+
+	getBranchHeadTree(_o: string, _r: string, branch: string): Promise<RemoteBranchTree> {
+		const b = this.branches.get(branch);
+		if (!b) {
+			return Promise.resolve({ branch, commitSha: null, treeSha: null, entries: [], isEmptyRepo: true });
+		}
+		return Promise.resolve({
+			branch,
+			commitSha: b.commitSha,
+			treeSha: b.commitSha,
+			entries: Array.from(b.files.entries()).map(([path, info]) => ({
+				path,
+				sha: info.sha,
+				size: info.bytes.byteLength,
+				type: 'blob' as const,
+				...(info.mode ? { mode: info.mode } : {}),
+			})),
+			isEmptyRepo: false,
+		});
+	}
+
+	readBlob(_o: string, _r: string, blobSha: string): Promise<Uint8Array> {
+		const found = this.blobs.get(blobSha);
+		if (!found) return Promise.reject(new Error(`Missing blob ${blobSha}`));
+		return Promise.resolve(new Uint8Array(found));
+	}
+
+	async commitAtomicBatch(params: AtomicCommitRequest): Promise<AtomicCommitResult> {
+		this.commitCalls.push(params);
+		const baseBranch = this.branches.get(params.baseBranch);
+		const existingTarget = this.branches.get(params.targetBranch);
+		const nextFiles = new Map(existingTarget?.files ?? baseBranch?.files ?? []);
+		for (const change of params.changes) {
+			if (change.operation === 'delete') {
+				nextFiles.delete(change.path);
+				continue;
+			}
+			if (change.operation === 'rename' && change.previousPath) {
+				nextFiles.delete(change.previousPath);
+			}
+			const bytes = change.content ?? new Uint8Array();
+			const sha = await gitBlobSha1Hex(bytes);
+			this.blobs.set(sha, new Uint8Array(bytes));
+			nextFiles.set(change.path, {
+				sha,
+				bytes: new Uint8Array(bytes),
+				...(change.mode ? { mode: change.mode } : {}),
+			});
+		}
+		this.counter += 1;
+		const commitSha = `own-commit-${this.counter}`;
+		this.branches.set(params.targetBranch, { commitSha, files: nextFiles });
+		if (this.onCommitHook) {
+			await this.onCommitHook();
+		}
+		return { commitSha, branch: params.targetBranch, branchCreated: !existingTarget };
+	}
+
+	ensurePullRequest(params: EnsurePullRequestParams): Promise<PullRequestResult> {
+		this.prCallCount += 1;
+		if (this.failOnPullRequest) {
+			return Promise.reject(new Error('Simulated PR failure'));
+		}
+		return Promise.resolve({
+			number: 1,
+			url: `https://github.com/${params.owner}/${params.repo}/pull/1`,
+			title: params.title,
+			branch: params.headBranch,
+			created: true,
+		});
+	}
+
+	listFileHistory(): Promise<FileCommitEntry[]> {
+		return Promise.resolve([]);
+	}
+
+	listRecentBranchCommits(): Promise<BranchCommitDetail[]> {
+		return Promise.resolve(this.recentCommits);
+	}
+
+	compareCommits(_o: string, _r: string, baseSha: string, headSha: string): Promise<CommitComparisonResult> {
+		if (this.compareResult) {
+			return Promise.resolve(this.compareResult);
+		}
+		if (baseSha === headSha) {
+			return Promise.resolve({ status: 'identical', commits: [], truncated: false });
+		}
+		return Promise.resolve({ status: 'ahead', commits: [...this.recentCommits], truncated: false });
+	}
+
+	readFileAtCommit(): Promise<Uint8Array> {
+		return Promise.resolve(new Uint8Array());
+	}
+
+	upsertNoteShare(params: UpsertNoteShareParams): Promise<NoteShareResult> {
+		return Promise.resolve({
+			id: params.existingId ?? 'share-1',
+			url: 'https://gist.github.com/share-1',
+			updated: Boolean(params.existingId),
+		});
+	}
+
+	listIssues(_o: string, _r: string, state: 'open' | 'closed' | 'all' = 'open'): Promise<RemoteIssue[]> {
+		return Promise.resolve(
+			Array.from(this.issues.values()).filter((i) => state === 'all' || i.state === state),
+		);
+	}
+
+	createIssue(_o: string, _r: string, params: CreateIssueParams): Promise<RemoteIssue> {
+		return Promise.resolve({
+			number: 1,
+			title: params.title,
+			body: params.body,
+			state: 'open',
+			labels: params.labels ?? [],
+			url: 'https://github.com/posido/vault/issues/1',
+			author: 'posido',
+			updatedAt: '2026-12-24T10:00:00Z',
+		});
+	}
+
+	updateIssueState(_o: string, _r: string, issueNumber: number, state: 'open' | 'closed'): Promise<RemoteIssue> {
+		const existing = this.issues.get(issueNumber);
+		return Promise.resolve({
+			number: issueNumber,
+			title: existing?.title ?? `Issue ${issueNumber}`,
+			body: existing?.body ?? '',
+			state,
+			labels: existing?.labels ?? [],
+			url: `https://github.com/posido/vault/issues/${issueNumber}`,
+			author: 'posido',
+			updatedAt: '2026-12-24T10:00:00Z',
+		});
+	}
+}
+
+function makeMapping(overrides: Partial<FolderMapping> = {}, targetOverrides: Partial<MappingTarget> = {}) {
+	const target: MappingTarget = {
+		id: 'tgt-1',
+		accountId: 'acct-1',
+		owner: 'posido',
+		repo: 'vault',
+		branch: 'main',
+		remotePath: '',
+		branchMode: 'direct',
+		draftBranchPrefix: 'gitweave/sync',
+		prTitleTemplate: 'Vault sync: {{mapping}}',
+		...targetOverrides,
+	};
+	const mapping: FolderMapping = {
+		id: 'map-1',
+		label: 'Notes',
+		enabled: true,
+		localFolder: 'Notes',
+		targets: [target],
+		direction: 'bidirectional',
+		schedule: 'manual',
+		intervalMinutes: 15,
+		transformProfile: 'none',
+		assetRemoteDir: 'assets',
+		requirePrivateRepo: true,
+		requireSignedCommits: false,
+		trustedCommitAuthors: [],
+		privacyGate: { ...DEFAULT_PRIVACY_GATE },
+		encryption: { ...DEFAULT_ENCRYPTION, secretKeyId: 'gitweave-e2ee-map-1' },
+		...overrides,
+	};
+	return { mapping, target };
+}
+
+
+const SALT = Buffer.from(new Uint8Array(16).fill(7)).toString('base64');
+const encrypted = (overrides: Partial<FolderMapping['encryption']> = {}): FolderMapping['encryption'] => ({
+	...DEFAULT_ENCRYPTION,
+	enabled: true,
+	secretKeyId: 'k',
+	saltBase64: SALT,
+	kdfIterations: 100000,
+	...overrides,
+});
+
+class Device {
+	data: GitWeavePersistedData;
+	passphrase = 'correct horse';
+	readonly vault = new MemoryVault();
+	readonly engine: GitWeaveSyncEngine;
+
+	constructor(
+		public pair: ReturnType<typeof makeMapping>,
+		readonly provider: MockProvider,
+		deps: Partial<SyncEngineDependencies> = {},
+	) {
+		const base = createDefaultPersistedData();
+		this.data = { ...base, settings: { ...base.settings, locale: 'en', mappings: [pair.mapping] } };
+		this.engine = new GitWeaveSyncEngine({
+			vault: this.vault,
+			getProvider: () => Promise.resolve(provider),
+			getE2eePassphrase: () => Promise.resolve(this.passphrase),
+			getPersistedData: () => this.data,
+			savePersistedData: (next) => {
+				this.data = next;
+				return Promise.resolve();
+			},
+			...deps,
+		});
+		void this.vault.ensureFolder(pair.mapping.localFolder);
+	}
+
+	configure(overrides: Partial<FolderMapping>): void {
+		this.pair = { ...this.pair, mapping: { ...this.pair.mapping, ...overrides } };
+		this.data = { ...this.data, settings: { ...this.data.settings, mappings: [this.pair.mapping] } };
+	}
+
+	write(path: string, text: string): Promise<void> {
+		return this.vault.writeBinary(`Notes/${path}`, utf8ToBytes(text));
+	}
+
+	async read(path: string): Promise<string> {
+		return bytesToUtf8(await this.vault.readBinary(`Notes/${path}`));
+	}
+
+	sync(options: Parameters<GitWeaveSyncEngine['executeSync']>[2] = {}) {
+		return this.engine.executeSync(this.pair.mapping, this.pair.target, options);
+	}
+
+	plan(options: Parameters<GitWeaveSyncEngine['computeDryRun']>[2] = {}) {
+		return this.engine.computeDryRun(this.pair.mapping, this.pair.target, options);
+	}
+
+	get state() {
+		return this.data.targetStates[this.pair.target.id];
+	}
+}
+
+const remoteText = (provider: MockProvider, path: string, branch = 'main'): string =>
+	bytesToUtf8(provider.branches.get(branch)?.files.get(path)?.bytes ?? new Uint8Array());
+const remotePaths = (provider: MockProvider, branch = 'main'): string[] =>
+	Array.from(provider.branches.get(branch)?.files.keys() ?? []).sort();
+const commitDetail = (sha: string, overrides: Partial<BranchCommitDetail> = {}): BranchCommitDetail => ({
+	sha,
+	shortSha: sha.slice(0, 7),
+	message: 'm',
+	authorName: 'Alice',
+	authorUsername: 'alice',
+	committerUsername: 'alice',
+	dateIso: '2026-12-24T08:00:00Z',
+	url: '',
+	verified: true,
+	files: [],
+	...overrides,
+});
+
+describe('final review: encryption', () => {
+	it('encrypts files that were uploaded before encryption was turned on', async () => {
+		const device = new Device(makeMapping(), new MockProvider());
+		await device.write('a.md', 'readable');
+		await device.sync();
+		expect(remoteText(device.provider, 'a.md')).toBe('readable');
+
+		device.configure({ encryption: encrypted() });
+		expect((await device.sync()).appliedPushes).toBe(1);
+		expect(isEncryptedEnvelope(device.provider.branches.get('main')?.files.get('a.md')?.bytes ?? new Uint8Array())).toBe(true);
+		expect(device.state?.files['a.md']?.encrypted).toBe(true);
+		expect((await device.sync()).status).toBe('noop');
+		expect(await device.read('a.md')).toBe('readable');
+	});
+
+	it('replaces an untracked plaintext copy, also when an older version recorded it as encrypted', async () => {
+		const provider = new MockProvider();
+		await provider.seedRemoteFile('main', 'a.md', 'same');
+		const device = new Device(makeMapping({ encryption: encrypted() }), provider);
+		await device.write('a.md', 'same');
+		expect((await device.sync()).appliedPushes).toBe(1);
+		expect(remoteText(provider, 'a.md')).not.toContain('same');
+
+		const sha = await provider.seedRemoteFile('main', 'b.md', 'legacy', 'remote-9');
+		await device.write('b.md', 'legacy');
+		const state = device.state;
+		if (!state) throw new Error('missing state');
+		device.data = {
+			...device.data,
+			targetStates: {
+				'tgt-1': {
+					...state,
+					files: {
+						...state.files,
+						'b.md': { path: 'b.md', localBlobSha: sha, remoteBlobSha: sha, baseBlobSha: sha, lastSyncedAt: '', encrypted: true },
+					},
+				},
+			},
+		};
+		await device.sync();
+		expect(remoteText(provider, 'b.md')).not.toContain('legacy');
+	});
+
+	it('uploads nothing with a wrong passphrase and names the file', async () => {
+		const provider = new MockProvider();
+		const first = new Device(makeMapping({ encryption: encrypted() }), provider);
+		await first.write('a.md', 'from first');
+		await first.sync();
+		const second = new Device(makeMapping({ encryption: encrypted() }), provider);
+		second.passphrase = 'typo';
+		await second.write('b.md', 'from second');
+		const failed = await second.sync();
+		expect(failed.status).toBe('error');
+		expect(failed.message).toMatch(/Could not decrypt "a\.md": wrong passphrase/);
+		expect(remotePaths(provider)).toEqual(['a.md']);
+
+		second.passphrase = 'correct horse';
+		expect((await second.sync()).status).toBe('synced');
+		expect((await first.sync()).status).toBe('synced');
+		expect(await first.read('b.md')).toBe('from second');
+	});
+
+	it('leaves the plaintext README of a new repository alone and keeps syncing', async () => {
+		const provider = new MockProvider();
+		await provider.seedRemoteFile('main', 'README.md', '# vault');
+		const device = new Device(makeMapping({ encryption: encrypted() }), provider);
+		await device.write('a.md', 'note');
+		const first = await device.sync();
+		expect(first.status).toBe('synced');
+		expect(first.message).toContain('README.md');
+		expect(device.vault.fileExists('Notes/README.md')).toBe(false);
+		expect((await device.sync()).status).toBe('noop');
+		const held = (await device.plan()).plan.operations.find((op) => op.path === 'README.md');
+		expect(held?.kind).toBe('excluded-by-gate');
+		expect(held?.reason).toContain('not encrypted');
+		expect(healPersistedData(JSON.parse(JSON.stringify(device.data))).targetStates['tgt-1']?.heldRemoteFiles).toEqual(
+			device.state?.heldRemoteFiles,
+		);
+	});
+
+	it('still refuses plaintext that replaces an encrypted tracked file', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping({ encryption: encrypted() }), provider);
+		await device.write('a.md', 'secret');
+		await device.sync();
+		await provider.seedRemoteFile('main', 'a.md', 'tampered', 'remote-2');
+		const result = await device.sync();
+		expect(result.status).toBe('error');
+		expect(result.message).toContain('is not encrypted');
+		expect(await device.read('a.md')).toBe('secret');
+	});
+
+	it('never writes ciphertext into notes when encryption is off', async () => {
+		const provider = new MockProvider();
+		const writer = new Device(makeMapping({ encryption: encrypted() }), provider);
+		await writer.write('a.md', 'secret');
+		await writer.sync();
+		const reader = new Device(makeMapping(), provider);
+		expect((await reader.sync()).message).toContain('a.md');
+		expect(reader.vault.fileExists('Notes/a.md')).toBe(false);
+	});
+
+	it('checks that a renamed encrypted file is readable before renaming the note', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping({ encryption: encrypted() }), provider);
+		await device.write('a.md', 'body');
+		await device.sync();
+		const files = provider.branches.get('main')?.files;
+		const entry = files?.get('a.md');
+		if (!files || !entry) throw new Error('missing remote file');
+		files.delete('a.md');
+		files.set('b.md', entry);
+		provider.branches.set('main', { commitSha: 'remote-2', files });
+		expect((await device.sync()).message).toMatch(/Could not decrypt "b\.md"/);
+		expect(await device.read('a.md')).toBe('body');
+	});
+
+	it('explains a failed decryption', async () => {
+		const envelope = await encryptWithPassphrase(utf8ToBytes('x'), 'a.md', 'right', SALT, 100000);
+		await expect(decryptWithPassphrase(envelope, 'a.md', 'wrong')).rejects.toThrow(/"a\.md": wrong passphrase/);
+	});
+});
+
+describe('final review: deletions and unusual names', () => {
+	it('does not delete the remote for an emptied folder until the plan was confirmed', async () => {
+		const device = new Device(makeMapping({ localFolder: '' }), new MockProvider());
+		await device.vault.writeBinary('a.md', utf8ToBytes('a'));
+		await device.vault.writeBinary('b.md', utf8ToBytes('b'));
+		await device.sync();
+		await device.vault.trashFile('a.md');
+		await device.vault.trashFile('b.md');
+		const blocked = await device.sync();
+		expect(blocked.status).toBe('aborted');
+		expect(blocked.message).toContain('2 synced files would be deleted');
+		expect(remotePaths(device.provider)).toEqual(['a.md', 'b.md']);
+		expect((await device.sync({ confirmedPlan: true })).status).toBe('synced');
+		expect(remotePaths(device.provider)).toEqual([]);
+	});
+
+	it('finds names that differ only in case or Unicode form', () => {
+		const find = (remote: string[], local: string[], tracked: string[] = [], unchanged = true) => {
+			const found = findPathCollisions({
+				remotePaths: remote,
+				localPaths: local,
+				trackedPaths: new Set(tracked),
+				isUnchangedLocally: () => unchanged,
+			});
+			return { remote: Object.fromEntries(found.remote), local: Array.from(found.local) };
+		};
+		expect(find(['README.md'], ['readme.md'])).toEqual({ remote: { 'README.md': 'case' }, local: ['readme.md'] });
+		expect(find(['A.md', 'a.md'], [])).toEqual({ remote: { 'a.md': 'case' }, local: [] });
+		expect(find(['Docs/a.md', 'docs/b.md'], ['docs/b.md'], ['docs/b.md'])).toEqual({ remote: { 'Docs/a.md': 'case' }, local: [] });
+		expect(find(['Todo.md'], ['todo.md'], ['todo.md'])).toEqual({ remote: {}, local: [] });
+		expect(find(['Todo.md'], ['todo.md'], ['todo.md'], false)).toEqual({ remote: { 'Todo.md': 'case' }, local: ['todo.md'] });
+		expect(find(['Reise\u00a0Plan.md', 'u\u0308.md'], [])).toEqual({
+			remote: { 'Reise\u00a0Plan.md': 'unicode', 'u\u0308.md': 'unicode' },
+			local: [],
+		});
+		expect(find(['note.md'], ['Note.md'], ['note.md'])).toEqual({ remote: {}, local: [] });
+		expect(find(['A.md', 'a.md'], ['A.md', 'a.md'])).toEqual({ remote: {}, local: [] });
+	});
+
+	it('reports clashing and non-portable names instead of failing or staying silent', async () => {
+		const provider = new MockProvider();
+		await provider.seedRemoteFile('main', 'README.md', 'remote');
+		await provider.seedRemoteFile('main', 'aux.md', 'reserved');
+		const device = new Device(makeMapping(), provider);
+		await device.write('readme.md', 'local');
+		await device.write('What is X?.md', 'question');
+		await device.write('ok.md', 'ok');
+		expect((await device.sync()).status).toBe('synced');
+		expect(remotePaths(provider)).toEqual(['README.md', 'aux.md', 'ok.md']);
+		expect(device.vault.fileExists('Notes/README.md')).toBe(false);
+		const { operations } = (await device.plan()).plan;
+		const reasonOf = (path: string) => operations.find((op) => op.path === path)?.reason ?? '';
+		expect(reasonOf('README.md')).toContain('upper and lower case');
+		expect(reasonOf('readme.md')).toContain('upper and lower case');
+		expect(reasonOf('What is X?.md')).toContain('not allowed on every operating system');
+		expect(reasonOf('aux.md')).toContain('cannot be stored on every device');
+	});
+
+	it('applies a rename in case together with an edit, deleting the old name first', async () => {
+		const provider = new MockProvider();
+		await provider.seedRemoteFile('main', 'todo.md', 'one');
+		const device = new Device(makeMapping(), provider);
+		await device.sync();
+		provider.branches.get('main')?.files.delete('todo.md');
+		await provider.seedRemoteFile('main', 'Todo.md', 'two', 'remote-2');
+		const order: string[] = [];
+		const { vault } = device;
+		const trash = vault.trashFile.bind(vault);
+		const write = vault.writeBinary.bind(vault);
+		vault.trashFile = (path) => {
+			order.push(`trash ${path}`);
+			return trash(path);
+		};
+		vault.writeBinary = (path, bytes) => {
+			if (!path.startsWith('_gitweave')) order.push(`write ${path}`);
+			return write(path, bytes);
+		};
+		expect((await device.sync()).status).toBe('synced');
+		expect(order).toEqual(['trash Notes/todo.md', 'write Notes/Todo.md']);
+	});
+
+	it('is not blocked by a tracked name that is reserved today', async () => {
+		const device = new Device(makeMapping(), new MockProvider());
+		await device.write('a.md', 'a');
+		await device.sync();
+		const state = device.state;
+		if (!state) throw new Error('missing state');
+		const old = { path: 'LPT0.md', localBlobSha: 'x', remoteBlobSha: 'x', baseBlobSha: 'x', lastSyncedAt: '', encrypted: false };
+		device.data = { ...device.data, targetStates: { 'tgt-1': { ...state, files: { ...state.files, 'LPT0.md': old } } } };
+		await device.write('a.md', 'b');
+		expect((await device.sync()).status).toBe('synced');
+	});
+
+	it('treats a folder rule without a trailing slash like gitignore does', () => {
+		for (const rule of ['/Private', 'Journal/Private', 'Private/*', 'Private', 'Private/']) {
+			const path = rule.startsWith('Journal') ? 'Journal/Private/2026/x.md' : 'Private/2026/x.md';
+			expect(isPathExcluded(path, [rule])).toBe(true);
+		}
+		expect(isPathExcluded('Private.md', ['/Private'])).toBe(false);
+		expect(isPathExcluded('x/Private/a.md', ['/Private'])).toBe(false);
+		// A `!` rule re-includes only what it names.
+		expect(isPathExcluded('docs/secret.md', ['docs/*', '!/docs'])).toBe(true);
+		expect(isPathExcluded('docs/open.md', ['docs/*', '!docs/open.md'])).toBe(false);
+	});
+
+	it('applies folder rules to the path inside the mapping only and never syncs generated changelogs', async () => {
+		const device = new Device(makeMapping({ localFolder: 'Drafts/Blog' }), new MockProvider());
+		await device.vault.writeBinary('Drafts/Blog/gitweave.ignore', utf8ToBytes('Drafts/\n*.pdf\n!/handbook.pdf\n'));
+		await device.vault.writeBinary('Drafts/Blog/a.md', utf8ToBytes('a'));
+		await device.vault.writeBinary('Drafts/Blog/handbook.pdf', utf8ToBytes('%PDF-'));
+		await device.vault.writeBinary('Drafts/Blog/Drafts/x.md', utf8ToBytes('x'));
+		await device.sync();
+		expect(remotePaths(device.provider)).toEqual(['a.md', 'gitweave.ignore', 'handbook.pdf']);
+		expect(isPathExcludedByLayers('_gitweave-changelogs/changelog-2026-12-24-b.md', [], [])).toBe(true);
+	});
+
+	it('keeps the original extension so the large-file rule matches', async () => {
+		const device = new Device(makeMapping(), new MockProvider());
+		device.data = { ...device.data, settings: { ...device.data.settings, maxFileSizeMb: 0.00001 } };
+		await device.write('IMG_0042.MOV', 'x'.repeat(50));
+		const file = (await device.plan()).plan.oversizedFiles?.[0];
+		expect(file?.extension).toBe('MOV');
+		expect(isPathExcluded('IMG_0042.MOV', [`**/*.${file?.extension ?? ''}`])).toBe(true);
+	});
+});
+
+describe('final review: pull requests, guards and merges', () => {
+	const prPair = (overrides: Partial<FolderMapping> = {}) => makeMapping(overrides, { branchMode: 'pull-request' });
+	const DRAFT = 'gitweave/sync-notes';
+
+	it('says so when the draft branch is too old to carry a deletion', async () => {
+		const provider = new MockProvider();
+		await provider.seedRemoteFile('main', 'old.md', 'old');
+		const device = new Device(prPair(), provider);
+		await device.sync();
+		await device.write('mine.md', 'mine');
+		await device.sync();
+		await provider.seedRemoteFile('main', 'X.md', 'new on main', 'remote-2');
+		await device.sync();
+		await device.vault.trashFile('Notes/X.md');
+		const result = await device.sync();
+		expect(result.status).toBe('error');
+		expect(result.message).toContain(`"${DRAFT}" is older than "main"`);
+	});
+
+	it('does not drop a change that a merged draft branch already contained', async () => {
+		const provider = new MockProvider();
+		await provider.seedRemoteFile('main', 'a.md', 'v3');
+		await provider.seedRemoteFile(DRAFT, 'a.md', 'v2', 'draft-old');
+		const device = new Device(prPair(), provider);
+		await device.sync();
+		await device.write('a.md', 'v2');
+		provider.compareResult = { status: 'behind', commits: [], truncated: false };
+		expect((await device.sync()).message).toContain('is older than');
+		provider.compareResult = { status: 'diverged', commits: [], truncated: false };
+		const result = await device.sync();
+		expect(result.status).toBe('synced');
+		expect(provider.prCallCount).toBe(1);
+		expect((await device.sync()).status).toBe('noop');
+	});
+
+	it('splits a rename onto a file that is already on the draft branch', async () => {
+		const provider = new MockProvider();
+		await provider.seedRemoteFile('main', 'A.md', 'text');
+		const device = new Device(prPair(), provider);
+		await device.sync();
+		await device.write('B.md', 'text');
+		await device.sync();
+		await device.vault.trashFile('Notes/A.md');
+		expect((await device.sync()).status).toBe('synced');
+		expect(provider.commitCalls.at(-1)?.changes.map((c) => `${c.operation} ${c.path}`)).toEqual(['delete A.md']);
+		expect(remotePaths(provider, DRAFT)).toEqual(['B.md']);
+	});
+
+	it('asks for a direct sync first when the base branch does not exist', async () => {
+		const provider = new MockProvider();
+		provider.branches.clear();
+		const device = new Device(prPair(), provider);
+		await device.write('a.md', 'a');
+		expect((await device.plan()).plan.aborted?.code).toBe('BASE_BRANCH_MISSING');
+		expect((await device.sync()).status).toBe('aborted');
+		expect(provider.commitCalls).toHaveLength(0);
+	});
+
+	it('checks commits that arrived while the mapping only pushed', async () => {
+		const provider = new MockProvider();
+		await provider.seedRemoteFile('main', 'a.md', 'a', 'c1');
+		provider.recentCommits = [commitDetail('c1')];
+		const device = new Device(makeMapping({ requireSignedCommits: true }), provider);
+		expect((await device.sync()).status).toBe('synced');
+		device.configure({ direction: 'push-only' });
+		await provider.seedRemoteFile('main', 'evil.md', 'evil', 'c2');
+		await device.write('b.md', 'b');
+		expect((await device.sync()).status).toBe('synced');
+		expect(device.state?.lastVerifiedCommitSha).toBe('c1');
+		const healed = healPersistedData(JSON.parse(JSON.stringify(device.data)));
+		expect(healed.targetStates['tgt-1']?.lastVerifiedCommitSha).toBe('c1');
+
+		device.configure({ direction: 'bidirectional' });
+		provider.recentCommits = [commitDetail('c2', { verified: false }), commitDetail('own-commit-1', { verified: false })];
+		expect((await device.plan()).plan.aborted?.code).toBe('UNVERIFIED_COMMIT');
+		provider.recentCommits = [commitDetail('c2'), commitDetail('own-commit-1', { verified: false })];
+		expect((await device.sync()).status).toBe('synced');
+		expect(device.state?.lastVerifiedCommitSha).toBeUndefined();
+	});
+
+	it('accepts the web-flow committer only on GitHub', async () => {
+		for (const [kind, code] of [['github', undefined], ['forgejo', 'UNTRUSTED_COMMIT_AUTHOR']] as const) {
+			const provider = new MockProvider();
+			Object.defineProperty(provider, 'kind', { value: kind });
+			await provider.seedRemoteFile('main', 'a.md', 'a', 'c1');
+			provider.recentCommits = [commitDetail('c1', { committerUsername: 'web-flow' })];
+			const device = new Device(makeMapping({ trustedCommitAuthors: ['alice'] }), provider);
+			expect((await device.plan()).plan.aborted?.code).toBe(code);
+		}
+	});
+
+	it('stops when only the target was replaced during the sync', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		await device.write('a.md', 'a');
+		const tree = provider.getBranchHeadTree.bind(provider);
+		provider.getBranchHeadTree = (o, r, b) => {
+			const moved = { ...device.pair.mapping, targets: [{ ...device.pair.target, id: 'tgt-2', repo: 'other' }] };
+			device.data = { ...device.data, settings: { ...device.data.settings, mappings: [moved] } };
+			return tree(o, r, b);
+		};
+		const result = await device.sync();
+		expect(result.status).toBe('error');
+		expect(provider.commitCalls).toHaveLength(0);
+	});
+
+	it('keeps CRLF line endings after a clean merge', async () => {
+		const provider = new MockProvider();
+		await provider.seedRemoteFile('main', 'a.md', 'one\r\ntwo\r\nthree\r\nfour\r\n');
+		const device = new Device(makeMapping(), provider);
+		await device.sync();
+		await device.write('a.md', 'ONE\r\ntwo\r\nthree\r\nfour\r\n');
+		await provider.seedRemoteFile('main', 'a.md', 'one\r\ntwo\r\nthree\r\nFOUR\r\n', 'remote-2');
+		expect((await device.sync()).status).toBe('synced');
+		expect(await device.read('a.md')).toBe('ONE\r\ntwo\r\nthree\r\nFOUR\r\n');
+		expect(remoteText(provider, 'a.md')).toBe('ONE\r\ntwo\r\nthree\r\nFOUR\r\n');
+	});
+
+	it('counts only staged work in the commit message', async () => {
+		const provider = new MockProvider();
+		await provider.seedRemoteFile('main', 'a.md', 'a');
+		await provider.seedRemoteFile('main', 'b.md', 'b');
+		const device = new Device(makeMapping(), provider);
+		await device.sync();
+		await device.write('a.md', 'a2');
+		await device.write('b.md', 'local');
+		await provider.seedRemoteFile('main', 'b.md', 'remote', 'remote-2');
+		await device.sync({ stagedPaths: new Set(['a.md']) });
+		expect(provider.commitCalls.at(-1)?.message).toMatch(/^Vault sync: ~1 \(/);
+	});
+
+	it('scans for secrets even when the privacy gate is off', async () => {
+		const pair = makeMapping({ privacyGate: { ...DEFAULT_PRIVACY_GATE, enabled: false, secretScanEnabled: true } });
+		const device = new Device(pair, new MockProvider());
+		await device.write('a.md', 'token ghp_aB3dE6gH9jK2mN5pQ8sT1vW4xY7zA0cF3hJ6');
+		expect((await device.sync()).status).toBe('blocked-secret');
+		device.configure({ privacyGate: { ...DEFAULT_PRIVACY_GATE, enabled: false, secretScanEnabled: false } });
+		expect((await device.sync()).status).toBe('synced');
+	});
+
+	it('speaks German when the interface does', async () => {
+		const device = new Device(makeMapping(), new MockProvider());
+		device.data = { ...device.data, settings: { ...device.data.settings, locale: 'de' } };
+		await device.write('a.md', '---\nprivate: true\n---\n');
+		await device.write('b.md', 'b');
+		expect((await device.sync()).message).toBe('posido/vault synchronisiert (1 gesendet, 0 empfangen, 0 zusammengeführt).');
+		expect((await device.plan()).plan.operations.find((op) => op.path === 'a.md')?.reason).toBe(
+			'Durch Frontmatter "private: true" ausgeschlossen',
+		);
+		const placeholders = (text: string) => (text.match(/\{\{\w+\}\}/g) ?? []).sort();
+		for (const key of Object.keys(en) as Array<keyof typeof en>) {
+			expect(placeholders(de[key]), key).toEqual(placeholders(en[key]));
+		}
+	});
+
+	it('reports a backup that could not be restored', async () => {
+		const device = new Device(makeMapping(), new MockProvider());
+		await device.vault.writeBinary('_gitweave-backups/run/manifest.json', utf8ToBytes('{"layoutVersion":2}'));
+		await device.vault.writeBinary('_gitweave-backups/run/files/a.md', utf8ToBytes('before'));
+		device.data = {
+			...device.data,
+			activeJournal: {
+				...createJournalEntry({ runId: 'r', mappingId: 'map-1', targetId: 'tgt-1', baseCommitSha: null, plannedOperationCount: 1, nowIso: '' }),
+				phase: 'applying_local',
+				snapshotDir: '_gitweave-backups/run',
+			},
+		};
+		device.vault.writeBinary = () => Promise.reject(new Error('file is locked'));
+		const result = await device.engine.recoverPendingJournal();
+		expect(result?.failure).toEqual({ message: 'file is locked', snapshotDir: '_gitweave-backups/run' });
+	});
+
+	it('does not call a pushed commit discarded', () => {
+		let entry = createJournalEntry({ runId: 'r', mappingId: 'm', targetId: 't', baseCommitSha: null, plannedOperationCount: 1, nowIso: '' });
+		entry = transitionJournal(entry, 'uploading_blobs', { nowIso: '' });
+		entry = transitionJournal(entry, 'committing_remote', { nowIso: '', newCommitSha: 'c' });
+		expect(recoverFromJournal(entry, '').action).toBe('keep-remote-commit');
+	});
+});
+
+describe('final review: devices, accounts and startup', () => {
+	const state = (path: string) => ({
+		targetId: 'tgt-1',
+		lastCommitSha: 'c',
+		lastSyncedAt: null,
+		lastError: null,
+		files: { [path]: { path, localBlobSha: 'x', remoteBlobSha: 'x', baseBlobSha: 'x', lastSyncedAt: '', encrypted: true } },
+	});
+	const stored = (deviceId: string | undefined, path: string) => {
+		const base = createDefaultPersistedData();
+		return {
+			...base,
+			settings: { ...base.settings, mappings: [makeMapping().mapping] },
+			targetStates: { 'tgt-1': state(path) },
+			...(deviceId ? { deviceId } : {}),
+		};
+	};
+
+	it('keeps the sync state of each device apart when data.json is shared', () => {
+		const onB = healPersistedData(stored('A', 'from-a.md'), undefined, 'B');
+		expect(onB.targetStates).toEqual({});
+		expect(Object.keys(onB.otherDevices ?? {})).toEqual(['A']);
+		const afterB = { ...onB, targetStates: { 'tgt-1': state('from-b.md') } };
+		const backOnA = healPersistedData(JSON.parse(JSON.stringify(afterB)), undefined, 'A');
+		expect(Object.keys(backOnA.targetStates['tgt-1']?.files ?? {})).toEqual(['from-a.md']);
+		expect(Object.keys(backOnA.otherDevices?.B?.targetStates['tgt-1']?.files ?? {})).toEqual(['from-b.md']);
+		// Data written by 0.1.0 has no device ID and is adopted.
+		expect(healPersistedData(stored(undefined, 'a.md'), undefined, 'A').targetStates['tgt-1']).toBeDefined();
+	});
+
+	const makePlugin = (persisted: GitWeavePersistedData, secrets = new Map<string, string>()) => {
+		const notices: string[] = [];
+		const plugin = Object.create(GitWeavePlugin.prototype) as GitWeavePlugin & Record<string, unknown>;
+		Object.assign(plugin, {
+			settings: persisted.settings,
+			persisted,
+			persistedSaveQueue: Promise.resolve(),
+			syncQueue: Promise.resolve(),
+			runningSyncs: 0,
+			isUnloaded: false,
+			saveData: () => Promise.resolve(),
+			updateStatusBar: () => undefined,
+			refreshOpenSourceControlViews: () => undefined,
+			closeOrphanedTargetModals: () => undefined,
+			tell: (message: string) => notices.push(message),
+			app: {
+				vault: { configDir: '.obsidian' },
+				workspace: { layoutReady: false },
+				secretStorage: {
+					getSecret: (id: string) => secrets.get(id) ?? null,
+					setSecret: (id: string, value: string) => secrets.set(id, value),
+				},
+			},
+		});
+		return { plugin, notices, secrets };
+	};
+
+	it('takes over settings changed by a sync service but keeps its own sync state', async () => {
+		const { plugin } = makePlugin(stored('A', 'mine.md'));
+		const incoming = stored('B', 'theirs.md');
+		const second = makeMapping({ id: 'map-2', label: 'Added elsewhere' }, { id: 'tgt-2' }).mapping;
+		Object.assign(plugin, {
+			loadData: () =>
+				Promise.resolve({ ...incoming, settings: { ...incoming.settings, mappings: [...incoming.settings.mappings, second] } }),
+		});
+		await plugin.onExternalSettingsChange();
+		expect(plugin.settings.mappings.map((m) => m.label)).toEqual(['Notes', 'Added elsewhere']);
+		const persisted = (plugin as unknown as { persisted: GitWeavePersistedData }).persisted;
+		expect(Object.keys(persisted.targetStates['tgt-1']?.files ?? {})).toEqual(['mine.md']);
+		expect(Object.keys(persisted.otherDevices ?? {})).toEqual(['B']);
+	});
+
+	it('does not sync before the vault is loaded', async () => {
+		const { plugin, notices } = makePlugin(stored('A', 'a.md'));
+		Object.assign(plugin, { engine: { executeSync: () => Promise.reject(new Error('must not run')) } });
+		await plugin.syncAllEnabledMappings();
+		expect(notices).toEqual([en.noticeVaultLoading]);
+	});
+
+	it('marks files for a new upload after the passphrase changed', async () => {
+		const secrets = new Map([['gitweave-e2ee-map-1', 'old']]);
+		const { plugin } = makePlugin(stored('A', 'a.md'), secrets);
+		const mapping = { ...makeMapping().mapping, encryption: encrypted({ secretKeyId: 'gitweave-e2ee-map-1' }) };
+		const flag = () =>
+			(plugin as unknown as { persisted: GitWeavePersistedData }).persisted.targetStates['tgt-1']?.files['a.md']?.encrypted;
+		await plugin.saveMapping(mapping, 'old');
+		expect(flag()).toBe(true);
+		await plugin.saveMapping(mapping, 'new');
+		expect(flag()).toBe(false);
+		expect(secrets.get('gitweave-e2ee-map-1')).toBe('new');
+	});
+
+	it('removes the token of a deleted account and deletes entries by ID', async () => {
+		const account = (id: string): ProviderAccount => ({
+			id,
+			kind: 'github',
+			label: id,
+			apiBaseUrl: 'https://api.github.com',
+			secretKeyId: `token-${id}`,
+			allowInsecureLocalhost: false,
+		});
+		const base = stored('A', 'a.md');
+		const { plugin, secrets } = makePlugin(
+			{ ...base, settings: { ...base.settings, accounts: [account('one'), account('two')] } },
+			new Map([['token-one', 'pat-1'], ['token-two', 'pat-2']]),
+		);
+		await Promise.all([plugin.deleteAccount('one'), plugin.deleteAccount('one')]);
+		expect(plugin.settings.accounts.map((a) => a.id)).toEqual(['two']);
+		expect(Object.fromEntries(secrets)).toEqual({ 'token-one': '', 'token-two': 'pat-2' });
+	});
+
+	it('does not call a running sync interrupted', () => {
+		const journal = createJournalEntry({ runId: 'r', mappingId: 'm', targetId: 't', baseCommitSha: null, plannedOperationCount: 1, nowIso: '' });
+		const { plugin } = makePlugin({ ...stored('A', 'a.md'), activeJournal: journal });
+		expect(plugin.getActiveJournal()).toBe(journal);
+		Object.assign(plugin, { runningSyncs: 1 });
+		expect(plugin.getActiveJournal()).toBeNull();
+	});
+});
+
+describe('final review: Markdown', () => {
+	const options = { profile: 'github-commonmark' as const, noteRelativePath: 'posts/b.md', assetRemoteDir: 'assets' };
+	const out = (text: string, extra: Partial<Parameters<typeof transformMarkdownOutbound>[1]> = {}) =>
+		transformMarkdownOutbound(text, { ...options, ...extra }).content;
+
+	it('strips comments in footnotes and after fence-like lines inside HTML', () => {
+		const footnote = out('Text[^1].\n\n[^1]: First.\n\n    %% private remark %%\n    See [[posts/a]].\n');
+		expect(footnote).not.toContain('private remark');
+		expect(footnote).toContain('    See [a](a.md).');
+		for (const html of ['<pre>\n~~~~ tank ~~~~\n</pre>', '<div>\n```\n</div>', '<!--\n```\n-->', '<b>\n~~~']) {
+			const result = out(`${html}\n\n%% private remark %%\n\n[[posts/a]]\n`);
+			expect(result, html).not.toContain('private remark');
+			expect(result, html).toContain('[a](a.md)');
+		}
+		// Real code keeps its text.
+		expect(out('```\n%% kept %%\n```\n')).toContain('%% kept %%');
+		expect(out('para\n\n    %% kept %%\n')).toContain('%% kept %%');
+	});
+
+	it('resolves links the way Obsidian does', () => {
+		const files = ['posts/a.md', 'index.md', 'img/x.png', 'posts/deep/Unique.md'];
+		const resolveLink = (link: string): string | null =>
+			files.find((f) => f === link || f === `${link}.md` || f.endsWith(`/${link}`) || f.endsWith(`/${link}.md`)) ?? null;
+		expect(out('[[a]] [[Unique#Part]] ![[x.png]]\n', { resolveLink })).toBe(
+			'[a](a.md) [Unique](deep/Unique.md#part) ![x.png](../img/x.png)\n',
+		);
+		expect(out('[[Blog/posts/a]] ![[Blog/img/x.png]]\n', { localFolder: 'Blog' })).toBe('[a](a.md) ![x.png](../img/x.png)\n');
+		expect(out('[[../index]] [[./a]]\n')).toBe('[index](../index.md) [a](a.md)\n');
+		expect(out('![[missing.png]]\n', { resolveLink })).toBe('![missing.png](../assets/missing.png)\n');
+		const pushed = out('![[pic.png]]\n', { resolveLink: () => 'assets/pic.png' });
+		expect(transformMarkdownInbound(pushed, { ...options, resolveLink: () => 'assets/pic.png' })).toBe('![[pic.png]]\n');
+	});
+
+	it('leaves math alone and does not append .md to other documents', () => {
+		expect(out('$[[x]]$ and $$[[y]]$$ but $5 [[posts/a]] or $6\n')).toBe('$[[x]]$ and $$[[y]]$$ but $5 [a](a.md) or $6\n');
+		expect(out('[[posts/report.docx]] ![[doc.pdf #page=2]]\n')).toBe('[report.docx](report.docx) ![doc.pdf#page=2](../assets/doc.pdf#page=2)\n');
+	});
+});
+
+describe('final review: issues, changelog, scanner and diff', () => {
+	const issue = (overrides: Partial<RemoteIssue> = {}): RemoteIssue => ({
+		number: 5,
+		title: 'Bug',
+		body: 'text',
+		state: 'open',
+		labels: [],
+		url: 'https://x/5',
+		author: 'a',
+		updatedAt: '',
+		...overrides,
+	});
+
+	it('does not append the issue again when one marker is missing', () => {
+		const note = formatIssueNoteMarkdown(issue(), 'posido/vault').replace('<!-- gitweave:issue-start -->\n', '');
+		const once = mergeIssueNotePreservingUserContent(note, issue(), 'posido/vault');
+		expect(mergeIssueNotePreservingUserContent(once, issue(), 'posido/vault')).toBe(once);
+	});
+
+	it('understands hand-edited states and never overwrites unknown ones', async () => {
+		const parse = (value: string) => parseIssueFrontmatter(`---\ngitweave_issue: 5\nissue_state: ${value}\n---\n`);
+		expect(parse('Closed')?.state).toBe('closed');
+		expect(parse('closed # done')?.state).toBe('closed');
+		expect(parse('"open"')?.state).toBe('open');
+		expect(parse('later')).toMatchObject({ state: null, hasUnknownState: true });
+
+		const { mapping, target } = makeMapping();
+		const vault = new MemoryVault();
+		const provider = new MockProvider();
+		provider.issues.set(5, issue());
+		await vault.ensureFolder('Notes');
+		await syncRepositoryIssues({ vault, provider, mapping, target });
+		const path = vault.listFilesUnder('Notes')[0]?.path ?? '';
+		const edited = bytesToUtf8(await vault.readBinary(path)).replace('issue_state: open', 'issue_state: later');
+		await vault.writeBinary(path, utf8ToBytes(edited));
+		expect((await syncRepositoryIssues({ vault, provider, mapping, target })).skipped).toBe(1);
+		expect(bytesToUtf8(await vault.readBinary(path))).toBe(edited);
+	});
+
+	it('updates notes of issues closed on the host and reports refused changes', async () => {
+		const { mapping, target } = makeMapping();
+		const vault = new MemoryVault();
+		const provider = new MockProvider();
+		provider.issues.set(5, issue());
+		await vault.ensureFolder('Notes');
+		await syncRepositoryIssues({ vault, provider, mapping, target });
+		const path = vault.listFilesUnder('Notes')[0]?.path ?? '';
+		provider.issues.set(5, issue({ state: 'closed' }));
+		await syncRepositoryIssues({ vault, provider, mapping, target });
+		const closed = bytesToUtf8(await vault.readBinary(path));
+		expect(closed).toContain('issue_state: closed');
+		expect(closed).toContain('issue_remote_state: closed');
+
+		await vault.writeBinary(path, utf8ToBytes(closed.replace('issue_state: closed', 'issue_state: open')));
+		provider.updateIssueState = () => Promise.reject(new Error('403 Forbidden'));
+		expect(await syncRepositoryIssues({ vault, provider, mapping, target })).toMatchObject({
+			skipped: 1,
+			failedStates: 1,
+			firstStateError: '403 Forbidden',
+		});
+	});
+
+	it('lists only files of the mapped folder and links names with # safely', () => {
+		const note = buildVaultChangelogMarkdown({
+			mappingLabel: 'L',
+			localFolder: 'Notes',
+			remotePath: 'vault',
+			targetLabel: 'o/r@main',
+			windowDays: 7,
+			generatedIso: '2026-12-24T09:30:00.000Z',
+			commits: [
+				commitDetail('c1', {
+					files: [
+						{ path: 'vault/a.md', status: 'added' },
+						{ path: 'website/index.md', status: 'added' },
+						{ path: 'vault/C# basics.md', status: 'added' },
+					],
+				}),
+			],
+		});
+		expect(note).toContain('[[Notes/a]]');
+		expect(note).not.toContain('website');
+		expect(note).not.toContain('[[Notes/C#');
+	});
+
+	it('finds a long web token across a scan window boundary', () => {
+		const part = (length: number) => 'aB3dE6gH9jK2mN5p'.repeat(Math.ceil(length / 16)).slice(0, length);
+		const token = `eyJ${part(40)}.eyJ${part(1300)}.${part(60)}`;
+		for (const start of [15000, 15400, 16300]) {
+			const found = scanForSecrets('a.json', `${'x '.repeat(start / 2)}"id_token":"${token}"${' '.repeat(20000)}`);
+			expect(found.some((f) => f.ruleId === 'jwt-token'), String(start)).toBe(true);
+		}
+	});
+
+	it('does not show a missing final newline as a removed line', () => {
+		const diff = computeLineDiff('a\n', 'a\nb');
+		expect([diff.additions, diff.deletions]).toEqual([1, 0]);
+		expect(computeLineDiff('a\n', 'a').identical).toBe(false);
+	});
+});
+
+describe('final review: providers', () => {
+	const base = (apiBaseUrl: string, transport: (req: RequestUrlParam) => Promise<RequestUrlResponse>) => ({
+		apiBaseUrl,
+		token: 'tok',
+		sleep: noSleep,
+		transport,
+	});
+
+	it('bypasses HTTP caches when reading and rejects a bare # or ? in the base URL', async () => {
+		const seen: Array<string | undefined> = [];
+		const github = new GitHubProvider(
+			base('https://api.github.com', (req) => {
+				seen.push(req.headers?.['Cache-Control']);
+				return Promise.resolve(jsonResponse(200, req.method === 'GET' ? [] : { number: 1, html_url: '', title: '', state: 'open' }));
+			}),
+		);
+		await github.listFileHistory('o', 'r', 'main', 'a.md');
+		await github.createIssue('o', 'r', { title: 't', body: '' });
+		expect(seen).toEqual(['no-cache', undefined]);
+		expect(() => validateApiBaseUrl('https://git.example.com/api/v1#')).toThrow(/fragments/);
+		expect(() => validateApiBaseUrl('https://git.example.com/api/v1?')).toThrow(/query/);
+	});
+
+	it('shows an empty history for notes without commits', async () => {
+		const answer = (status: number) => () => Promise.resolve(jsonResponse(status, { message: 'nope' }));
+		const forgejo = new ForgejoProvider(base('https://git.example.com/api/v1', answer(404)));
+		const github = new GitHubProvider(base('https://api.github.com', answer(409)));
+		expect(await forgejo.listFileHistory('o', 'r', 'main', 'a.md')).toEqual([]);
+		expect(await github.listFileHistory('o', 'r', 'main', 'a.md')).toEqual([]);
+	});
+
+	it('uses organization labels on Forgejo', async () => {
+		let body: Record<string, unknown> = {};
+		const forgejo = new ForgejoProvider(
+			base('https://git.example.com/api/v1', (req) => {
+				if (req.url.includes('/orgs/acme/labels')) return Promise.resolve(jsonResponse(200, [{ id: 9, name: 'bug' }]));
+				if (req.url.includes('/labels')) return Promise.resolve(jsonResponse(200, [{ id: 3, name: 'docs' }]));
+				body = parseJsonBody(req.body);
+				return Promise.resolve(jsonResponse(201, { number: 1, title: 't', state: 'open', html_url: '' }));
+			}),
+		);
+		await forgejo.createIssue('acme', 'r', { title: 't', body: '', labels: ['Bug', 'docs'] });
+		expect(body.labels).toEqual([9, 3]);
+	});
+
+	it('reads GitLab namespaces directly and trusts signatures GitLab made itself', async () => {
+		const urls: string[] = [];
+		const gitlab = new GitLabProvider(
+			base('https://gitlab.com/api/v4', (req) => {
+				urls.push(req.url);
+				if (req.url.endsWith('/user')) return Promise.resolve(jsonResponse(200, { username: 'me' }));
+				if (req.url.endsWith('/namespaces/dev')) return Promise.resolve(jsonResponse(200, { id: 7, path: 'dev', full_path: 'dev' }));
+				if (req.url.endsWith('/signature')) return Promise.resolve(jsonResponse(200, { verification_status: 'verified_system' }));
+				if (req.url.includes('/repository/commits?')) return Promise.resolve(jsonResponse(200, [{ id: 'c1', title: 't' }]));
+				return Promise.resolve(
+					jsonResponse(201, { path: 'n', path_with_namespace: 'dev/n', visibility: 'private', namespace: { full_path: 'dev' } }),
+				);
+			}),
+		);
+		expect((await gitlab.createRepository({ name: 'n', owner: 'dev' })).owner).toBe('dev');
+		expect(urls.some((u) => u.includes('search='))).toBe(false);
+		expect((await gitlab.listFileHistory('o', 'r', 'main', 'a.md'))[0]?.verified).toBe(true);
+	});
+});

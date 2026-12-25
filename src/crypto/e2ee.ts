@@ -236,6 +236,13 @@ export async function encryptWithPassphrase(
 	return envelope;
 }
 
+function decryptionError(relativePath: string): Error {
+	// WebCrypto rejects with an empty message, so name the file and the likely causes here.
+	return new Error(
+		`Could not decrypt "${relativePath}": wrong passphrase, damaged file, or file renamed on the host.`,
+	);
+}
+
 export async function decryptWithPassphrase(
 	envelope: Uint8Array,
 	relativePath: string,
@@ -261,17 +268,21 @@ export async function decryptWithPassphrase(
 		const key = await deriveKeyFromSaltBytes(passphrase, salt, iterations);
 		const aad = utf8ToBytes(`gitweave:v2:${bytesToHex(salt)}:${iterations}:${relativePath}`);
 
-		const plaintextBuffer = await crypto.subtle.decrypt(
-			{
-				name: 'AES-GCM',
-				iv: bytesToArrayBuffer(iv),
-				additionalData: bytesToArrayBuffer(aad),
-				tagLength: TAG_BITS,
-			},
-			key,
-			bytesToArrayBuffer(ciphertext),
-		);
-		return new Uint8Array(plaintextBuffer);
+		try {
+			const plaintextBuffer = await crypto.subtle.decrypt(
+				{
+					name: 'AES-GCM',
+					iv: bytesToArrayBuffer(iv),
+					additionalData: bytesToArrayBuffer(aad),
+					tagLength: TAG_BITS,
+				},
+				key,
+				bytesToArrayBuffer(ciphertext),
+			);
+			return new Uint8Array(plaintextBuffer);
+		} catch {
+			throw decryptionError(relativePath);
+		}
 	}
 
 	// Backward compatibility for GWV1 envelopes when local salt is available
@@ -279,5 +290,9 @@ export async function decryptWithPassphrase(
 		throw new Error(`Legacy GWV1 envelope for "${relativePath}" requires a configured salt.`);
 	}
 	const key = await deriveEncryptionKey(passphrase, fallbackSaltBase64, fallbackIterations);
-	return decryptBlob(envelope, relativePath, key);
+	try {
+		return await decryptBlob(envelope, relativePath, key);
+	} catch {
+		throw decryptionError(relativePath);
+	}
 }

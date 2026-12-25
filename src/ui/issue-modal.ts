@@ -3,6 +3,7 @@ import type { FolderMapping, LocalePreference } from '../types';
 import { translate } from '../i18n';
 import type { IssueSyncSummary } from '../issues/issue-sync';
 import type { RemoteIssue } from '../providers/provider';
+import { readFocusKey, restoreFocus } from './focus';
 
 export interface CreateIssueModalOptions {
 	app: App;
@@ -45,6 +46,7 @@ export class CreateIssueModal extends Modal {
 		this.isClosed = false;
 		const { contentEl } = this;
 		const { locale, mappings } = this.opts;
+		const focusKey = readFocusKey(contentEl);
 		contentEl.empty();
 		contentEl.addClass('gitweave-modal');
 
@@ -64,6 +66,7 @@ export class CreateIssueModal extends Modal {
 		this.targetId = selectedTarget?.id ?? '';
 
 		new Setting(contentEl).setName(translate(locale, 'scMappingLabel')).addDropdown((dd) => {
+			dd.selectEl.setAttribute('data-focus-key', 'mapping');
 			for (const mapping of mappings) {
 				dd.addOption(mapping.id, mapping.label);
 			}
@@ -111,9 +114,10 @@ export class CreateIssueModal extends Modal {
 			});
 		});
 
+		contentEl.createDiv({ cls: 'setting-item-name', text: translate(locale, 'issueBodyField') });
 		const bodyInput = contentEl.createEl('textarea', {
 			cls: 'gitweave-conflict-editor',
-			attr: { rows: '8' },
+			attr: { rows: '8', 'aria-label': translate(locale, 'issueBodyField') },
 		});
 		bodyInput.value = this.body;
 		bodyInput.addEventListener('input', () => {
@@ -140,6 +144,7 @@ export class CreateIssueModal extends Modal {
 		createBtn = footer.createEl('button', {
 			cls: 'mod-cta',
 			text: translate(locale, 'issueSubmit'),
+			attr: { 'data-focus-key': 'submit' },
 		});
 		const submitBtn = createBtn;
 		updateCreateBtnState();
@@ -183,9 +188,11 @@ export class CreateIssueModal extends Modal {
 					new Notice(error instanceof Error ? error.message : String(error));
 					if (!this.isClosed) {
 						this.onOpen();
+						restoreFocus(this.contentEl, 'submit');
 					}
 				});
 		});
+		restoreFocus(contentEl, focusKey);
 	}
 
 	onClose(): void {
@@ -221,6 +228,7 @@ export class SyncIssuesModal extends Modal {
 		this.isClosed = false;
 		const { contentEl } = this;
 		const { locale, mappings } = this.opts;
+		const focusKey = readFocusKey(contentEl);
 		contentEl.empty();
 		contentEl.addClass('gitweave-modal');
 
@@ -240,6 +248,7 @@ export class SyncIssuesModal extends Modal {
 		this.targetId = selectedTarget?.id ?? '';
 
 		new Setting(contentEl).setName(translate(locale, 'scMappingLabel')).addDropdown((dd) => {
+			dd.selectEl.setAttribute('data-focus-key', 'mapping');
 			for (const mapping of mappings) {
 				dd.addOption(mapping.id, mapping.label);
 			}
@@ -275,6 +284,7 @@ export class SyncIssuesModal extends Modal {
 		const syncBtn = footer.createEl('button', {
 			cls: 'mod-cta',
 			text: translate(locale, 'issueSyncSubmit'),
+			attr: { 'data-focus-key': 'submit' },
 		});
 		syncBtn.disabled = this.busy || !this.targetId;
 		syncBtn.addEventListener('click', () => {
@@ -292,8 +302,15 @@ export class SyncIssuesModal extends Modal {
 						updated: summary.updatedLocal,
 						pushed: summary.pushedStates,
 					});
-					if (summary.skipped > 0) {
-						noticeText += translate(locale, 'issueSkippedSuffix', { count: summary.skipped });
+					const failed = summary.failedStates ?? 0;
+					if (summary.skipped > failed) {
+						noticeText += translate(locale, 'issueSkippedSuffix', { count: summary.skipped - failed });
+					}
+					if (failed > 0) {
+						noticeText += translate(locale, 'issueFailedSuffix', {
+							count: failed,
+							error: summary.firstStateError ?? '',
+						});
 					}
 					if (summary.truncated) {
 						noticeText += translate(locale, 'issueTruncatedSuffix');
@@ -309,9 +326,11 @@ export class SyncIssuesModal extends Modal {
 					new Notice(error instanceof Error ? error.message : String(error));
 					if (!this.isClosed) {
 						this.onOpen();
+						restoreFocus(this.contentEl, 'submit');
 					}
 				});
 		});
+		restoreFocus(contentEl, focusKey);
 	}
 
 	onClose(): void {

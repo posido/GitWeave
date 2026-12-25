@@ -1,11 +1,13 @@
 import type {
 	DryRunPlan,
+	LocalePreference,
 	PlannedOperation,
 	PrivacyGateConfig,
 	SecretFinding,
 	SyncDirection,
 	TrackedFileState,
 } from '../types';
+import { translate, type TranslationKey } from '../i18n';
 import { evaluatePrivacyGate } from '../privacy/frontmatter-gate';
 import { scanForSecrets } from '../privacy/secret-scanner';
 import { isSafeRelativePath, normalizePosixPath } from '../util/paths';
@@ -41,6 +43,36 @@ export interface ReconcileInput {
 	privacyGate: PrivacyGateConfig;
 	allowSecretsOverride?: boolean;
 	approvedSecretFingerprints?: ReadonlySet<string>;
+	/** Language of the reasons shown in the plan. Defaults to English. */
+	locale?: LocalePreference;
+}
+
+type Translate = (key: TranslationKey, vars?: Record<string, string | number>) => string;
+
+/** The privacy gate reports fixed English reasons; show them in the interface language. */
+function translateGateReason(reason: string, t: Translate): string {
+	if (reason === 'Excluded because frontmatter could not be parsed safely') {
+		return t('planGateUnparsable');
+	}
+	if (reason === 'Skipped because frontmatter "publish: true" is required') {
+		return t('planGatePublishRequired');
+	}
+	if (reason === 'Unclosed or ambiguous private block marker detected') {
+		return t('planGateOpenPrivateBlock');
+	}
+	const duplicate = /^Excluded because frontmatter contains conflicting duplicate "([\s\S]*)" keys$/.exec(reason);
+	if (duplicate) {
+		return t('planGateDuplicateKey', { key: duplicate[1] ?? '' });
+	}
+	const complex = /^Excluded because frontmatter "([\s\S]*)" uses multi-line or tagged YAML syntax/.exec(reason);
+	if (complex) {
+		return t('planGateComplexKey', { key: complex[1] ?? '' });
+	}
+	const entry = /^Excluded by frontmatter "([\s\S]*)"$/.exec(reason);
+	if (entry) {
+		return t('planGateFrontmatter', { entry: entry[1] ?? '' });
+	}
+	return reason;
 }
 
 function hashTextDual32Hex(input: string): string {
@@ -204,6 +236,7 @@ function detectRenames(operations: PlannedOperation[]): PlannedOperation[] {
  * 5. Files failing privacy gate or staged secret guard never enter outbound push operations.
  */
 export function planSync(input: ReconcileInput): DryRunPlan {
+	const t: Translate = (key, vars) => translate(input.locale ?? 'en', key, vars);
 	const trackedCount = Object.keys(input.baseFiles).length;
 	const localCount = Object.keys(input.localFiles).length;
 
@@ -218,7 +251,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 			secretFindings: [],
 			aborted: {
 				code: 'MISSING_LOCAL_FOLDER',
-				message: 'Mapped local folder is missing while tracked files exist. Aborting to prevent remote deletion.',
+				message: t('planMissingFolder'),
 			},
 			summary: emptySummary(),
 		};
@@ -240,7 +273,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		secretFindings: [],
 		aborted: {
 			code: 'INVALID_PATH',
-			message: `Unsafe relative path rejected: "${rawPath}".`,
+			message: t('planUnsafePath', { path: rawPath }),
 		},
 		summary: emptySummary(),
 	});
@@ -288,11 +321,11 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		if (!remote) {
 			return op;
 		}
-		const baseReason = op.reason ?? 'Excluded by privacy gate';
+		const baseReason = op.reason ?? t('planGateDefault');
 		return {
 			...op,
 			remoteSha: remote.sha,
-			reason: `${baseReason}. Warning: a previously synced copy still exists on the remote repository (and in Git history).`,
+			reason: t('planRemoteCopyRemains', { reason: baseReason.replace(/\.$/, '') }),
 		};
 	};
 
@@ -308,7 +341,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 						path,
 						localSha: local.sha,
 						byteDelta: 0,
-						reason: 'Markdown file is not valid UTF-8 text (or contains NUL bytes) and cannot be privacy-checked.',
+						reason: t('planGateNotUtf8'),
 					},
 					transformedText: undefined,
 					strippedBlocks: 0,
@@ -324,7 +357,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 					path,
 					localSha: local.sha,
 					byteDelta: 0,
-					reason: gateResult.reason,
+					reason: gateResult.reason === undefined ? undefined : translateGateReason(gateResult.reason, t),
 				},
 				transformedText: undefined,
 				strippedBlocks: 0,
@@ -346,7 +379,6 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		const scanText = transformedText ?? local.secretScanText;
 		if (
 			scanText === undefined ||
-			!input.privacyGate.enabled ||
 			!input.privacyGate.secretScanEnabled ||
 			input.allowSecretsOverride
 		) {
@@ -366,7 +398,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 				path,
 				localSha: local.sha,
 				byteDelta: 0,
-				reason: `Blocked ${unapproved.length} potential secret finding(s).`,
+				reason: t('planSecretBlocked', { count: unapproved.length }),
 				secretFindings: unapproved,
 				strippedBlocks,
 			};
@@ -433,8 +465,8 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 					...(remote && remoteChanged
 						? {
 								reason: localChanged
-									? 'Push-only mapping overwrites divergent remote changes with local version.'
-									: 'Push-only mapping overwrites remote changes with local version.',
+									? t('planPushOnlyOverwriteDiverged')
+									: t('planPushOnlyOverwrite'),
 							}
 						: {}),
 				});
@@ -456,7 +488,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 					baseSha: baseSha ?? undefined,
 					byteDelta: -remote.byteLength,
 					...(remoteChanged
-						? { reason: 'Push-only mapping deletes remote file even though remote also changed since last sync.' }
+						? { reason: t('planPushOnlyDelete') }
 						: {}),
 				});
 			} else {
@@ -502,8 +534,8 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 							strippedBlocks: privacy.strippedBlocks > 0 ? privacy.strippedBlocks : undefined,
 							reason:
 								privacy.strippedBlocks > 0
-									? 'Remote note changed while local note contains private blocks; review to avoid losing private text.'
-									: 'Remote note changed while local note contains native Obsidian syntax or comments not preserved on the remote.',
+									? t('planPrivateBlocksRemoteChanged')
+									: t('planNativeSyntaxRemoteChanged'),
 						});
 						continue;
 					}
@@ -521,8 +553,8 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 					...(local && localUserModified
 						? {
 								reason: remoteChanged
-									? 'Pull-only mapping overwrites local content that differs from the last synced version with the remote version (after automatic backup).'
-									: 'Pull-only mapping resets local content that differs from the last synced version to the remote version (after automatic backup).',
+									? t('planPullOnlyOverwriteChanged')
+									: t('planPullOnlyReset'),
 							}
 						: {}),
 				});
@@ -542,8 +574,8 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 						strippedBlocks: privacy.strippedBlocks > 0 ? privacy.strippedBlocks : undefined,
 						reason:
 							privacy.strippedBlocks > 0
-								? 'Remote note was deleted while local note contains private blocks.'
-								: 'Remote note was deleted while local note contains native Obsidian syntax or comments not preserved on the remote.',
+								? t('planPrivateBlocksRemoteDeleted')
+								: t('planNativeSyntaxRemoteDeletedPullOnly'),
 					});
 					continue;
 				}
@@ -557,7 +589,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 					...(localUserModified
 						? {
 								reason:
-									'Pull-only mapping moves a local file that differs from the last synced version to trash because it was deleted on remote (after automatic backup).',
+									t('planPullOnlyTrash'),
 							}
 						: {}),
 				});
@@ -647,8 +679,8 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 							strippedBlocks: privacy.strippedBlocks > 0 ? privacy.strippedBlocks : undefined,
 							reason:
 								privacy.strippedBlocks > 0
-									? 'Remote note changed while local note contains private blocks; merging to preserve private text.'
-									: 'Remote note changed while local note contains native Obsidian syntax or comments; merging to preserve local syntax.',
+									? t('planPrivateBlocksMerge')
+									: t('planNativeSyntaxMerge'),
 						});
 					} else {
 						rawOperations.push({
@@ -660,8 +692,8 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 							strippedBlocks: privacy.strippedBlocks > 0 ? privacy.strippedBlocks : undefined,
 							reason:
 								privacy.strippedBlocks > 0
-									? 'Remote note was deleted while local note contains private blocks.'
-									: 'Remote note was deleted while local note contains native Obsidian syntax or comments.',
+									? t('planPrivateBlocksRemoteDeleted')
+									: t('planNativeSyntaxRemoteDeleted'),
 						});
 					}
 					continue;
@@ -717,8 +749,8 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 				baseSha: baseSha ?? undefined,
 				byteDelta: remote.byteLength - local.byteLength,
 				reason: isText
-					? 'Both local and remote changed since last sync; 3-way merge required.'
-					: 'Binary file changed on both local and remote.',
+					? t('planBothChangedText')
+					: t('planBothChangedBinary'),
 			});
 		} else {
 			rawOperations.push({
@@ -729,8 +761,8 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 				baseSha: baseSha ?? undefined,
 				byteDelta: 0,
 				reason: local
-					? 'File was modified locally and deleted remotely.'
-					: 'File was deleted locally and modified remotely.',
+					? t('planLocalEditRemoteDelete')
+					: t('planLocalDeleteRemoteEdit'),
 			});
 		}
 	}

@@ -473,9 +473,9 @@ describe('two-device sync engine integration', () => {
 		});
 
 		const result = await engine.executeSync(mapping, target);
-		expect(result.status).toBe('error');
-		expect(result.message).toMatch(/not encrypted/i);
+		expect(result.message).toMatch(/encryption does not match.*tampered\.md/i);
 		expect(vault.fileExists('Notes/tampered.md')).toBe(false);
+		expect(data.targetStates[target.id]?.files['tampered.md']).toBeUndefined();
 	});
 
 	it('blocks secret leaks before upload, fast-forwards repeated PR syncs on draft branch, and keeps target branch baseline intact', async () => {

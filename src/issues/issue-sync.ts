@@ -27,6 +27,8 @@ export interface ParsedIssueFrontmatter {
 	remoteState: 'open' | 'closed' | null;
 	repo: string | null;
 	updatedAt: string | null;
+	/** Set when `issue_state` holds a value other than open or closed. */
+	hasUnknownState?: boolean;
 }
 
 export interface IssueSyncSummary {
@@ -36,6 +38,9 @@ export interface IssueSyncSummary {
 	skipped: number;
 	truncated: boolean;
 	folderPath: string;
+	/** Number of `skipped` notes whose state change the host refused, with the first error. */
+	failedStates?: number;
+	firstStateError?: string;
 }
 
 function slugifySegment(raw: string, maxLen: number, fallback: string): string {
@@ -188,7 +193,13 @@ export function mergeIssueNotePreservingUserContent(
 		const after = body.slice(endIdx + ISSUE_END_MARKER.length);
 		nextBody = `${before}${managedBlock}${after}`;
 	} else {
-		const safeBody = body.split(ISSUE_START_MARKER).join('&lt;!-- gitweave:issue-start --&gt;').trim();
+		// Escape leftover markers of both kinds, or the next sync would append another copy of the issue.
+		const safeBody = body
+			.split(ISSUE_START_MARKER)
+			.join('&lt;!-- gitweave:issue-start --&gt;')
+			.split(ISSUE_END_MARKER)
+			.join('&lt;!-- gitweave:issue-end --&gt;')
+			.trim();
 		nextBody = safeBody ? `${safeBody}\n\n${managedBlock}\n` : `${managedBlock}\n`;
 	}
 
@@ -217,6 +228,7 @@ export function parseIssueFrontmatter(markdown: string): ParsedIssueFrontmatter 
 	let remoteState: 'open' | 'closed' | null = null;
 	let repo: string | null = null;
 	let updatedAt: string | null = null;
+	let hasUnknownState = false;
 
 	for (const line of block.split(/\r?\n/)) {
 		if (/^\s/.test(line)) {
@@ -233,8 +245,16 @@ export function parseIssueFrontmatter(markdown: string): ParsedIssueFrontmatter 
 			if (Number.isInteger(num) && num > 0) {
 				issueNumber = num;
 			}
-		} else if (key === 'issue_state' && (rawVal === 'open' || rawVal === 'closed')) {
-			state = rawVal;
+		} else if (key === 'issue_state') {
+			// Hand-edited values may carry a YAML comment or other capitalization.
+			const edited = (kv[2] ?? '')
+				.replace(/(^|\s)#.*$/, '')
+				.trim()
+				.replace(/^["']|["']$/g, '')
+				.trim()
+				.toLowerCase();
+			state = edited === 'open' || edited === 'closed' ? edited : null;
+			hasUnknownState = state === null && edited.length > 0;
 		} else if (key === 'issue_remote_state' && (rawVal === 'open' || rawVal === 'closed')) {
 			remoteState = rawVal;
 		} else if (key === 'issue_repo' && rawVal.length > 0) {
@@ -247,7 +267,7 @@ export function parseIssueFrontmatter(markdown: string): ParsedIssueFrontmatter 
 	if (issueNumber === null) {
 		return null;
 	}
-	return { issueNumber, state, remoteState, repo, updatedAt };
+	return { issueNumber, state, remoteState, repo, updatedAt, ...(hasUnknownState ? { hasUnknownState } : {}) };
 }
 
 function decodeNonUtf8FrontmatterPreview(rawBytes: Uint8Array): string {
@@ -391,8 +411,27 @@ export async function syncRepositoryIssues(params: {
 			};
 		})();
 	ensureNotDisposed();
-	const remoteIssues = issuePage.issues;
 	const truncated = issuePage.truncated;
+	const remoteIssues = [...issuePage.issues];
+	if (!params.includeClosed && !truncated) {
+		// Notes that are open on both sides but missing from the open list were closed on the host.
+		const listedNumbers = new Set(remoteIssues.map((issue) => issue.number));
+		const possiblyClosed = new Set(
+			Array.from(existingByNumber.entries())
+				.filter(
+					([issueNumber, note]) =>
+						!listedNumbers.has(issueNumber) && note.parsed.state === 'open' && note.parsed.remoteState === 'open',
+				)
+				.map(([issueNumber]) => issueNumber),
+		);
+		if (possiblyClosed.size > 0) {
+			const all = params.provider.listIssuesPage
+				? (await params.provider.listIssuesPage(params.target.owner, params.target.repo, 'all', 100)).issues
+				: await params.provider.listIssues(params.target.owner, params.target.repo, 'all', 100);
+			ensureNotDisposed();
+			remoteIssues.push(...all.filter((issue) => possiblyClosed.has(issue.number)));
+		}
+	}
 
 	const pendingWrites: Array<
 		| { path: string; content: string; isNew: true }
@@ -412,6 +451,12 @@ export async function syncRepositoryIssues(params: {
 	};
 	let pushedStates = 0;
 	let preSkipped = 0;
+	let failedStates = 0;
+	let firstStateError: string | undefined;
+	const recordStateFailure = (error: unknown): void => {
+		failedStates += 1;
+		firstStateError ??= error instanceof Error ? error.message : String(error);
+	};
 	const remoteNumbers = new Set<number>();
 
 	for (const issue of remoteIssues) {
@@ -422,6 +467,11 @@ export async function syncRepositoryIssues(params: {
 			continue;
 		}
 		const local = existingByNumber.get(issue.number);
+		if (local?.parsed.hasUnknownState) {
+			// Do not overwrite a state the user typed but GitWeave cannot interpret.
+			preSkipped += 1;
+			continue;
+		}
 		let effectiveIssue = issue;
 
 		const hasLocalStateChange =
@@ -451,6 +501,7 @@ export async function syncRepositoryIssues(params: {
 				if (params.isDisposed?.()) {
 					throw error;
 				}
+				recordStateFailure(error);
 				preSkipped += 1;
 				continue;
 			}
@@ -512,6 +563,7 @@ export async function syncRepositoryIssues(params: {
 				if (params.isDisposed?.()) {
 					throw error;
 				}
+				recordStateFailure(error);
 				preSkipped += 1;
 				continue;
 			}
@@ -694,5 +746,6 @@ export async function syncRepositoryIssues(params: {
 		skipped,
 		truncated,
 		folderPath,
+		...(failedStates > 0 ? { failedStates, firstStateError } : {}),
 	};
 }

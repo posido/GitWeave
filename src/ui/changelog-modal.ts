@@ -1,6 +1,7 @@
 import { Modal, Notice, Setting, type App } from 'obsidian';
 import type { FolderMapping, LocalePreference } from '../types';
 import { translate } from '../i18n';
+import { readFocusKey, restoreFocus } from './focus';
 
 export interface ChangelogModalOptions {
 	app: App;
@@ -29,6 +30,7 @@ export class ChangelogModal extends Modal {
 		this.isClosed = false;
 		const { contentEl } = this;
 		const { locale, mappings } = this.opts;
+		const focusKey = readFocusKey(contentEl);
 		contentEl.empty();
 		contentEl.addClass('gitweave-modal');
 
@@ -48,6 +50,7 @@ export class ChangelogModal extends Modal {
 		this.targetId = selectedTarget?.id ?? '';
 
 		new Setting(contentEl).setName(translate(locale, 'scMappingLabel')).addDropdown((dd) => {
+			dd.selectEl.setAttribute('data-focus-key', 'mapping');
 			for (const mapping of mappings) {
 				dd.addOption(mapping.id, mapping.label);
 			}
@@ -92,6 +95,7 @@ export class ChangelogModal extends Modal {
 		const runBtn = footer.createEl('button', {
 			cls: 'mod-cta',
 			text: translate(locale, 'changelogGenerate'),
+			attr: { 'data-focus-key': 'submit' },
 		});
 		runBtn.disabled = this.busy || !this.targetId;
 		runBtn.addEventListener('click', () => {
@@ -119,9 +123,11 @@ export class ChangelogModal extends Modal {
 					new Notice(error instanceof Error ? error.message : String(error));
 					if (!this.isClosed) {
 						this.onOpen();
+						restoreFocus(this.contentEl, 'submit');
 					}
 				});
 		});
+		restoreFocus(contentEl, focusKey);
 	}
 
 	onClose(): void {

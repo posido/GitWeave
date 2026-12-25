@@ -16,6 +16,7 @@ import type { RemoteRepository } from '../providers/provider';
 import { isSafeRelativePath, normalizePosixPath } from '../util/paths';
 import { DEFAULT_ENCRYPTION, DEFAULT_PRIVACY_GATE } from '../util/settings-healer';
 import { CreateRepoModal } from './create-repo-modal';
+import { restoreFocus } from './focus';
 
 export interface MappingModalOptions {
 	app: App;
@@ -57,6 +58,7 @@ export class MappingModal extends Modal {
 	private activeTargetIndex = 0;
 	private rawLocalFolder: string;
 	private rawAssetRemoteDir: string;
+	private rawInterval: string;
 	private rawRemotePaths: string[];
 	private trustedAuthorsText: string;
 	private e2eePassphrase = '';
@@ -118,6 +120,7 @@ export class MappingModal extends Modal {
 
 		this.rawLocalFolder = this.draft.localFolder;
 		this.rawAssetRemoteDir = this.draft.assetRemoteDir;
+		this.rawInterval = String(this.draft.intervalMinutes);
 		this.rawRemotePaths = this.targets.map((t) => t.remotePath);
 		this.trustedAuthorsText = this.draft.trustedCommitAuthors.join(', ');
 	}
@@ -393,7 +396,7 @@ export class MappingModal extends Modal {
 						target.repo = found.name;
 						target.branch = found.defaultBranch || target.branch;
 						if (!found.isPrivate && this.draft.requirePrivateRepo) {
-							new Notice(translate(locale, 'mappingPublicLockStillOn'));
+							new Notice(translate(locale, 'mappingPublicRepoSelected'));
 						}
 						this.branchLoadSeq += 1;
 						this.loadedBranches = [];
@@ -482,7 +485,11 @@ export class MappingModal extends Modal {
 		}
 
 		if (this.discoveryStatus) {
-			this.discoveryStatusEl = contentEl.createDiv({ cls: 'gitweave-muted', text: this.discoveryStatus });
+			this.discoveryStatusEl = contentEl.createDiv({
+				cls: 'gitweave-muted',
+				text: this.discoveryStatus,
+				attr: { role: 'status' },
+			});
 		}
 
 		new Setting(contentEl).setName(translate(locale, 'mappingRemotePath')).addText((text) => {
@@ -527,11 +534,8 @@ export class MappingModal extends Modal {
 
 		new Setting(contentEl).setName(translate(locale, 'mappingInterval')).addText((text) => {
 			text.inputEl.type = 'number';
-			text.setValue(String(this.draft.intervalMinutes)).onChange((val) => {
-				const parsed = Number.parseInt(val, 10);
-				if (Number.isFinite(parsed) && parsed >= 1) {
-					this.draft.intervalMinutes = Math.min(1440, parsed);
-				}
+			text.setValue(this.rawInterval).onChange((val) => {
+				this.rawInterval = val.trim();
 			});
 		});
 
@@ -612,14 +616,17 @@ export class MappingModal extends Modal {
 			});
 		});
 
-		new Setting(contentEl).setName(translate(locale, 'mappingE2eeEnabled')).addToggle((t) => {
-			t.setValue(this.draft.encryption.enabled).onChange((val) => {
-				this.draft.encryption.enabled = val;
-				if (val && !this.draft.encryption.saltBase64) {
-					this.draft.encryption.saltBase64 = generateSaltBase64();
-				}
+		new Setting(contentEl)
+			.setName(translate(locale, 'mappingE2eeEnabled'))
+			.setDesc(translate(locale, 'mappingE2eeDesc'))
+			.addToggle((t) => {
+				t.setValue(this.draft.encryption.enabled).onChange((val) => {
+					this.draft.encryption.enabled = val;
+					if (val && !this.draft.encryption.saltBase64) {
+						this.draft.encryption.saltBase64 = generateSaltBase64();
+					}
+				});
 			});
-		});
 
 		const hasStoredPassphrase = Boolean(this.app.secretStorage.getSecret(this.draft.encryption.secretKeyId));
 		new Setting(contentEl)
@@ -639,6 +646,7 @@ export class MappingModal extends Modal {
 		const saveBtn = footer.createEl('button', {
 			cls: 'mod-cta',
 			text: translate(locale, 'mappingSave'),
+			attr: { 'data-focus-key': 'submit' },
 		});
 		saveBtn.disabled = this.saving;
 		saveBtn.addEventListener('click', () => {
@@ -656,7 +664,12 @@ export class MappingModal extends Modal {
 			}
 			const assetCheck = validateOptionalRelativePath(this.rawAssetRemoteDir);
 			if (!assetCheck.ok) {
-				new Notice(translate(locale, 'mappingValidationInvalidPath'));
+				new Notice(translate(locale, 'mappingValidationAssetDir'));
+				return;
+			}
+			const intervalMinutes = Number(this.rawInterval);
+			if (!Number.isInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > 1440) {
+				new Notice(translate(locale, 'mappingValidationInterval'));
 				return;
 			}
 
@@ -706,6 +719,8 @@ export class MappingModal extends Modal {
 					id: targetId,
 					branch: normalizedBranch,
 					remotePath: normalizedRemotePath,
+					// Same normalization as on load, or the branch name would change after a restart.
+					draftBranchPrefix: item.draftBranchPrefix.trim().replace(/^\/+|\/+$/g, '') || 'gitweave/sync',
 				};
 				const dedupeKey = `${normalizedTarget.accountId}:${normalizedTarget.owner.toLowerCase()}/${normalizedTarget.repo.toLowerCase()}@${normalizedTarget.branch}:${normalizedTarget.remotePath}`;
 				if (seenTuples.has(dedupeKey)) {
@@ -747,6 +762,7 @@ export class MappingModal extends Modal {
 			const updated: FolderMapping = {
 				...this.draft,
 				localFolder: localCheck.normalized,
+				intervalMinutes,
 				assetRemoteDir: assetCheck.normalized || 'assets',
 				privacyGate: {
 					...this.draft.privacyGate,
@@ -775,6 +791,7 @@ export class MappingModal extends Modal {
 					new Notice(error instanceof Error ? error.message : String(error));
 					if (!this.isClosed) {
 						this.onOpen();
+						restoreFocus(this.contentEl, 'submit');
 					}
 				});
 		});

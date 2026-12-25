@@ -17,6 +17,10 @@ export interface MarkdownTransformOptions {
 	assetRemoteDir: string;
 	stripComments?: boolean;
 	bodyOnly?: boolean;
+	/** Vault folder of the mapping; links written as full vault paths start with it. */
+	localFolder?: string;
+	/** Resolves a link text to a path inside the mapping, or `null` if it points elsewhere or to nothing. */
+	resolveLink?: (linkpath: string) => string | null;
 }
 
 export interface MarkdownTransformResult {
@@ -55,7 +59,33 @@ const MEDIA_ATTACHMENT_EXTENSIONS = new Set([
 const DOCUMENT_NON_MD_EXTENSIONS = new Set([
 	'canvas',
 	'base',
+	'csv',
+	'doc',
+	'docx',
+	'epub',
+	'html',
+	'json',
+	'odp',
+	'ods',
+	'odt',
+	'ppt',
+	'pptx',
+	'rtf',
+	'txt',
+	'xls',
+	'xlsx',
+	'xml',
+	'yaml',
+	'yml',
+	'zip',
 ]);
+
+/** Normalizes a link path but keeps a leading `./`, which marks it as relative to the note. */
+function cleanLinkPath(raw: string): string {
+	const trimmed = raw.trim();
+	const clean = normalizePosixPath(trimmed);
+	return /^\.[\\/]/.test(trimmed) ? `./${clean}` : clean;
+}
 
 function encodeFragment(fragmentWithHash: string): string {
 	return encodeURI(fragmentWithHash).replace(/[()]/g, (c) => (c === '(' ? '%28' : '%29'));
@@ -129,8 +159,55 @@ function buildHeadingAnchor(rawHeading: string, preserveRawFragment: boolean): s
 	return slug ? `#${slug}` : '';
 }
 
+/**
+ * Finds the path of a link target relative to the mapping root. Obsidian links can be the shortest
+ * unique name, a path relative to the note, or a full vault path; only the vault knows which file is meant.
+ */
+function locateLinkTarget(
+	cleanTarget: string,
+	options: MarkdownTransformOptions,
+): { path: string; isExact: boolean } {
+	const resolved = options.resolveLink?.(cleanTarget);
+	if (resolved) {
+		return { path: resolved, isExact: true };
+	}
+	if (/^\.\.?\//.test(cleanTarget)) {
+		const parts = getParentDirectory(options.noteRelativePath).split('/').filter(Boolean);
+		let leavesMapping = false;
+		for (const segment of cleanTarget.split('/')) {
+			if (segment === '..') {
+				leavesMapping = leavesMapping || parts.length === 0;
+				parts.pop();
+			} else if (segment !== '.') {
+				parts.push(segment);
+			}
+		}
+		return { path: leavesMapping ? cleanTarget : parts.join('/'), isExact: false };
+	}
+	const prefix = options.localFolder ? `${normalizePosixPath(options.localFolder)}/` : '';
+	return {
+		path: prefix && cleanTarget.startsWith(prefix) ? cleanTarget.slice(prefix.length) : cleanTarget,
+		isExact: false,
+	};
+}
+
+/** Bare attachment names without a known location are expected in the configured asset folder. */
+function locateAttachment(cleanTarget: string, fileName: string, options: MarkdownTransformOptions): string {
+	const located = locateLinkTarget(cleanTarget, options);
+	return located.isExact || cleanTarget.includes('/')
+		? located.path
+		: joinPosixPath(options.assetRemoteDir, fileName);
+}
+
+function locateNote(cleanTarget: string, isNonMarkdown: boolean, options: MarkdownTransformOptions): string {
+	const located = locateLinkTarget(cleanTarget, options);
+	return located.isExact || isNonMarkdown || located.path.toLowerCase().endsWith('.md')
+		? located.path
+		: `${located.path}.md`;
+}
+
 function isAssetTarget(target: string): boolean {
-	const clean = target.split('#')[0] ?? target;
+	const clean = (target.split('#')[0] ?? target).trim();
 	const dotIndex = clean.lastIndexOf('.');
 	if (dotIndex === -1) {
 		return false;
@@ -140,7 +217,7 @@ function isAssetTarget(target: string): boolean {
 }
 
 function isMediaAttachmentTarget(target: string): boolean {
-	const clean = target.split('#')[0] ?? target;
+	const clean = (target.split('#')[0] ?? target).trim();
 	const dotIndex = clean.lastIndexOf('.');
 	if (dotIndex === -1) {
 		return false;
@@ -150,7 +227,7 @@ function isMediaAttachmentTarget(target: string): boolean {
 }
 
 function isDocumentNonMdTarget(target: string): boolean {
-	const clean = target.split('#')[0] ?? target;
+	const clean = (target.split('#')[0] ?? target).trim();
 	const dotIndex = clean.lastIndexOf('.');
 	if (dotIndex === -1) {
 		return false;
@@ -392,7 +469,7 @@ function stripObsidianCommentsOutsideCode(body: string): string {
 	let currentLineHasNonWs = false;
 	let currentStructuralLine: string | null = null;
 	let structuralHasHiddenContainers = false;
-	const state = createCommonMarkStepperState();
+	const state = createCommonMarkStepperState(true);
 	const hiddenFrames = new Set<ContainerFrame>();
 	let cachedScopeEnd = 0;
 	let cachedBtIndex: BacktickRunIndex | null = null;
@@ -744,6 +821,26 @@ interface ParagraphToken {
 	text: string;
 }
 
+/**
+ * End of the `$...$` or `$$...$$` span that opens at `start`, or -1. As in Obsidian, inline math has no
+ * space just inside the dollar signs, stays on one line, and is not followed by a digit (as in "$5 or $6").
+ */
+function findMathSpanEnd(text: string, start: number, end: number): number {
+	if (text[start + 1] === '$') {
+		const close = text.indexOf('$$', start + 2);
+		return close === -1 || close + 2 > end ? -1 : close + 2;
+	}
+	if (start + 1 >= end || /\s/.test(text[start + 1] ?? ' ')) {
+		return -1;
+	}
+	for (let i = start + 1; i < end && text[i] !== '\n'; i += 1) {
+		if (text[i] === '$' && !isBackslashEscaped(text, i)) {
+			return /\s/.test(text[i - 1] ?? ' ') || /\d/.test(text[i + 1] ?? '') ? -1 : i + 1;
+		}
+	}
+	return -1;
+}
+
 function tokenizeParagraphOutsideInlineCode(text: string, start: number, end: number): ParagraphToken[] {
 	const tokens: ParagraphToken[] = [];
 	const btIndex = indexBacktickRuns(text, start, end);
@@ -771,6 +868,20 @@ function tokenizeParagraphOutsideInlineCode(text: string, start: number, end: nu
 				continue;
 			}
 			i += tickCount;
+			continue;
+		}
+		if (text[i] === '$' && !isBackslashEscaped(text, i)) {
+			const mathEnd = findMathSpanEnd(text, i, end);
+			if (mathEnd !== -1) {
+				if (i > plainStart) {
+					tokens.push({ kind: 'plain', text: text.slice(plainStart, i) });
+				}
+				tokens.push({ kind: 'code', text: text.slice(i, mathEnd) });
+				i = mathEnd;
+				plainStart = i;
+				continue;
+			}
+			i += text[i + 1] === '$' ? 2 : 1;
 			continue;
 		}
 		i += 1;
@@ -802,12 +913,10 @@ function rewritePlainOutboundChunk(
 			const hashIdx = rawTarget.indexOf('#');
 			const assetPathPart = hashIdx === -1 ? rawTarget : rawTarget.slice(0, hashIdx);
 			const fragmentPart = hashIdx === -1 ? '' : rawTarget.slice(hashIdx);
-			const cleanTarget = normalizePosixPath(assetPathPart.trim());
+			const cleanTarget = cleanLinkPath(assetPathPart);
 			const fileName = cleanTarget.includes('/') ? cleanTarget.slice(cleanTarget.lastIndexOf('/') + 1) : cleanTarget;
 			// Preserve explicit vault subfolder paths so uploaded files match links; route bare filenames under assetRemoteDir.
-			const remoteAssetPath = cleanTarget.includes('/')
-				? cleanTarget
-				: joinPosixPath(options.assetRemoteDir, fileName);
+			const remoteAssetPath = locateAttachment(cleanTarget, fileName, options);
 			stats.assets.add(cleanTarget);
 			const relUrl = encodeUriPath(relativePathBetween(options.noteRelativePath, remoteAssetPath));
 			const alt = rawAlt && !/^\d+(?:x\d+)?$/.test(rawAlt) ? rawAlt : `${fileName}${fragmentPart}`;
@@ -817,7 +926,7 @@ function rewritePlainOutboundChunk(
 		const hashIdx = rawTarget.indexOf('#');
 		const notePathPart = hashIdx === -1 ? rawTarget : rawTarget.slice(0, hashIdx);
 		const rawHeading = hashIdx === -1 ? '' : rawTarget.slice(hashIdx + 1);
-		const noteTarget = normalizePosixPath(notePathPart.trim());
+		const noteTarget = cleanLinkPath(notePathPart);
 		const isMediaAttachment = isMediaAttachmentTarget(noteTarget);
 		const isDocNonMd = isDocumentNonMdTarget(noteTarget);
 		const isNonMd = isMediaAttachment || isDocNonMd;
@@ -839,19 +948,17 @@ function rewritePlainOutboundChunk(
 
 		if (isMediaAttachment) {
 			const fileName = noteTarget.includes('/') ? noteTarget.slice(noteTarget.lastIndexOf('/') + 1) : noteTarget;
-			const remoteMediaPath = noteTarget.includes('/')
-				? noteTarget
-				: joinPosixPath(options.assetRemoteDir, fileName);
+			const remoteMediaPath = locateAttachment(noteTarget, fileName, options);
 			stats.assets.add(noteTarget);
 			const relUrl = encodeUriPath(relativePathBetween(options.noteRelativePath, remoteMediaPath));
 			const label = rawAlt || fileName;
 			return `[${label}](${relUrl}${anchor})`;
 		}
 
-		const withExt =
-			noteTarget.toLowerCase().endsWith('.md') || isDocNonMd ? noteTarget : `${noteTarget}.md`;
-		const relUrl = encodeUriPath(relativePathBetween(options.noteRelativePath, withExt));
-		const label = rawAlt || noteTarget;
+		const relUrl = encodeUriPath(
+			relativePathBetween(options.noteRelativePath, locateNote(noteTarget, isDocNonMd, options)),
+		);
+		const label = rawAlt || noteTarget.replace(/^\.\//, '');
 		return `[${label}](${relUrl}${anchor})`;
 	});
 
@@ -866,7 +973,7 @@ function rewritePlainOutboundChunk(
 		const hashIdx = rawTarget.indexOf('#');
 		const notePathPart = hashIdx === -1 ? rawTarget : rawTarget.slice(0, hashIdx);
 		const rawHeading = hashIdx === -1 ? '' : rawTarget.slice(hashIdx + 1);
-		const cleanNote = normalizePosixPath(notePathPart.trim());
+		const cleanNote = cleanLinkPath(notePathPart);
 		const isAttachment = isAssetTarget(cleanNote) || isMediaAttachmentTarget(cleanNote);
 		const isDocNonMd = isDocumentNonMdTarget(cleanNote);
 		const isRawFile = isAttachment || isDocNonMd;
@@ -888,17 +995,16 @@ function rewritePlainOutboundChunk(
 
 		const defaultLabel = cleanNote.includes('/') ? cleanNote.slice(cleanNote.lastIndexOf('/') + 1) : cleanNote;
 		if (isAttachment) {
-			const remoteAssetPath = cleanNote.includes('/')
-				? cleanNote
-				: joinPosixPath(options.assetRemoteDir, defaultLabel);
+			const remoteAssetPath = locateAttachment(cleanNote, defaultLabel, options);
 			stats.assets.add(cleanNote);
 			const relUrl = encodeUriPath(relativePathBetween(options.noteRelativePath, remoteAssetPath));
 			const label = rawAlias || defaultLabel;
 			return `[${label}](${relUrl}${anchor})`;
 		}
 
-		const withExt = cleanNote.toLowerCase().endsWith('.md') || isDocNonMd ? cleanNote : `${cleanNote}.md`;
-		const relUrl = encodeUriPath(relativePathBetween(options.noteRelativePath, withExt));
+		const relUrl = encodeUriPath(
+			relativePathBetween(options.noteRelativePath, locateNote(cleanNote, isDocNonMd, options)),
+		);
 		const label = rawAlias || defaultLabel;
 		return `[${label}](${relUrl}${anchor})`;
 	});
@@ -985,7 +1091,7 @@ function transformBodyOutsideFences(
 	transformBlock: (text: string, start: number, end: number, firstLineOpenedQuote: boolean) => string,
 ): string {
 	const chunks: string[] = [];
-	const state = createCommonMarkStepperState();
+	const state = createCommonMarkStepperState(true);
 	let i = 0;
 
 	while (i < body.length) {

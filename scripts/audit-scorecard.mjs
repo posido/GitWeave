@@ -56,7 +56,13 @@ for (const requiredFile of [
 const manifest = JSON.parse(readFileSync(resolve(root, 'manifest.json'), 'utf8'));
 check('manifest.id clean', manifest.id === 'gitweave' && !/obsidian|plugin/i.test(manifest.id));
 check('manifest.isDesktopOnly is false', manifest.isDesktopOnly === false);
-check('manifest.minAppVersion >= 1.13.0', manifest.minAppVersion === '1.13.0');
+const isAtLeast = (version, minimum) => {
+	const parts = String(version).split('.').map(Number);
+	const wanted = minimum.split('.').map(Number);
+	const firstDifference = wanted.findIndex((value, index) => parts[index] !== value);
+	return firstDifference === -1 || parts[firstDifference] > wanted[firstDifference];
+};
+check('manifest.minAppVersion >= 1.13.0', isAtLeast(manifest.minAppVersion, '1.13.0'));
 check(
 	'manifest.fundingUrl configured for GitHub Sponsors',
 	manifest.fundingUrl === 'https://github.com/sponsors/posido',

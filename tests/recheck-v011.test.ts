@@ -5729,13 +5729,8 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 					if (req.url.endsWith('/user')) {
 						return Promise.resolve(jsonResponse(200, { username: 'posido' }));
 					}
-					if (req.url.includes('/namespaces?search=acme')) {
-						return Promise.resolve(
-							jsonResponse(200, [
-								{ id: 10, path: 'acme', full_path: 'client/acme' },
-								{ id: 20, path: 'acme', full_path: 'acme' },
-							]),
-						);
+					if (req.url.endsWith('/namespaces/acme')) {
+						return Promise.resolve(jsonResponse(200, { id: 20, path: 'acme', full_path: 'acme' }));
 					}
 					if (req.method === 'POST' && req.url.endsWith('/projects')) {
 						const body = parseJsonBody(req.body);
@@ -12382,7 +12377,10 @@ describe('v0.1.1 Stage A round 3 review regressions', () => {
 			expect(plugin.settings.accounts[0]?.label).toBe('Renamed');
 			await plugin.saveAccount({ ...account, apiBaseUrl: 'https://git.example.org/api/v1' }, 'new-pat');
 			expect(plugin.settings.accounts[0]?.apiBaseUrl).toBe('https://git.example.org/api/v1');
-			expect(secrets.get('gitweave-token-acct-1')).toBe('new-pat');
+			const savedKeyId = plugin.settings.accounts[0]?.secretKeyId ?? '';
+			expect(savedKeyId).not.toBe('gitweave-token-acct-1');
+			expect(secrets.get(savedKeyId)).toBe('new-pat');
+			expect(secrets.get('gitweave-token-acct-1')).toBe('');
 		});
 
 		it('a1a-3: rejects an invalid API URL in the settings host API', async () => {

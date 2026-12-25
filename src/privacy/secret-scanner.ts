@@ -87,7 +87,8 @@ const SECRET_RULES: readonly SecretRule[] = [
 ];
 
 const MAX_SCAN_WINDOW = 16_384;
-const SCAN_WINDOW_OVERLAP = 512;
+// Longer than common JSON Web Tokens, so one is always seen whole by at least one window.
+const SCAN_WINDOW_OVERLAP = 8192;
 
 const PLACEHOLDER_DELIMITED_WORDS = new Set([
 	'example',

@@ -758,7 +758,12 @@ export class GitHubProvider implements GitForgeProvider {
 			method: 'GET',
 			path: `/repos/${encOwner}/${encRepo}/commits?${query}`,
 			headers: this.authHeaders,
+			// 409: the repository is still empty.
+			allowStatuses: [409],
 		});
+		if (res.status === 409) {
+			return [];
+		}
 		if (!Array.isArray(res.json)) {
 			throw new Error(
 				`GitHub returned a malformed file history response for ${owner}/${repo}:${remotePath}.`,

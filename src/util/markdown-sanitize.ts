@@ -1055,6 +1055,48 @@ export interface CommonMarkStepperState {
 	fence: { char: '`' | '~'; len: number; containerDepth: number } | null;
 	inParagraph: boolean;
 	paragraphHead: ParagraphLineNode | null;
+	/**
+	 * Set for the user's own notes: also track raw HTML blocks and footnote definitions. Untrusted remote
+	 * Markdown never needs this, because its HTML tags are escaped first.
+	 */
+	trackHtmlAndFootnotes?: boolean;
+	/** Open raw HTML block. `end` is `null` when the block ends at the next blank line. */
+	htmlBlock?: { end: RegExp | null; containerDepth: number } | null;
+}
+
+const HTML_BLOCK_TAGS =
+	'address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul';
+const HTML_BLOCK_TAG_START = new RegExp(`^</?(?:${HTML_BLOCK_TAGS})(?:[ \\t>]|/>|$)`, 'i');
+const HTML_ATTRIBUTE = '[ \\t]+[A-Za-z_:][\\w.:-]*(?:[ \\t]*=[ \\t]*(?:[^ \\t"\'=<>`]+|\'[^\']*\'|"[^"]*"))?';
+const HTML_SINGLE_TAG_LINE = new RegExp(
+	`^(?:<[A-Za-z][A-Za-z0-9-]*(?:${HTML_ATTRIBUTE})*[ \\t]*/?>|</[A-Za-z][A-Za-z0-9-]*[ \\t]*>)[ \\t]*$`,
+);
+const FOOTNOTE_DEFINITION = /^\[\^[^\]\s]+\]:/;
+
+/** CommonMark §4.6: how the raw HTML block that starts on this line ends, or `undefined` if none starts. */
+function findHtmlBlockEnd(rest: string, canBeSingleTag: boolean): RegExp | null | undefined {
+	if (!rest.startsWith('<')) {
+		return undefined;
+	}
+	if (/^<(?:script|pre|style|textarea)(?:[ \t>]|$)/i.test(rest)) {
+		return /<\/(?:script|pre|style|textarea)>/i;
+	}
+	if (rest.startsWith('<!--')) {
+		return /-->/;
+	}
+	if (rest.startsWith('<?')) {
+		return /\?>/;
+	}
+	if (rest.startsWith('<![CDATA[')) {
+		return /\]\]>/;
+	}
+	if (/^<![A-Za-z]/.test(rest)) {
+		return />/;
+	}
+	if (HTML_BLOCK_TAG_START.test(rest) || (canBeSingleTag && HTML_SINGLE_TAG_LINE.test(rest))) {
+		return null;
+	}
+	return undefined;
 }
 
 function materializeParagraphText(head: ParagraphLineNode | null): string {
@@ -1068,12 +1110,13 @@ function materializeParagraphText(head: ParagraphLineNode | null): string {
 	return `${parts.join('\n')}\n`;
 }
 
-export function createCommonMarkStepperState(): CommonMarkStepperState {
+export function createCommonMarkStepperState(trackHtmlAndFootnotes = false): CommonMarkStepperState {
 	return {
 		containers: [],
 		fence: null,
 		inParagraph: false,
 		paragraphHead: null,
+		...(trackHtmlAndFootnotes ? { trackHtmlAndFootnotes, htmlBlock: null } : {}),
 	};
 }
 
@@ -1085,6 +1128,12 @@ export function cloneCommonMarkStepperState(state: CommonMarkStepperState): Comm
 		fence: state.fence ? { ...state.fence } : null,
 		inParagraph: state.inParagraph,
 		paragraphHead: state.paragraphHead,
+		...(state.trackHtmlAndFootnotes
+			? {
+					trackHtmlAndFootnotes: true,
+					htmlBlock: state.htmlBlock ? { ...state.htmlBlock } : null,
+				}
+			: {}),
 	};
 }
 
@@ -1291,7 +1340,7 @@ export function buildClosingLinePrefixes(
 
 /**
  * Advances a CommonMark 0.31.2 container/fence/block state machine by one line
- * (assuming no raw HTML blocks or called inside trusted/pre-escaped contexts)
+ * (raw HTML blocks and footnotes only when `state.trackHtmlAndFootnotes` is set)
  * and returns the line's exact block classification.
  */
 export function stepCommonMarkLine(
@@ -1345,12 +1394,22 @@ export function stepCommonMarkLine(
 		}
 	}
 
+	const startsHtmlOrFootnote = (): boolean => {
+		if (!state.trackHtmlAndFootnotes) {
+			return false;
+		}
+		const ws = peekAsciiWs(currentLine, cursor);
+		const rest = currentLine.slice(ws.endPos);
+		return ws.cols <= 3 && (FOOTNOTE_DEFINITION.test(rest) || findHtmlBlockEnd(rest, false) !== undefined);
+	};
+
 	// Handle CommonMark lazy paragraph continuation when container matching drops mid-paragraph.
 	if (
 		state.fence === null &&
 		state.inParagraph &&
 		matchedContainers < containers.length &&
-		!startsInterruptingBlock(currentLine, cursor)
+		!startsInterruptingBlock(currentLine, cursor) &&
+		!startsHtmlOrFootnote()
 	) {
 		const lazyWs = peekAsciiWs(currentLine, cursor);
 		state.paragraphHead = { prev: state.paragraphHead, text: currentLine.slice(lazyWs.endPos) };
@@ -1386,6 +1445,18 @@ export function stepCommonMarkLine(
 			state.fence = null;
 		}
 		return 'code';
+	}
+
+	if (state.htmlBlock && containers.length < state.htmlBlock.containerDepth) {
+		state.htmlBlock = null;
+	}
+	if (state.htmlBlock) {
+		const isBlank = isRestBlankAscii(currentLine, cursor.pos);
+		const { end } = state.htmlBlock;
+		if (end === null ? isBlank : end.test(currentLine.slice(cursor.pos))) {
+			state.htmlBlock = null;
+		}
+		return isBlank ? 'blank' : 'paragraph-start';
 	}
 
 	// Phase 2: open any new CommonMark containers (blockquotes / list items) up to MAX_CONTAINER_DEPTH.
@@ -1459,6 +1530,20 @@ export function stepCommonMarkLine(
 			continue;
 		}
 
+		const footnoteMatch = state.trackHtmlAndFootnotes ? FOOTNOTE_DEFINITION.exec(rest) : null;
+		if (footnoteMatch) {
+			// Later paragraphs of a footnote are indented by four columns, like the content of a list item.
+			cursor.pos = ws.endPos + footnoteMatch[0].length;
+			cursor.col = cursor.col - cursor.virtualSpaces + ws.cols + footnoteMatch[0].length;
+			cursor.virtualSpaces = 0;
+			consumeAsciiCols(currentLine, cursor, peekAsciiWs(currentLine, cursor).cols);
+			containers.push({ type: 'list', indentCols: 4, emptyOnFirstLine: false });
+			openedNewContainer = true;
+			state.inParagraph = false;
+			state.paragraphHead = null;
+			continue;
+		}
+
 		break;
 	}
 
@@ -1469,6 +1554,18 @@ export function stepCommonMarkLine(
 		state.inParagraph = false;
 		state.paragraphHead = null;
 		return 'blank';
+	}
+
+	if (state.trackHtmlAndFootnotes && bodyWs.cols <= 3) {
+		const end = findHtmlBlockEnd(bodyRest, !state.inParagraph);
+		if (end !== undefined) {
+			if (end === null || !end.test(bodyRest)) {
+				state.htmlBlock = { end, containerDepth: containers.length };
+			}
+			state.inParagraph = false;
+			state.paragraphHead = null;
+			return 'paragraph-start';
+		}
 	}
 
 	// Check opening fenced code block (0..3 columns of remaining ASCII indentation).

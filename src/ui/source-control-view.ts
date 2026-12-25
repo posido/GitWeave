@@ -9,8 +9,9 @@ import type {
 	SyncJournalEntry,
 	SyncLogEntry,
 } from '../types';
-import { formatLocalTime, getOperationBadgeLabel, translate } from '../i18n';
+import { formatLocalTime, getOperationBadgeLabel, translate, type TranslationKey } from '../i18n';
 import type { DryRunContext } from '../sync/engine';
+import { readFocusKey, restoreFocus } from './focus';
 
 export const VIEW_TYPE_SOURCE_CONTROL = 'gitweave-source-control';
 
@@ -54,6 +55,18 @@ export interface SourceControlHost {
 	recoverJournalFromView(): Promise<void>;
 	openPluginSettings(): void;
 }
+
+const JOURNAL_PHASE_KEYS: Readonly<Record<SyncJournalEntry['phase'], TranslationKey>> = {
+	idle: 'phasePlanned',
+	planned: 'phasePlanned',
+	uploading_blobs: 'phaseUploading',
+	committing_remote: 'phaseCommitted',
+	opening_pr: 'phaseOpeningPr',
+	applying_local: 'phaseApplying',
+	checkpointed: 'phaseApplying',
+	failed: 'phaseFailed',
+	rolled_back: 'phaseFailed',
+};
 
 function isStageableOperation(op: PlannedOperation): boolean {
 	return (
@@ -116,6 +129,8 @@ export class SourceControlView extends ItemView {
 	private planLoadSeq = 0;
 	private isClosed = false;
 	private commitInputEl: HTMLInputElement | null = null;
+	/** Control to focus again once it is enabled; actions disable their own button while they run. */
+	private pendingFocusKey: string | null = null;
 
 	constructor(leaf: WorkspaceLeaf, host: SourceControlHost) {
 		super(leaf);
@@ -255,10 +270,18 @@ export class SourceControlView extends ItemView {
 		const hadCommitFocus = Boolean(this.commitInputEl && activeEl === this.commitInputEl);
 		const prevSelStart = hadCommitFocus ? (this.commitInputEl?.selectionStart ?? null) : null;
 		const prevSelEnd = hadCommitFocus ? (this.commitInputEl?.selectionEnd ?? null) : null;
-		const prevFocusKey =
-			!hadCommitFocus && activeEl && contentEl.contains(activeEl)
-				? activeEl.getAttribute('data-focus-key')
-				: null;
+		if (hadCommitFocus) {
+			this.pendingFocusKey = null;
+		} else {
+			const focusKey = readFocusKey(contentEl);
+			const ownerDocument = contentEl.ownerDocument;
+			if (focusKey) {
+				this.pendingFocusKey = focusKey;
+			} else if (activeEl && activeEl !== ownerDocument.body) {
+				// The user moved on to another control, so do not pull focus back.
+				this.pendingFocusKey = null;
+			}
+		}
 		this.commitInputEl = null;
 		const { mapping, target } = this.resolveSelection();
 		const uiLocked = this.busy || this.runInFlight || this.openingModal;
@@ -276,7 +299,7 @@ export class SourceControlView extends ItemView {
 			const banner = contentEl.createDiv({ cls: 'gitweave-alert is-warning' });
 			banner.createDiv({ cls: 'gitweave-alert-title', text: translate(locale, 'scRecoveryTitle') });
 			banner.createDiv({
-				text: translate(locale, 'scRecoveryDesc', { phase: journal.phase }),
+				text: translate(locale, 'scRecoveryDesc', { phase: translate(locale, JOURNAL_PHASE_KEYS[journal.phase]) }),
 			});
 			const recoverBtn = banner.createEl('button', {
 				cls: 'mod-cta gitweave-recovery-btn',
@@ -617,13 +640,8 @@ export class SourceControlView extends ItemView {
 				const maxPos = this.commitInputEl.value.length;
 				this.commitInputEl.setSelectionRange(Math.min(prevSelStart, maxPos), Math.min(prevSelEnd, maxPos));
 			}
-		} else if (prevFocusKey) {
-			const targetEl = Array.from(contentEl.querySelectorAll<HTMLElement>('[data-focus-key]')).find(
-				(el) => el.getAttribute('data-focus-key') === prevFocusKey,
-			);
-			if (targetEl && !targetEl.hasAttribute('disabled')) {
-				targetEl.focus({ preventScroll: true });
-			}
+		} else if (restoreFocus(contentEl, this.pendingFocusKey)) {
+			this.pendingFocusKey = null;
 		}
 	}
 
@@ -646,7 +664,10 @@ export class SourceControlView extends ItemView {
 
 		const visible = plan.operations.filter((op) => op.kind !== 'unchanged');
 		const oversized = plan.oversizedFiles ?? [];
-		const excludedWithRemote = visible.filter((op) => op.kind === 'excluded-by-gate' && Boolean(op.remoteSha));
+		// Held deletions and skipped remote files have no local version; their own reason explains them.
+		const excludedWithRemote = visible.filter(
+			(op) => op.kind === 'excluded-by-gate' && Boolean(op.remoteSha) && Boolean(op.localSha),
+		);
 		if (excludedWithRemote.length > 0) {
 			list.createDiv({
 				cls: 'gitweave-alert is-warning',
@@ -659,12 +680,15 @@ export class SourceControlView extends ItemView {
 
 		for (const op of visible) {
 			const row = list.createDiv({ cls: 'gitweave-change-row' });
+			if (op.kind === 'excluded-by-gate' && op.reason) {
+				list.createDiv({ cls: 'gitweave-op-reason', text: op.reason });
+			}
 			const isOutbound = isStageableOperation(op);
 			if (isOutbound) {
 				const checkWrap = row.createEl('label', { cls: 'gitweave-check-wrap' });
 				const cb = checkWrap.createEl('input', {
 					cls: 'gitweave-stage-checkbox',
-					attr: { type: 'checkbox', 'data-focus-key': `stage:${op.path}` },
+					attr: { type: 'checkbox', 'data-focus-key': `stage:${op.path}`, 'aria-label': op.path },
 				});
 				cb.checked = this.stagedPaths === null || this.stagedPaths.has(op.path);
 				cb.disabled = this.busy || this.openingModal;

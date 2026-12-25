@@ -84,7 +84,8 @@ export function isSafeRelativePath(input: string): boolean {
 
 /**
  * Non-overridable safety exclusion check evaluated independently of user/local ignore rules.
- * Protects Obsidian configuration directories, backup snapshots, git metadata, and hidden
+ * Protects Obsidian configuration directories, backup snapshots, generated changelogs (which may
+ * describe another mapping's private repository), git metadata, and hidden
  * dot-entries (which Obsidian's Vault API intentionally hides) from sync or `!` un-ignore.
  */
 export function isHardExcludedPath(rawPath: string, configDir?: string): boolean {
@@ -98,7 +99,7 @@ export function isHardExcludedPath(rawPath: string, configDir?: string): boolean
 			return true;
 		}
 		const lower = segment.toLowerCase();
-		if (lower === '_gitweave-backups' || lower === 'thumbs.db') {
+		if (lower === '_gitweave-backups' || lower === '_gitweave-changelogs' || lower === 'thumbs.db') {
 			return true;
 		}
 	}
@@ -107,6 +108,94 @@ export function isHardExcludedPath(rawPath: string, configDir?: string): boolean
 		return true;
 	}
 	return false;
+}
+
+/** The name Obsidian stores a path under: no-break spaces become spaces and Unicode is composed (NFC). */
+function toVaultPathName(path: string): string {
+	return path.replace(/[\u00a0\u202f]/g, ' ').normalize('NFC');
+}
+
+export interface PathCollisions {
+	/** Remote paths that cannot be stored next to the existing local files. */
+	remote: Map<string, 'case' | 'unicode'>;
+	/** Local counterparts that must not be pushed, because that would create the same clash on the remote. */
+	local: Set<string>;
+}
+
+/**
+ * Finds new remote paths that Obsidian or a case-insensitive file system cannot store: names that
+ * differ from another path only in case, or that Obsidian would silently rename on write.
+ * A file that was only renamed in case on the remote is allowed, because its old copy goes first.
+ */
+export function findPathCollisions(input: {
+	remotePaths: readonly string[];
+	localPaths: readonly string[];
+	trackedPaths: ReadonlySet<string>;
+	isUnchangedLocally: (path: string) => boolean;
+}): PathCollisions {
+	const remoteSet = new Set(input.remotePaths);
+	const localSet = new Set(input.localPaths);
+	const fileByLower = new Map<string, string>();
+	const foldersByLower = new Map<string, Set<string>>();
+	const parentFolders = (path: string): string[] => {
+		const folders: string[] = [];
+		for (let folder = getParentDirectory(path); folder; folder = getParentDirectory(folder)) {
+			folders.push(folder);
+		}
+		return folders;
+	};
+	const claim = (path: string): void => {
+		const lower = path.toLowerCase();
+		if (!fileByLower.has(lower)) {
+			fileByLower.set(lower, path);
+		}
+		for (const folder of parentFolders(path)) {
+			const variants = foldersByLower.get(folder.toLowerCase());
+			if (variants) {
+				variants.add(folder);
+			} else {
+				foldersByLower.set(folder.toLowerCase(), new Set([folder]));
+			}
+		}
+	};
+	for (const path of input.localPaths) {
+		claim(path);
+	}
+
+	const result: PathCollisions = { remote: new Map(), local: new Set() };
+	const withhold = (path: string, reason: 'case' | 'unicode', localTwin: string | undefined): void => {
+		result.remote.set(path, reason);
+		if (localTwin !== undefined && localSet.has(localTwin) && !remoteSet.has(localTwin)) {
+			result.local.add(localTwin);
+		}
+	};
+	for (const path of [...input.remotePaths].sort()) {
+		if (localSet.has(path) || input.trackedPaths.has(path)) {
+			continue;
+		}
+		const vaultName = toVaultPathName(path);
+		if (vaultName !== path) {
+			withhold(path, 'unicode', vaultName);
+			continue;
+		}
+		const twin = fileByLower.get(path.toLowerCase());
+		const folderClash = parentFolders(path).some((folder) => {
+			const variants = foldersByLower.get(folder.toLowerCase());
+			return variants !== undefined && !variants.has(folder);
+		});
+		const isRemoteCaseRename =
+			twin !== undefined &&
+			!folderClash &&
+			!remoteSet.has(twin) &&
+			input.trackedPaths.has(twin) &&
+			input.isUnchangedLocally(twin);
+		if ((twin !== undefined && !isRemoteCaseRename) || folderClash) {
+			withhold(path, 'case', twin);
+			continue;
+		}
+		claim(path);
+	}
+	return result;
 }
 
 export function joinPosixPath(prefix: string, relativePath: string): string {
@@ -146,8 +235,10 @@ export function getParentDirectory(filePath: string): string {
 /**
  * Matches a POSIX relative path against a glob pattern supporting '*', '**', '?',
  * and gitignore-style trailing '/' directory patterns without regex lookbehind or ReDoS.
+ * As in gitignore, a pattern that matches a folder also matches everything inside it.
+ * Pass `matchInsideFolders = false` for `!` rules, which must not re-include more than they name.
  */
-export function matchesGlob(filePath: string, rawPattern: string): boolean {
+export function matchesGlob(filePath: string, rawPattern: string, matchInsideFolders = true): boolean {
 	const normalizedPath = normalizePosixPath(filePath);
 	const trimmedRaw = rawPattern.trim();
 	const isDirectoryPattern = trimmedRaw.endsWith('/');
@@ -203,7 +294,7 @@ export function matchesGlob(filePath: string, rawPattern: string): boolean {
 		if (pPos === patternSegments.length && sPos === pathSegments.length) {
 			result = true;
 		} else if (pPos === patternSegments.length) {
-			result = false;
+			result = matchInsideFolders;
 		} else if (patternSegments[pPos] === '**' && pPos > 0 && pPos === patternSegments.length - 1) {
 			// A trailing `/**` matches what is inside the folder, never a file with the folder's own name.
 			result = sPos < pathSegments.length;
@@ -251,7 +342,7 @@ export function isPathExcluded(
 		}
 		if (trimmed.startsWith('!')) {
 			const unignore = trimmed.slice(1).trim();
-			if (unignore && matchesGlob(filePath, unignore)) {
+			if (unignore && matchesGlob(filePath, unignore, false)) {
 				excluded = false;
 			}
 			continue;

@@ -26,7 +26,7 @@ In the sidebar Source Control view, switch between targets to inspect diffs, sta
 
 Sync your entire vault or isolate individual subfolders with separate schedules, transform profiles, privacy rules, and encryption settings.
 
-Store per-folder exclude rules in `gitweave.ignore`. Moving or renaming a mapped folder inside Obsidian updates the mapping path automatically.
+Store per-folder exclude rules in `gitweave.ignore`. As in gitignore, a rule that matches a folder also excludes everything inside it. Moving or renaming a mapped folder inside Obsidian updates the mapping path automatically.
 
 ## Atomic single-commit sync and rename detection
 
@@ -42,7 +42,7 @@ Matching blob SHA-1 hashes detect local and remote file renames instead of losin
 
 GitWeave scans staged text files before upload for API keys, access tokens, and PEM private keys. Any finding blocks the push and opens an audit modal with masked previews.
 
-Run **GitWeave: Scan mapped folders for secrets** at any time to audit mapped notes without pushing.
+Run **GitWeave: Scan mapped folders for secrets** at any time to audit mapped notes without pushing. The secret guard has its own switch and also works when the privacy gate is off.
 
 Control what leaves your vault with the frontmatter privacy gate:
 
@@ -58,7 +58,11 @@ Each encrypted `GWV2` blob embeds its random salt, iteration count, and IV. The 
 
 File contents stay encrypted, while filenames, folder hierarchy, and approximate file sizes remain visible on the remote Git host.
 
-To decrypt on a second desktop or mobile device, enter the same passphrase in settings. GitWeave rejects unencrypted remote blobs when E2EE is enabled to block plaintext downgrade attacks.
+To decrypt on a second desktop or mobile device, enter the same passphrase in settings. To block plaintext downgrade attacks, GitWeave refuses an unencrypted remote version of any file it already synced encrypted.
+
+GitWeave leaves unencrypted remote files alone if it never synced them, such as a README created with the repository, and lists them as not synced.
+
+Turning encryption on for an existing mapping, or changing the passphrase, uploads every file again on the next sync. Older versions stay readable in the Git history.
 
 ## Commit signature verification and trusted-author pull guard
 
@@ -66,7 +70,7 @@ GitWeave displays a **Verified** badge in note history when the Git host verifie
 
 Enable **Require verified commit signatures on pull** per mapping to block pulls when any newly pulled commit lacks a verified signature (`UNVERIFIED_COMMIT`).
 
-Optionally list **Trusted commit authors** per mapping. GitWeave checks every commit in the remote comparison range and requires a cryptographically verified commit signature. Both the author login and the committer login must match the allowlist, and GitWeave also accepts the host `web-flow` committer. Unverified, unlisted, diverged, or truncated histories abort the pull (`UNTRUSTED_COMMIT_AUTHOR`). This allowlist applies to GitHub and Forgejo or Gitea targets because GitLab's commit API does not expose verified account usernames.
+Optionally list **Trusted commit authors** per mapping. GitWeave checks every commit in the remote comparison range and requires a cryptographically verified commit signature. Both the author login and the committer login must match the allowlist, and on GitHub, GitWeave also accepts the `web-flow` committer that GitHub uses for commits made in its web interface. Unverified, unlisted, diverged, or truncated histories abort the pull (`UNTRUSTED_COMMIT_AUTHOR`). This allowlist applies to GitHub and Forgejo or Gitea targets because GitLab's commit API does not expose verified account usernames.
 
 ## Draft branch and pull or merge request workflow
 
@@ -88,7 +92,7 @@ Running the command again on the same account updates the existing share in plac
 
 Run **GitWeave: Generate vault changelog from remote history** to summarize remote activity without a `.git` directory. Choose a 7-day, 30-day, or 90-day window.
 
-GitWeave writes one structured Markdown report per target and day under `_gitweave-changelogs/`, in your interface language, with grouped created, updated, renamed, and deleted notes linked via Obsidian `[[wikilinks]]`.
+GitWeave writes one structured Markdown report per target and day under `_gitweave-changelogs/`, in your interface language, with grouped created, updated, renamed, and deleted notes linked via Obsidian `[[wikilinks]]`. GitWeave never uploads this folder, because a report can describe the private repository of another mapping.
 
 The commit timeline includes short SHAs, dates, authors, and `[Verified]` markers. A report covers the 25 newest commits and says so when older ones may be missing.
 
@@ -118,6 +122,10 @@ Run **GitWeave: Open note history** on any mapped note to browse remote commits 
 
 GitWeave records transaction phases in a persistent sync journal so interrupted runs on mobile or unstable networks recover cleanly on next launch.
 
+If every synced file is suddenly missing from a mapped folder, automatic and one-click syncs stop instead of deleting the files on the host. Execute the plan from the sync preview if you want to delete them.
+
+GitWeave keeps sync states apart per device, so a service that also syncs plugin settings cannot mix them up.
+
 Before modifying local files, GitWeave writes a snapshot under `_gitweave-backups/`. Expired snapshots and pulled deletions move to Obsidian trash via `FileManager.trashFile`.
 
 Non-overlapping concurrent edits merge automatically using a 3-way merge algorithm. Overlapping edits open an interactive conflict modal with **Use local**, **Use remote**, **Keep both**, and inline editing.
@@ -130,7 +138,7 @@ Keep native Obsidian wikilinks, embeds, and callouts locally while transforming 
 - GitHub CommonMark rewrites wikilinks and callouts for clean rendering on GitHub, GitLab, and Forgejo.
 - Static site publishing rewrites links and embeds for Quartz and Astro workflows.
 
-Both active transform profiles point bare attachment links and embeds to your configured asset folder. Keep bare attachments in that folder.
+Both active transform profiles resolve links the way Obsidian does. A bare attachment name that matches no file in the mapped folder points to your configured asset folder.
 
 ## Bilingual interface and Scorecard compliance
 

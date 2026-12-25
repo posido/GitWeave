@@ -63,7 +63,8 @@ export function validateApiBaseUrl(rawUrl: string, allowInsecureLocalhost = fals
 	if (parsed.username || parsed.password) {
 		throw new Error('API base URL must not contain embedded credentials.');
 	}
-	if (parsed.search || parsed.hash) {
+	// `URL` reports an empty `search` or `hash` for a bare `?` or `#`, so check the text itself.
+	if (/[?#]/.test(trimmed)) {
 		throw new Error('API base URL must not contain query parameters or fragments.');
 	}
 
@@ -143,6 +144,9 @@ export class ForgeHttpClient {
 		let attempt = 0;
 		while (attempt <= this.maxRetries) {
 			const headers: Record<string, string> = {
+				// Hosts allow caching for up to a minute. A cached branch head from before our own push would make
+				// the next sync undo that push.
+				...(isIdempotentRead ? { 'Cache-Control': 'no-cache' } : {}),
 				...(options.headers ?? {}),
 			};
 			let body: string | ArrayBuffer | undefined = options.rawBody;

@@ -60,8 +60,12 @@ export class TimeMachineModal extends Modal {
 
 				const selectCommit = (commit: FileCommitEntry, rowEl: HTMLElement): void => {
 					const requestId = ++this.activeRequestId;
-					listCol.querySelectorAll('.gitweave-commit-item').forEach((el) => el.removeClass('is-selected'));
+					listCol.querySelectorAll('.gitweave-commit-item').forEach((el) => {
+						el.removeClass('is-selected');
+						el.setAttribute('aria-pressed', 'false');
+					});
 					rowEl.addClass('is-selected');
+					rowEl.setAttribute('aria-pressed', 'true');
 					previewCol.empty();
 					previewCol.createDiv({ cls: 'gitweave-muted', text: translate(locale, 'dryRunDiffLoading') });
 
@@ -191,7 +195,7 @@ export class TimeMachineModal extends Modal {
 					if (!commit) continue;
 					const rowEl = listCol.createEl('button', {
 						cls: 'gitweave-commit-item',
-						attr: { type: 'button' },
+						attr: { type: 'button', 'aria-pressed': 'false' },
 					});
 					const top = rowEl.createSpan({ cls: 'gitweave-commit-top' });
 					const leftMeta = top.createSpan({ cls: 'gitweave-commit-top-left' });

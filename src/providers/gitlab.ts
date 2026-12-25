@@ -294,30 +294,42 @@ export class GitLabProvider implements GitForgeProvider {
 				headers: this.authHeaders,
 			});
 			if (trimmedOwner.toLowerCase() !== me.json.username.toLowerCase()) {
-				const nsRes = await this.http.request<GitLabNamespaceResponse[]>({
+				// A full path identifies the namespace directly; only short names need a search.
+				const directRes = await this.http.request<GitLabNamespaceResponse>({
 					method: 'GET',
-					path: `/namespaces?search=${encodeURIComponent(trimmedOwner)}&per_page=100`,
+					path: `/namespaces/${encodeURIComponent(trimmedOwner)}`,
 					headers: this.authHeaders,
+					allowStatuses: [404],
 				});
-				if (!Array.isArray(nsRes.json)) {
-					throw new Error(`GitLab returned a malformed namespace list for "${trimmedOwner}".`);
-				}
 				const lowerOwner = trimmedOwner.toLowerCase();
-				const exactFull = nsRes.json.find((ns) => ns.full_path.toLowerCase() === lowerOwner);
-				let matched = exactFull;
+				let matched =
+					directRes.status !== 404 && directRes.json?.full_path?.toLowerCase() === lowerOwner
+						? directRes.json
+						: undefined;
 				if (!matched) {
-					if ((getHeaderCaseInsensitive(nsRes.headers, 'x-next-page') ?? '').trim() !== '') {
-						throw new Error(
-							`Too many GitLab namespaces match "${trimmedOwner}"; specify the full group path instead.`,
-						);
+					const nsRes = await this.http.request<GitLabNamespaceResponse[]>({
+						method: 'GET',
+						path: `/namespaces?search=${encodeURIComponent(trimmedOwner)}&per_page=100`,
+						headers: this.authHeaders,
+					});
+					if (!Array.isArray(nsRes.json)) {
+						throw new Error(`GitLab returned a malformed namespace list for "${trimmedOwner}".`);
 					}
-					const pathMatches = nsRes.json.filter((ns) => ns.path.toLowerCase() === lowerOwner);
-					if (pathMatches.length > 1) {
-						throw new Error(
-							`Ambiguous GitLab namespace "${trimmedOwner}"; specify the full group path instead.`,
-						);
+					matched = nsRes.json.find((ns) => ns.full_path.toLowerCase() === lowerOwner);
+					if (!matched) {
+						if ((getHeaderCaseInsensitive(nsRes.headers, 'x-next-page') ?? '').trim() !== '') {
+							throw new Error(
+								`Too many GitLab namespaces match "${trimmedOwner}"; specify the full group path instead.`,
+							);
+						}
+						const pathMatches = nsRes.json.filter((ns) => ns.path.toLowerCase() === lowerOwner);
+						if (pathMatches.length > 1) {
+							throw new Error(
+								`Ambiguous GitLab namespace "${trimmedOwner}"; specify the full group path instead.`,
+							);
+						}
+						matched = pathMatches[0];
 					}
-					matched = pathMatches[0];
 				}
 				if (!matched) {
 					throw new Error(`GitLab namespace "${trimmedOwner}" not found or inaccessible.`);
@@ -511,7 +523,8 @@ export class GitLabProvider implements GitForgeProvider {
 		}
 		const status = sigRes.json.verification_status ?? 'unknown';
 		return {
-			verified: status === 'verified',
+			// `verified_system` marks commits GitLab signed itself, `verified_ca` a trusted certificate authority.
+			verified: status === 'verified' || status === 'verified_system' || status === 'verified_ca',
 			reason: status,
 		};
 	}

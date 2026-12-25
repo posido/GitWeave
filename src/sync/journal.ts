@@ -1,7 +1,7 @@
 import type { JournalPhase, SyncJournalEntry } from '../types';
 
 export interface JournalRecoveryAction {
-	action: 'none' | 'discard-uncommitted' | 'restore-snapshot';
+	action: 'none' | 'discard-uncommitted' | 'keep-remote-commit' | 'restore-snapshot';
 	nextJournal: SyncJournalEntry;
 	reason: string;
 }
@@ -125,7 +125,8 @@ export function recoverFromJournal(entry: SyncJournalEntry, nowIso: string): Jou
 			error: 'Interrupted during remote commit or PR step; rolled back so next sync reconciles cleanly.',
 		});
 		return {
-			action: entry.snapshotDir ? 'restore-snapshot' : 'discard-uncommitted',
+			// The commit already reached the host, so nothing is discarded; the next sync picks it up.
+			action: entry.snapshotDir ? 'restore-snapshot' : 'keep-remote-commit',
 			nextJournal: transitionJournal(failedFirst, 'rolled_back', { nowIso }),
 			reason: 'Interrupted after remote step; rolled back safely for clean re-sync.',
 		};

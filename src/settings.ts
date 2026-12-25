@@ -20,9 +20,9 @@ export interface GitWeaveSettingsPluginHost {
 	readonly settings: GitWeaveSettings;
 	updateSettings(patch: Partial<GitWeaveSettings>): Promise<void>;
 	saveAccount(account: ProviderAccount, tokenInput: string): Promise<void>;
-	deleteAccountAt(index: number): Promise<void>;
+	deleteAccount(accountId: string): Promise<void>;
 	saveMapping(mapping: FolderMapping, e2eePassphraseInput: string): Promise<void>;
-	deleteMappingAt(index: number): Promise<void>;
+	deleteMapping(mappingId: string): Promise<void>;
 	reorderMappings(oldIndex: number, newIndex: number): Promise<void>;
 	openSourceControlView(): Promise<void>;
 	scanAllMappedFoldersForSecrets(): Promise<void>;
@@ -115,7 +115,6 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 					await this.host.updateSettings({
 						globalExcludes: Array.from(new Set([...safety, ...userLines])),
 					});
-					this.update();
 				}
 				break;
 		}
@@ -215,6 +214,8 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 							type: 'text',
 							key: 'commitMessageTemplate',
 							placeholder: 'Vault sync: {{summary}} ({{timestamp}})',
+							validate: (value: string) =>
+								value.trim().length > 0 ? undefined : translate(locale, 'settingsCommitTemplateRequired'),
 						},
 					},
 				],
@@ -238,8 +239,13 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 					},
 				},
 				onDelete: (index) => {
+					// Resolve the row now: a second quick press must not hit the entry that moves up.
+					const accountId = settings.accounts[index]?.id;
+					if (accountId === undefined) {
+						return;
+					}
 					this.host.runUserAction(async () => {
-						await this.host.deleteAccountAt(index);
+						await this.host.deleteAccount(accountId);
 						this.update();
 					});
 				},
@@ -264,8 +270,12 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 					},
 				},
 				onDelete: (index) => {
+					const mappingId = settings.mappings[index]?.id;
+					if (mappingId === undefined) {
+						return;
+					}
 					this.host.runUserAction(async () => {
-						await this.host.deleteMappingAt(index);
+						await this.host.deleteMapping(mappingId);
 						this.update();
 					});
 				},
