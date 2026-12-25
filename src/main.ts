@@ -22,7 +22,13 @@ import { createForgeProvider } from './providers/factory';
 import { validateApiBaseUrl } from './providers/http';
 import type { GitForgeProvider } from './providers/provider';
 import { GitWeaveSettingTab, type GitWeaveSettingsPluginHost } from './settings';
-import { GitWeaveSyncEngine, type DryRunContext, type SyncRunOptions } from './sync/engine';
+import {
+	DRAFT_PASSPHRASE_CHANGED,
+	GitWeaveSyncEngine,
+	RECOVERY_ACTION_KEYS,
+	type DryRunContext,
+	type SyncRunOptions,
+} from './sync/engine';
 import type { JournalRecoveryAction } from './sync/journal';
 import { computePlanSummary } from './sync/reconciler';
 import { IGNORE_FILE_NAME, ObsidianVaultAdapter } from './sync/snapshots';
@@ -82,6 +88,8 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	/** Mappings whose change-triggered sync waits for other syncs and will still see the latest edits. */
 	private readonly waitingOnSaveRuns = new Set<string>();
 	private settingTab: GitWeaveSettingTab | null = null;
+	/** Targets whose last sync failed or waits for the user, so that a later success elsewhere does not hide them. */
+	private readonly targetProblems = new Map<string, 'error' | 'action-needed'>();
 
 	async onload(): Promise<void> {
 		const rawData: unknown = await this.loadData();
@@ -111,9 +119,11 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 					const merged: GitWeavePersistedData = {
 						...next,
 						settings: this.persisted.settings,
-						targetStates: Object.fromEntries(
-							Object.entries(next.targetStates).filter(
-								([targetId]) => liveTargetIds.has(targetId) || targetId in this.persisted.targetStates,
+						targetStates: this.keepRenamedFolders(
+							Object.fromEntries(
+								Object.entries(next.targetStates).filter(
+									([targetId]) => liveTargetIds.has(targetId) || targetId in this.persisted.targetStates,
+								),
 							),
 						),
 					};
@@ -339,16 +349,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	}
 
 	private describeRecoveryAction(action: JournalRecoveryAction['action']): string {
-		switch (action) {
-			case 'discard-uncommitted':
-				return translate(this.settings.locale, 'recoveryDiscarded');
-			case 'keep-remote-commit':
-				return translate(this.settings.locale, 'recoveryKeptCommit');
-			case 'restore-snapshot':
-				return translate(this.settings.locale, 'recoveryRestored');
-			case 'none':
-				return translate(this.settings.locale, 'recoveryNone');
-		}
+		return translate(this.settings.locale, RECOVERY_ACTION_KEYS[action]);
 	}
 
 	private describeRecoveryFailure(failure: { message: string; snapshotDir: string }): string {
@@ -732,6 +733,25 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		});
 	}
 
+	/**
+	 * The engine prepares its data before a save waits in the queue. If the user renamed the mapped folder in
+	 * between, the stored state already names the new folder, and the older copy must not undo that.
+	 */
+	private keepRenamedFolders(
+		targetStates: GitWeavePersistedData['targetStates'],
+	): GitWeavePersistedData['targetStates'] {
+		const next = { ...targetStates };
+		for (const mapping of this.persisted.settings.mappings) {
+			for (const target of mapping.targets) {
+				const state = next[target.id];
+				if (state && this.persisted.targetStates[target.id]?.localFolder === mapping.localFolder) {
+					next[target.id] = { ...state, localFolder: mapping.localFolder };
+				}
+			}
+		}
+		return next;
+	}
+
 	private moveTargetStates(nextMappings: readonly FolderMapping[]): GitWeavePersistedData['targetStates'] {
 		const next = { ...this.persisted.targetStates };
 		for (const mapping of nextMappings) {
@@ -916,10 +936,43 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		}
 	}
 
-	async saveMapping(mapping: FolderMapping, e2eePassphraseInput: string): Promise<void> {
-		const save = (): Promise<void> => this.persistMapping(mapping, e2eePassphraseInput);
-		// A running sync would record its files as encrypted with the current passphrase and undo the change.
-		await (this.isNewPassphrase(mapping, e2eePassphraseInput) ? this.enqueueSync(save) : save());
+	async saveMapping(
+		mapping: FolderMapping,
+		e2eePassphraseInput: string,
+		openedFrom?: FolderMapping,
+	): Promise<void> {
+		const replacesPassphrase = this.isNewPassphrase(mapping, e2eePassphraseInput);
+		await this.persistMapping(mapping, replacesPassphrase ? '' : e2eePassphraseInput, openedFrom);
+		if (!replacesPassphrase) {
+			return;
+		}
+		// A running sync would record its files as encrypted with the old passphrase and undo the change, so the
+		// new one waits for it. The dialog need not.
+		const isSyncRunning = this.runningSyncs > 0;
+		const change = this.enqueueSync(() => this.replacePassphrase(mapping.id, e2eePassphraseInput));
+		if (isSyncRunning) {
+			this.tell(translate(this.settings.locale, 'noticePassphraseWaiting'));
+			this.runUserAction(() => change);
+		} else {
+			await change;
+		}
+	}
+
+	private async replacePassphrase(mappingId: string, passphrase: string): Promise<void> {
+		await this.enqueuePersistedSave(async () => {
+			const mapping = this.settings.mappings.find((m) => m.id === mappingId);
+			if (this.isUnloaded || !mapping) {
+				return;
+			}
+			const candidatePersisted: GitWeavePersistedData = {
+				...this.persisted,
+				targetStates: this.markForReencryption(this.persisted.targetStates, mapping),
+			};
+			await this.saveData(candidatePersisted);
+			this.persisted = candidatePersisted;
+			this.app.secretStorage.setSecret(mapping.encryption.secretKeyId, passphrase);
+			clearEncryptionKeyCache();
+		});
 	}
 
 	private isNewPassphrase(mapping: FolderMapping, e2eePassphraseInput: string): boolean {
@@ -927,12 +980,19 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		return Boolean(e2eePassphraseInput && stored && stored !== e2eePassphraseInput);
 	}
 
-	private async persistMapping(mapping: FolderMapping, e2eePassphraseInput: string): Promise<void> {
+	private async persistMapping(
+		mapping: FolderMapping,
+		e2eePassphraseInput: string,
+		openedFrom: FolderMapping | undefined,
+	): Promise<void> {
 		await this.enqueuePersistedSave(async () => {
 			if (this.isUnloaded) {
 				throw new Error('GitWeave plugin instance was unloaded; reopen settings to save.');
 			}
 			const prevMapping = this.settings.mappings.find((m) => m.id === mapping.id);
+			if (openedFrom && JSON.stringify(prevMapping) !== JSON.stringify(openedFrom)) {
+				throw new Error(translate(this.settings.locale, 'mappingChangedMeanwhile'));
+			}
 			const reservedIds = new Set<string>(Object.keys(this.persisted.targetStates));
 			const otherMappingTargetIds = new Set<string>();
 			for (const existing of this.settings.mappings) {
@@ -982,10 +1042,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			const nextMappings = prevMapping
 				? this.settings.mappings.map((m) => (m.id === mapping.id ? sanitizedMapping : m))
 				: [...this.settings.mappings, sanitizedMapping];
-			const prunedTargetStates = this.computePrunedTargetStates(nextMappings);
-			const nextTargetStates = this.isNewPassphrase(mapping, e2eePassphraseInput)
-				? this.markForReencryption(prunedTargetStates, sanitizedMapping)
-				: prunedTargetStates;
+			const nextTargetStates = this.computePrunedTargetStates(nextMappings);
 			const nextSettings: GitWeaveSettings = {
 				...this.settings,
 				mappings: nextMappings,
@@ -1040,7 +1097,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 											path,
 											entry.deleted
 												? entry
-												: { ...entry, localPlainSha: 'passphrase-changed', localRawKey: undefined },
+												: { ...entry, localPlainSha: DRAFT_PASSPHRASE_CHANGED, localRawKey: undefined },
 										]),
 									),
 								]),
@@ -1535,7 +1592,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 
 			if (!result || this.isUnloaded) {
 				if (!this.isUnloaded && missingTarget && trigger === 'manual') {
-					this.tell(translate(this.settings.locale, 'scNoMappingsTitle'));
+					this.tell(translate(this.settings.locale, 'syncMappingRemoved', { mapping: mapping.label }));
 				} else if (!this.isUnloaded && pausedLabel && trigger === 'manual') {
 					this.tell(`${pausedLabel}: ${translate(this.settings.locale, 'statusPaused')}`);
 				}
@@ -1551,7 +1608,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			}
 
 			if (result.status === 'blocked-secret') {
-				this.updateStatusBar('action-needed');
+				this.showTargetResult(target.id, 'action-needed');
 				const existingModal = this.activeTargetModals.get(target.id);
 				if (existingModal) {
 					if (trigger === 'auto') {
@@ -1634,7 +1691,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			}
 
 			if (result.status === 'needs-conflict-resolution' && result.conflictItems) {
-				this.updateStatusBar('action-needed');
+				this.showTargetResult(target.id, 'action-needed');
 				const existingModal = this.activeTargetModals.get(target.id);
 				if (existingModal) {
 					if (trigger === 'auto') {
@@ -1731,13 +1788,12 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			}
 
 			if (result.status === 'error' || result.status === 'aborted') {
-				this.updateStatusBar('error');
+				this.showTargetResult(target.id, 'error');
 				this.notify('error', result.message);
 				return false;
 			}
 
-			const timeText = formatLocalTime(new Date(), this.settings.locale);
-			this.updateStatusBar('synced', timeText);
+			this.showTargetResult(target.id, 'synced');
 			if (result.pullRequest) {
 				this.notify(
 					'info',
@@ -1751,9 +1807,31 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			if (this.isUnloaded) {
 				return false;
 			}
-			this.updateStatusBar('error');
+			this.showTargetResult(target.id, 'error');
 			this.notify('error', error instanceof Error ? error.message : String(error));
 			return false;
+		}
+	}
+
+	private showTargetResult(targetId: string, result: 'synced' | 'error' | 'action-needed'): void {
+		if (result === 'synced') {
+			this.targetProblems.delete(targetId);
+		} else {
+			this.targetProblems.set(targetId, result);
+		}
+		const activeTargetIds = new Set(
+			this.settings.mappings.filter((m) => m.enabled).flatMap((m) => m.targets.map((t) => t.id)),
+		);
+		for (const id of Array.from(this.targetProblems.keys())) {
+			if (id !== targetId && !activeTargetIds.has(id)) {
+				this.targetProblems.delete(id);
+			}
+		}
+		const problems = Array.from(this.targetProblems.values());
+		if (problems.length === 0) {
+			this.updateStatusBar('synced', formatLocalTime(new Date(), this.settings.locale));
+		} else {
+			this.updateStatusBar(problems.includes('error') ? 'error' : 'action-needed');
 		}
 	}
 
@@ -2033,7 +2111,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	}
 
 	private openSyncIssuesModal(): void {
-		if (this.isUnloaded) {
+		if (this.isUnloaded || !this.isVaultReady(true)) {
 			return;
 		}
 		const mappings = this.settings.mappings.filter((m) => m.enabled && m.targets.length > 0);
@@ -2328,7 +2406,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 							line: 1,
 							ruleId: 'unreadable-ignore-file',
 							ruleLabel: 'Non-UTF-8 or NUL-containing gitweave.ignore (exclusion rules could not be read)',
-							redactedPreview: '<non-UTF-8 or binary ignore file>',
+							redactedPreview: translate(this.settings.locale, 'secretPreviewUnreadable'),
 						});
 					} else {
 						folderPatterns.push(...parseIgnoreFile(rawIgnore));
@@ -2362,7 +2440,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 								line: 1,
 								ruleId: 'unreadable-markdown-encoding',
 								ruleLabel: 'Non-UTF-8 or NUL-containing Markdown (cannot verify privacy/secrets)',
-								redactedPreview: '<non-UTF-8 or binary Markdown bytes>',
+								redactedPreview: translate(this.settings.locale, 'secretPreviewUnreadable'),
 							});
 						} else {
 							const fallbackText = decodeFallbackSecretScanText(relPath, bytes);
@@ -2391,11 +2469,15 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				return;
 			}
 
-			this.tell(translate(this.settings.locale, 'secretScanFound', { count: findings.length }));
+			// Mappings can overlap, and then the same note is scanned more than once.
+			const uniqueFindings = Array.from(
+				new Map(findings.map((f) => [JSON.stringify([f.path, f.line, f.ruleId, f.redactedPreview]), f])).values(),
+			);
+			this.tell(translate(this.settings.locale, 'secretScanFound', { count: uniqueFindings.length }));
 			new SecretGuardModal({
 				app: this.app,
 				locale: this.settings.locale,
-				findings,
+				findings: uniqueFindings,
 				auditOnly: true,
 			}).open();
 		} catch (err: unknown) {

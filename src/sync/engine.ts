@@ -24,7 +24,9 @@ import type {
 	GitForgeProvider,
 	RemoteBranchTree,
 } from '../providers/provider';
+import { ForgeHttpError } from '../providers/http';
 import {
+	expandAssetEmbeds,
 	transformMarkdownInbound,
 	transformMarkdownOutbound,
 	type MarkdownTransformOptions,
@@ -95,31 +97,30 @@ export interface LocalPreparedFile {
 	isReplaceable: boolean;
 }
 
-/** Files of a mapping that rewritten links may point to. */
-interface LinkScope {
-	isPublished: (path: string) => boolean;
-	/** Whether several files share this name, so that a bare link to it could mean either. */
-	isAmbiguousName: (fileName: string) => boolean;
-}
+/** Marks draft entries whose upload was encrypted with a passphrase that is no longer used. */
+export const DRAFT_PASSPHRASE_CHANGED = 'passphrase-changed';
 
-function buildLinkScope(paths: Iterable<string>): LinkScope {
-	const published = new Set(paths);
-	const nameCounts = new Map<string, number>();
-	for (const path of published) {
-		const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
-		nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
-	}
-	return {
-		isPublished: (path) => published.has(path),
-		isAmbiguousName: (fileName) => (nameCounts.get(fileName.toLowerCase()) ?? 0) > 1,
-	};
+export const RECOVERY_ACTION_KEYS: Readonly<Record<JournalRecoveryAction['action'], TranslationKey>> = {
+	none: 'recoveryNone',
+	'discard-uncommitted': 'recoveryDiscarded',
+	'keep-remote-commit': 'recoveryKeptCommit',
+	'restore-snapshot': 'recoveryRestored',
+};
+
+/** A remote file that may show whether the passphrase is right. */
+interface PassphraseProbe {
+	path: string;
+	sha: string;
+	size: number;
+	fullRemotePath: string;
 }
 
 export interface DryRunContext {
 	plan: DryRunPlan;
 	/** Fingerprint of the mapping settings that shape uploaded notes. */
 	renderKey: string;
-	linkScope?: LinkScope;
+	/** Files of the mapping that rewritten links may point to. */
+	publishedPaths?: ReadonlySet<string>;
 	remoteTree: RemoteBranchTree;
 	localPrepared: Record<string, LocalPreparedFile>;
 	remoteByRelativePath: Record<
@@ -371,7 +372,7 @@ export class GitWeaveSyncEngine {
 	private transformOptions(
 		mapping: FolderMapping,
 		relPath: string,
-		scope: LinkScope | undefined,
+		publishedPaths?: ReadonlySet<string>,
 	): MarkdownTransformOptions {
 		const { resolveLinkpath } = this.deps;
 		const sourcePath = joinPosixPath(mapping.localFolder, relPath);
@@ -380,14 +381,13 @@ export class GitWeaveSyncEngine {
 			noteRelativePath: relPath,
 			assetRemoteDir: mapping.assetRemoteDir,
 			localFolder: mapping.localFolder,
-			...(scope ? { isAmbiguousName: scope.isAmbiguousName } : {}),
 			...(resolveLinkpath
 				? {
 						resolveLink: (linkpath: string): string | null => {
 							const vaultPath = resolveLinkpath(linkpath, sourcePath);
 							const path = vaultPath === null ? null : stripPrefix(vaultPath, mapping.localFolder);
 							// Backups and excluded notes must not lend their paths to published links.
-							return path && (!scope || scope.isPublished(path)) ? path : null;
+							return path && (!publishedPaths || publishedPaths.has(path)) ? path : null;
 						},
 					}
 				: {}),
@@ -499,52 +499,69 @@ export class GitWeaveSyncEngine {
 	}
 
 	/**
-	 * Decrypts a remote file before anything is uploaded. Otherwise a mistyped passphrase would publish files
-	 * that no other device can read.
+	 * Decrypts a remote file before anything is uploaded. Otherwise a mistyped or outdated passphrase would
+	 * publish files that no other device can read.
 	 */
 	private async assertPassphraseMatchesRemote(
 		provider: GitForgeProvider,
 		mapping: FolderMapping,
 		target: MappingTarget,
 		passphrase: string | null,
-		ctx: DryRunContext,
-		trackedFiles: Record<string, TrackedFileState>,
+		remoteFiles: readonly PassphraseProbe[],
+		syncedFiles: Record<string, TrackedFileState>,
 	): Promise<void> {
-		if (!passphrase || this.provenPassphrases.get(target.id) === passphrase) {
+		if (!passphrase) {
 			return;
 		}
-		const remoteFiles = Object.entries(ctx.remoteByRelativePath).sort((a, b) => a[1].size - b[1].size);
-		// A file this device synced with the current passphrase settles the question on its own.
-		const isKnown = ([path, info]: (typeof remoteFiles)[number]): boolean => {
-			const tracked = trackedFiles[path];
-			return isTrackedCiphertext(tracked) && !tracked?.reencrypt && tracked?.remoteBlobSha === info.sha;
-		};
-		const isForeign = ([path, info]: (typeof remoteFiles)[number]): boolean =>
-			!ctx.promotedBaselines?.[path] && trackedFiles[path]?.remoteBlobSha !== info.sha;
-		const candidates = [...remoteFiles.filter(isKnown), ...remoteFiles.filter(isForeign)].slice(0, 50);
-		let failedEnvelopes = 0;
-		let firstFailure: Error | undefined;
-		for (const candidate of candidates) {
-			const [path, info] = candidate;
-			const raw = await provider.readBlob(target.owner, target.repo, info.sha, info.fullRemotePath);
-			if (!isEncryptedEnvelope(raw)) {
-				continue;
-			}
-			try {
-				await this.decryptRemoteBlobStrict(raw, path, mapping, passphrase);
-				this.provenPassphrases.set(target.id, passphrase);
-				return;
-			} catch (error) {
-				// A single foreign file may be damaged or renamed on the host, so try a few before giving up.
-				firstFailure ??= error instanceof Error ? error : new Error(String(error));
-				failedEnvelopes += 1;
-				if (isKnown(candidate) || failedEnvelopes >= 5) {
-					break;
+		const notesFirst = (file: PassphraseProbe): number => (file.path.toLowerCase().endsWith('.md') ? 0 : 1);
+		const bySize = [...remoteFiles].sort((a, b) => notesFirst(a) - notesFirst(b) || a.size - b.size);
+		/** Whether the passphrase opens one of the files. Throws if it opens none, `false` if none is encrypted. */
+		const opensOneOf = async (files: readonly PassphraseProbe[], maxFailures: number): Promise<boolean> => {
+			// Pulling mappings download these files anyway; a push-only mapping should not read a whole repository.
+			const candidates = mapping.direction === 'push-only' ? files.slice(0, 50) : files;
+			let failures = 0;
+			let firstFailure: Error | undefined;
+			for (const file of candidates) {
+				const raw = await provider.readBlob(target.owner, target.repo, file.sha, file.fullRemotePath);
+				if (!isEncryptedEnvelope(raw)) {
+					continue;
+				}
+				try {
+					await this.decryptRemoteBlobStrict(raw, file.path, mapping, passphrase);
+					return true;
+				} catch (error) {
+					firstFailure ??= error instanceof Error ? error : new Error(String(error));
+					failures += 1;
+					if (failures >= maxFailures) {
+						break;
+					}
 				}
 			}
-		}
-		if (firstFailure !== undefined) {
-			throw firstFailure;
+			if (firstFailure !== undefined) {
+				throw firstFailure;
+			}
+			return false;
+		};
+
+		// Files that changed since the last sync come first: another device may have changed the passphrase.
+		const changed = bySize.filter((file) => {
+			const synced = syncedFiles[file.path];
+			return synced !== undefined && synced.remoteBlobSha !== file.sha;
+		});
+		// A file this device synced with the current passphrase settles the question on its own.
+		const known = bySize.filter((file) => {
+			const synced = syncedFiles[file.path];
+			return isTrackedCiphertext(synced) && !synced?.reencrypt && synced?.remoteBlobSha === file.sha;
+		});
+		// A single foreign file may be damaged or renamed on the host, so try a few of them.
+		const foreign = bySize.filter((file) => !syncedFiles[file.path]);
+		if (
+			(await opensOneOf(changed, 5)) ||
+			this.provenPassphrases.get(target.id) === passphrase ||
+			(await opensOneOf(known, 1)) ||
+			(await opensOneOf(foreign, 5))
+		) {
+			this.provenPassphrases.set(target.id, passphrase);
 		}
 	}
 
@@ -584,7 +601,8 @@ export class GitWeaveSyncEngine {
 		const settings = data.settings;
 		const cfgDir = this.configDir();
 		const provider = await this.deps.getProvider(target.accountId);
-		const targetState: TargetSyncState = this.usableTargetState(data.targetStates[target.id], mapping) ?? {
+		const storedState = data.targetStates[target.id];
+		const targetState: TargetSyncState = this.usableTargetState(storedState, mapping) ?? {
 			targetId: target.id,
 			lastCommitSha: null,
 			lastSyncedAt: null,
@@ -649,6 +667,17 @@ export class GitWeaveSyncEngine {
 		}
 
 		const localFolderExists = this.deps.vault.folderExists(mapping.localFolder);
+		const syncedFolder = normalizePosixPath(storedState?.localFolder ?? mapping.localFolder);
+		if (
+			syncedFolder !== normalizePosixPath(mapping.localFolder) &&
+			(!localFolderExists || this.deps.vault.folderExists(syncedFolder))
+		) {
+			// Another device renamed the folder and shared its settings, but the files have not moved here yet.
+			return makeAbortedContext(
+				'MISSING_LOCAL_FOLDER',
+				this.t('abortFolderRenamedElsewhere', { oldFolder: syncedFolder, newFolder: mapping.localFolder }),
+			);
+		}
 		const ignoreFilePath = joinPosixPath(mapping.localFolder, IGNORE_FILE_NAME);
 		let localExcludes: string[] = [];
 		if (localFolderExists && this.deps.vault.fileExists(ignoreFilePath)) {
@@ -755,11 +784,16 @@ export class GitWeaveSyncEngine {
 				? []
 				: localFiles
 						.filter(({ relPath, rawBytes }) => {
-							const text = relPath.toLowerCase().endsWith('.md') ? tryDecodeStrictUtf8Text(rawBytes) : null;
-							return text === null || evaluatePrivacyGate(relPath, text, mapping.privacyGate).allowed;
+							if (!relPath.toLowerCase().endsWith('.md')) {
+								return true;
+							}
+							const text = tryDecodeStrictUtf8Text(rawBytes);
+							return text === null
+								? !mapping.privacyGate.enabled
+								: evaluatePrivacyGate(relPath, text, mapping.privacyGate).allowed;
 						})
 						.map(({ relPath }) => relPath);
-		const localLinkScope = buildLinkScope(publishedLocalPaths);
+		const publishedLocalSet = new Set(publishedLocalPaths);
 		for (const { relPath, vaultPath, rawBytes } of localFiles) {
 			const rawSha = await gitBlobSha1Hex(rawBytes);
 			const {
@@ -773,7 +807,7 @@ export class GitWeaveSyncEngine {
 				relPath,
 				rawBytes,
 				mapping,
-				this.transformOptions(mapping, relPath, localLinkScope),
+				this.transformOptions(mapping, relPath, publishedLocalSet),
 			);
 			localPrepared[relPath] = {
 				relativePath: relPath,
@@ -1029,6 +1063,11 @@ export class GitWeaveSyncEngine {
 				withholdLocal(relPath);
 				continue;
 			}
+			if (item.size > maxBytes && targetState.files[relPath]?.remoteBlobSha !== item.sha) {
+				reportWithheld(relPath, 'planRemoteTooLarge', { remoteSha: item.sha });
+				withholdLocal(relPath);
+				continue;
+			}
 			remoteSnapshots[relPath] = {
 				path: relPath,
 				sha: item.sha,
@@ -1070,7 +1109,11 @@ export class GitWeaveSyncEngine {
 			trackedPaths: new Set(Object.keys(targetState.files)),
 			canReplaceLocally: (path) => {
 				const prepared = localPrepared[path];
-				return prepared?.isReplaceable === true && isUntouchedSinceSync(prepared, targetState.files[path]);
+				return (
+					mapping.direction !== 'push-only' &&
+					prepared?.isReplaceable === true &&
+					isUntouchedSinceSync(prepared, targetState.files[path])
+				);
 			},
 		});
 		for (const [path, reason] of collisions.remote) {
@@ -1156,6 +1199,7 @@ export class GitWeaveSyncEngine {
 						lastSyncedAt: targetState.lastSyncedAt ?? '',
 						encrypted: isCiphertext,
 						...(draftEntry.localRawKey ? { localRawKey: draftEntry.localRawKey } : {}),
+						...(draftEntry.localPlainSha === DRAFT_PASSPHRASE_CHANGED ? { reencrypt: true } : {}),
 					};
 					baseFilesForReconcile[relPath] = promoted;
 					if (
@@ -1313,7 +1357,7 @@ export class GitWeaveSyncEngine {
 		return {
 			plan,
 			renderKey,
-			linkScope: buildLinkScope([...publishedLocalPaths, ...Object.keys(remoteByRelativePath)]),
+			publishedPaths: new Set([...publishedLocalPaths, ...Object.keys(remoteByRelativePath)]),
 			remoteTree,
 			localPrepared,
 			remoteByRelativePath,
@@ -1354,7 +1398,12 @@ export class GitWeaveSyncEngine {
 			const remoteRelPath = context.remoteByRelativePath[remoteLookupPath] ? remoteLookupPath : op.path;
 			let decrypted: Uint8Array;
 			if (!op.kind.startsWith('push-')) {
-				const tracked = this.deps.getPersistedData().targetStates[target.id]?.files[remoteRelPath];
+				const syncedPath = op.kind === 'pull-rename' && op.previousPath ? op.previousPath : remoteRelPath;
+				const tracked = this.deps.getPersistedData().targetStates[target.id]?.files[syncedPath];
+				if (!tracked && this.isHeldRemoteBlob(mapping, rawRemote)) {
+					// The sync will skip this file and list it with the same reason.
+					throw new Error(this.t(mapping.encryption.enabled ? 'planRemotePlaintext' : 'planRemoteEncrypted'));
+				}
 				decrypted = await this.openRemoteBlob(rawRemote, remoteRelPath, mapping, passphrase, tracked);
 			} else if (mapping.encryption.enabled && !isEncryptedEnvelope(rawRemote)) {
 				// The upload replaces a file from before encryption was turned on; show that content as is.
@@ -1384,7 +1433,7 @@ export class GitWeaveSyncEngine {
 				op.kind === 'pull-delete'
 					? ''
 					: mapping.transformProfile !== 'none' && remoteText
-						? transformMarkdownInbound(remoteText, this.transformOptions(mapping, op.path, context.linkScope))
+						? transformMarkdownInbound(remoteText, this.transformOptions(mapping, op.path, context.publishedPaths))
 						: remoteText;
 			return computeLineDiff(localText, effectiveRemote);
 		}
@@ -1457,6 +1506,11 @@ export class GitWeaveSyncEngine {
 			const provider = await this.deps.getProvider(target.accountId);
 			const passphrase = await this.resolveE2eePassphrase(mapping);
 
+			// Read once, before the plan: if the user renames the folder meanwhile, this run still means the old one.
+			const storedState = this.deps.getPersistedData().targetStates[target.id];
+			const targetStateBefore = this.usableTargetState(storedState, mapping);
+			const localFolderAtStart = storedState?.localFolder;
+
 			const ctx = await this.computeDryRun(mapping, target, {
 				stagedPaths: options.stagedPaths,
 				allowSecretsOverride: options.allowSecretsOverride,
@@ -1488,7 +1542,7 @@ export class GitWeaveSyncEngine {
 			if (plan.secretFindings.length > 0 && !options.allowSecretsOverride) {
 				await this.appendLog(
 					'warn',
-					`Blocked push due to ${plan.secretFindings.length} secret finding(s).`,
+					this.t('syncSecretBlocked', { count: plan.secretFindings.length }),
 					mapping.id,
 					target.id,
 				);
@@ -1525,8 +1579,6 @@ export class GitWeaveSyncEngine {
 			const actionableSummary = computePlanSummary(actionable);
 
 			const persistedStart = this.deps.getPersistedData();
-			const targetStateBefore = this.usableTargetState(persistedStart.targetStates[target.id], mapping);
-			const localFolderAtStart = persistedStart.targetStates[target.id]?.localFolder;
 			const effectiveBranchMode = options.overrideBranchMode ?? target.branchMode;
 			const targetBranch =
 				effectiveBranchMode === 'pull-request'
@@ -1725,7 +1777,7 @@ export class GitWeaveSyncEngine {
 				}
 				const transformed = transformMarkdownOutbound(
 					gate.transformedContent,
-					this.transformOptions(mapping, relPath, ctx.linkScope),
+					this.transformOptions(mapping, relPath, ctx.publishedPaths),
 				);
 				const bytes = utf8ToBytes(transformed.content);
 				return { pushBytes: bytes, pushPlainSha: await gitBlobSha1Hex(bytes) };
@@ -1854,7 +1906,7 @@ export class GitWeaveSyncEngine {
 								mapping.transformProfile !== 'none'
 									? transformMarkdownInbound(
 											decodedRemote,
-											this.transformOptions(mapping, op.path, ctx.linkScope),
+											this.transformOptions(mapping, op.path, ctx.publishedPaths),
 										)
 									: decodedRemote;
 							resolvedActions.set(op.path, {
@@ -1897,7 +1949,7 @@ export class GitWeaveSyncEngine {
 				if (!isBinary && remoteText && mapping.transformProfile !== 'none') {
 					remoteText = transformMarkdownInbound(
 						remoteText,
-						this.transformOptions(mapping, op.path, ctx.linkScope),
+						this.transformOptions(mapping, op.path, ctx.publishedPaths),
 					);
 				}
 				if (
@@ -1925,7 +1977,7 @@ export class GitWeaveSyncEngine {
 				const inboundText = (text: string): string =>
 					mapping.transformProfile === 'none'
 						? text
-						: transformMarkdownInbound(text, this.transformOptions(mapping, op.path, ctx.linkScope));
+						: transformMarkdownInbound(text, this.transformOptions(mapping, op.path, ctx.publishedPaths));
 				if (!isBinary && baseBlobSha) {
 					try {
 						const rawBase = await provider.readBlob(
@@ -1953,6 +2005,30 @@ export class GitWeaveSyncEngine {
 							baseText = inboundText(localBase);
 						}
 					}
+				}
+
+				if (
+					op.kind === 'conflict' &&
+					!isBinary &&
+					!baseUnavailable &&
+					baseBlobSha &&
+					localFile &&
+					isUntouchedSinceSync(localFile, trackedBase) &&
+					expandAssetEmbeds(localText, this.transformOptions(mapping, op.path)) === baseText
+				) {
+					// Nobody edited the note here and the last synced version has all of its text, so follow the host.
+					resolvedActions.set(
+						op.path,
+						remoteBytes
+							? {
+									kind: 'write-bytes',
+									localBytes: remoteText === decodedRemote ? remoteBytes : utf8ToBytes(remoteText),
+									pushBytes: null,
+									pushPlainSha: null,
+								}
+							: { kind: 'delete-both' },
+					);
+					continue;
 				}
 
 				if (op.kind === 'three-way-merge' && !isBinary && !baseUnavailable && localFile && remoteBytes) {
@@ -2014,7 +2090,7 @@ export class GitWeaveSyncEngine {
 			if (postMergeSecretFindings.length > 0) {
 				await this.appendLog(
 					'warn',
-					`Blocked push after merge/conflict resolution due to ${postMergeSecretFindings.length} secret finding(s).`,
+					this.t('syncSecretBlockedMerged', { count: postMergeSecretFindings.length }),
 					mapping.id,
 					target.id,
 				);
@@ -2074,6 +2150,7 @@ export class GitWeaveSyncEngine {
 			}
 
 			let draftBranchCommitSha: string | null = null;
+			const draftFiles: PassphraseProbe[] = [];
 			if (isPrMode) {
 				const draftTree = await provider.getBranchHeadTree(target.owner, target.repo, targetBranch);
 				draftBranchCommitSha = draftTree.commitSha;
@@ -2085,6 +2162,10 @@ export class GitWeaveSyncEngine {
 					for (const entry of draftTree.entries) {
 						existingTargetEntries.set(entry.path, entry.sha);
 						existingTargetModes.set(entry.path, entry.mode === '100755' ? '100755' : '100644');
+						const path = stripPrefix(entry.path, target.remotePath);
+						if (path && entry.mode !== '120000') {
+							draftFiles.push({ path, sha: entry.sha, size: entry.size, fullRemotePath: entry.path });
+						}
 					}
 				}
 			}
@@ -2493,7 +2574,7 @@ export class GitWeaveSyncEngine {
 									op.path,
 									resolution.localBytes,
 									mapping,
-									this.transformOptions(mapping, op.path, ctx.linkScope),
+									this.transformOptions(mapping, op.path, ctx.publishedPaths),
 								);
 								const prev = nextTrackedFiles[op.path];
 								if (
@@ -2753,13 +2834,18 @@ export class GitWeaveSyncEngine {
 				!passphraseProven &&
 				commitChanges.some((change) => change.content !== undefined)
 			) {
+				// Files on an open draft branch count too: they will end up in the repository.
+				const baseShas = new Set(Object.values(ctx.remoteByRelativePath).map((info) => info.sha));
 				await this.assertPassphraseMatchesRemote(
 					provider,
 					mapping,
 					target,
 					passphrase,
-					ctx,
-					targetStateBefore?.files ?? {},
+					[
+						...Object.entries(ctx.remoteByRelativePath).map(([path, info]) => ({ path, ...info })),
+						...draftFiles.filter((file) => !baseShas.has(file.sha) && !prevDraftFiles[file.path]),
+					],
+					{ ...(targetStateBefore?.files ?? {}), ...promotedBaselines },
 				);
 			}
 
@@ -2779,6 +2865,13 @@ export class GitWeaveSyncEngine {
 				ensureNotDisposed();
 				if (isMappingRemoved()) {
 					throw new Error(this.t('syncMappingRemoved', { mapping: mapping.label }));
+				}
+				if (provider.kind === 'forgejo') {
+					for (const change of commitChanges) {
+						if (change.operation === 'create' && change.mode === '100755') {
+							await this.appendLog('warn', this.t('logExecutableLost', { path: change.path }), mapping.id, target.id);
+						}
+					}
 				}
 				const commitRes = await provider.commitAtomicBatch({
 					owner: target.owner,
@@ -2870,6 +2963,7 @@ export class GitWeaveSyncEngine {
 			let snapshotDir: string | null = null;
 			let appliedPulls = 0;
 			const skippedMidSyncConflicts: string[] = [];
+			const deferredDownloads: string[] = [];
 
 			const hasLocalChangedMidSync = async (relPath: string, vaultPath: string): Promise<boolean> => {
 				const prepared = ctx.localPrepared[relPath];
@@ -2924,6 +3018,24 @@ export class GitWeaveSyncEngine {
 					}
 				};
 
+				/** Returns `null` once the host's request limit is reached; the next sync continues from there. */
+				const downloadOrDefer = async (
+					path: string,
+					info: { sha: string; fullRemotePath: string },
+				): Promise<Uint8Array | null> => {
+					if (deferredDownloads.length === 0) {
+						try {
+							return await provider.readBlob(target.owner, target.repo, info.sha, info.fullRemotePath);
+						} catch (error) {
+							if (!(error instanceof ForgeHttpError) || !error.isRateLimit) {
+								throw error;
+							}
+						}
+					}
+					deferredDownloads.push(path);
+					return null;
+				};
+
 				try {
 				for (const op of localMutationOps) {
 					ensureNotDisposed();
@@ -2931,7 +3043,7 @@ export class GitWeaveSyncEngine {
 						skippedMidSyncConflicts.push(op.path);
 						await this.appendLog(
 							'warn',
-							`Skipped applying "${op.path}" because the mapping or mapped folder "${mapping.localFolder}" was renamed or removed while sync was running.`,
+							this.t('logFolderMoved', { path: op.path, folder: mapping.localFolder }),
 							mapping.id,
 							target.id,
 						);
@@ -2944,7 +3056,7 @@ export class GitWeaveSyncEngine {
 							skippedMidSyncConflicts.push(op.path);
 							await this.appendLog(
 								'warn',
-								`Skipped applying "${op.path}" because local content or mapped folder changed while sync was running.`,
+								this.t('logLocalChanged', { path: op.path }),
 								mapping.id,
 								target.id,
 							);
@@ -2972,7 +3084,7 @@ export class GitWeaveSyncEngine {
 										op.path,
 										resolution.localBytes,
 										mapping,
-										this.transformOptions(mapping, op.path, ctx.linkScope),
+										this.transformOptions(mapping, op.path, ctx.publishedPaths),
 									);
 									nextTrackedFiles[op.path] = {
 										path: op.path,
@@ -2996,7 +3108,7 @@ export class GitWeaveSyncEngine {
 							skippedMidSyncConflicts.push(op.path);
 							await this.appendLog(
 								'warn',
-								`Skipped deleting "${op.path}" because local content or mapped folder changed while sync was running.`,
+								this.t('logLocalChanged', { path: op.path }),
 								mapping.id,
 								target.id,
 							);
@@ -3019,7 +3131,7 @@ export class GitWeaveSyncEngine {
 							skippedMidSyncConflicts.push(op.path);
 							await this.appendLog(
 								'warn',
-								`Skipped renaming "${op.previousPath}" to "${op.path}" because local content changed while sync was running.`,
+								this.t('logLocalChanged', { path: op.path }),
 								mapping.id,
 								target.id,
 							);
@@ -3028,12 +3140,10 @@ export class GitWeaveSyncEngine {
 						const renamedInfo = ctx.remoteByRelativePath[op.path];
 						if (mapping.encryption.enabled && renamedInfo) {
 							// The path is bound into the envelope: make sure the file is readable under its new name.
-							const renamedBytes = await provider.readBlob(
-								target.owner,
-								target.repo,
-								renamedInfo.sha,
-								renamedInfo.fullRemotePath,
-							);
+							const renamedBytes = await downloadOrDefer(op.path, renamedInfo);
+							if (renamedBytes === null) {
+								continue;
+							}
 							await this.openRemoteBlob(
 								renamedBytes,
 								op.path,
@@ -3056,12 +3166,10 @@ export class GitWeaveSyncEngine {
 								continue;
 							}
 							await flushWrittenHashes();
-							const rawBytes = await provider.readBlob(
-								target.owner,
-								target.repo,
-								remoteInfo.sha,
-								remoteInfo.fullRemotePath,
-							);
+							const rawBytes = await downloadOrDefer(op.path, remoteInfo);
+							if (rawBytes === null) {
+								continue;
+							}
 							let bytes = await this.openRemoteBlob(
 								rawBytes,
 								op.path,
@@ -3074,7 +3182,7 @@ export class GitWeaveSyncEngine {
 								if (decoded !== null) {
 									const reversed = transformMarkdownInbound(
 										decoded,
-										this.transformOptions(mapping, op.path, ctx.linkScope),
+										this.transformOptions(mapping, op.path, ctx.publishedPaths),
 									);
 									if (reversed !== decoded) {
 										bytes = utf8ToBytes(reversed);
@@ -3086,7 +3194,7 @@ export class GitWeaveSyncEngine {
 								skippedMidSyncConflicts.push(op.path);
 								await this.appendLog(
 									'warn',
-									`Skipped overwriting "${op.path}" because it was modified locally while downloading.`,
+									this.t('logLocalChanged', { path: op.path }),
 									mapping.id,
 									target.id,
 								);
@@ -3105,7 +3213,7 @@ export class GitWeaveSyncEngine {
 							op.path,
 							localAfterBytes,
 							mapping,
-							this.transformOptions(mapping, op.path, ctx.linkScope),
+							this.transformOptions(mapping, op.path, ctx.publishedPaths),
 						);
 						nextTrackedFiles[op.path] = {
 							path: op.path,
@@ -3124,7 +3232,7 @@ export class GitWeaveSyncEngine {
 						skippedMidSyncConflicts.push(op.path);
 						await this.appendLog(
 							'warn',
-							`Skipped overwriting "${op.path}" because it was modified locally during sync.`,
+							this.t('logLocalChanged', { path: op.path }),
 							mapping.id,
 							target.id,
 						);
@@ -3134,7 +3242,10 @@ export class GitWeaveSyncEngine {
 					const remoteInfo = ctx.remoteByRelativePath[op.path];
 					if (!remoteInfo) continue;
 					await flushWrittenHashes();
-					const rawBytes = await provider.readBlob(target.owner, target.repo, remoteInfo.sha, remoteInfo.fullRemotePath);
+					const rawBytes = await downloadOrDefer(op.path, remoteInfo);
+					if (rawBytes === null) {
+						continue;
+					}
 					if (!targetStateBefore?.files[op.path] && this.isHeldRemoteBlob(mapping, rawBytes)) {
 						heldRemoteFiles.set(op.path, this.heldRemoteKey(mapping, remoteInfo.sha));
 						continue;
@@ -3145,7 +3256,7 @@ export class GitWeaveSyncEngine {
 						if (decoded !== null) {
 							const reversed = transformMarkdownInbound(
 								decoded,
-								this.transformOptions(mapping, op.path, ctx.linkScope),
+								this.transformOptions(mapping, op.path, ctx.publishedPaths),
 							);
 							if (reversed !== decoded) {
 								bytes = utf8ToBytes(reversed);
@@ -3158,7 +3269,7 @@ export class GitWeaveSyncEngine {
 						skippedMidSyncConflicts.push(op.path);
 						await this.appendLog(
 							'warn',
-							`Skipped overwriting "${op.path}" because it was modified locally while downloading.`,
+							this.t('logLocalChanged', { path: op.path }),
 							mapping.id,
 							target.id,
 						);
@@ -3173,7 +3284,7 @@ export class GitWeaveSyncEngine {
 						op.path,
 						bytes,
 						mapping,
-						this.transformOptions(mapping, op.path, ctx.linkScope),
+						this.transformOptions(mapping, op.path, ctx.publishedPaths),
 					);
 					nextTrackedFiles[op.path] = {
 						path: op.path,
@@ -3194,7 +3305,7 @@ export class GitWeaveSyncEngine {
 			}
 
 			// Record deterministic Git blob SHAs from the exact committed payloads (avoids branch-head race).
-			const skippedMidSyncSet = new Set(skippedMidSyncConflicts);
+			const skippedMidSyncSet = new Set([...skippedMidSyncConflicts, ...deferredDownloads]);
 			const pulledReplacedPaths = new Set<string>();
 			for (const op of localMutationOps) {
 				if (skippedMidSyncSet.has(op.path)) {
@@ -3282,7 +3393,9 @@ export class GitWeaveSyncEngine {
 				try {
 					await this.appendLog(
 						'warn',
-						`Backup cleanup failed: ${pruneError instanceof Error ? pruneError.message : String(pruneError)}`,
+						this.t('logBackupCleanup', {
+							error: pruneError instanceof Error ? pruneError.message : String(pruneError),
+						}),
 						mapping.id,
 						target.id,
 					);
@@ -3291,7 +3404,7 @@ export class GitWeaveSyncEngine {
 				}
 			}
 
-			const summaryMsg = withHeldNotice(
+			const doneMsg = withHeldNotice(
 				this.t(skippedMidSyncConflicts.length > 0 ? 'syncDoneWithSkips' : 'syncDone', {
 					repo: `${target.owner}/${target.repo}`,
 					pushed: commitChanges.length,
@@ -3300,6 +3413,10 @@ export class GitWeaveSyncEngine {
 					skipped: skippedMidSyncConflicts.length,
 				}),
 			);
+			const summaryMsg =
+				deferredDownloads.length > 0
+					? this.t('syncDownloadsDeferred', { message: doneMsg, count: deferredDownloads.length })
+					: doneMsg;
 			try {
 				await this.appendLog('info', summaryMsg, mapping.id, target.id);
 			} catch {
@@ -3359,7 +3476,7 @@ export class GitWeaveSyncEngine {
 						rollbackSkippedMsg = `Mapped folder "${mapping.localFolder}" was moved or deleted during sync`;
 						await this.appendLog(
 							'warn',
-							`Automatic rollback skipped for snapshot "${journal.snapshotDir}": ${rollbackSkippedMsg}.`,
+							this.t('logRestoreSkipped', { backup: journal.snapshotDir, folder: mapping.localFolder }),
 							mapping.id,
 							target.id,
 						);
@@ -3376,7 +3493,7 @@ export class GitWeaveSyncEngine {
 								rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
 							await this.appendLog(
 								'error',
-								`Rollback failed for snapshot "${journal.snapshotDir}": ${rollbackErrorMsg}`,
+								this.t('logRestoreFailed', { backup: journal.snapshotDir, error: rollbackErrorMsg }),
 								mapping.id,
 								target.id,
 							);
@@ -3473,7 +3590,7 @@ export class GitWeaveSyncEngine {
 					};
 					await this.appendLog(
 						'warn',
-						`Skipped journal snapshot restore "${active.snapshotDir}" because mapped folder "${mapping.localFolder}" no longer exists.`,
+						this.t('logRestoreSkipped', { backup: active.snapshotDir, folder: mapping.localFolder }),
 						active.mappingId,
 						active.targetId,
 					);
@@ -3493,7 +3610,7 @@ export class GitWeaveSyncEngine {
 						failure = { message: msg, snapshotDir: active.snapshotDir };
 						await this.appendLog(
 							'error',
-							`Journal snapshot restore failed for "${active.snapshotDir}": ${msg}`,
+							this.t('logRestoreFailed', { backup: active.snapshotDir, error: msg }),
 							active.mappingId,
 							active.targetId,
 						);
@@ -3516,7 +3633,10 @@ export class GitWeaveSyncEngine {
 		});
 		await this.appendLog(
 			'warn',
-			`Crash journal recovery: ${recovery.action} (${restoredFiles} file(s) restored).`,
+			this.t('noticeRecovered', {
+				action: this.t(RECOVERY_ACTION_KEYS[recovery.action]),
+				count: restoredFiles,
+			}),
 			active.mappingId,
 			active.targetId,
 		);
@@ -3558,19 +3678,18 @@ export class GitWeaveSyncEngine {
 			throw new Error(this.t('historyRevisionEncrypted', { mapping: mapping.label }));
 		}
 		// Revisions from before encryption was turned on are plaintext.
-		let bytes = isEncryptedEnvelope(rawBytes)
-			? await this.decryptRemoteBlobStrict(rawBytes, relPath, mapping, passphrase)
-			: rawBytes;
+		let bytes = rawBytes;
+		if (isEncryptedEnvelope(rawBytes)) {
+			try {
+				bytes = await this.decryptRemoteBlobStrict(rawBytes, relPath, mapping, passphrase);
+			} catch {
+				throw new Error(this.t('historyRevisionEncrypted', { mapping: mapping.label }));
+			}
+		}
 		if (mapping.transformProfile !== 'none') {
 			const decoded = tryDecodeStrictUtf8Text(bytes);
 			if (decoded !== null) {
-				const mappedPaths = this.deps.vault
-					.listFilesUnder(mapping.localFolder)
-					.map((entry) => stripPrefix(entry.path, mapping.localFolder) ?? '');
-				const reversed = transformMarkdownInbound(
-					decoded,
-					this.transformOptions(mapping, relPath, buildLinkScope(mappedPaths)),
-				);
+				const reversed = transformMarkdownInbound(decoded, this.transformOptions(mapping, relPath));
 				if (reversed !== decoded) {
 					bytes = utf8ToBytes(reversed);
 				}

@@ -21,7 +21,7 @@ export interface GitWeaveSettingsPluginHost {
 	updateSettings(patch: Partial<GitWeaveSettings>): Promise<void>;
 	saveAccount(account: ProviderAccount, tokenInput: string): Promise<void>;
 	deleteAccount(accountId: string): Promise<void>;
-	saveMapping(mapping: FolderMapping, e2eePassphraseInput: string): Promise<void>;
+	saveMapping(mapping: FolderMapping, e2eePassphraseInput: string, openedFrom?: FolderMapping): Promise<void>;
 	deleteMapping(mappingId: string): Promise<void>;
 	reorderMappings(oldIndex: number, newIndex: number): Promise<void>;
 	openSourceControlView(): Promise<void>;
@@ -168,7 +168,7 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 						accounts: settings.accounts,
 						existing: mapping,
 						onSave: async (updated, passphrase) => {
-							await this.host.saveMapping(updated, passphrase);
+							await this.host.saveMapping(updated, passphrase, mapping);
 							this.update();
 						},
 					}).open();

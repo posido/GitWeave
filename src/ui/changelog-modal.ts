@@ -1,7 +1,7 @@
 import { Modal, Notice, Setting, type App } from 'obsidian';
 import type { FolderMapping, LocalePreference } from '../types';
 import { translate } from '../i18n';
-import { readFocusKey, restoreFocus } from './focus';
+import { readFocusKey, rerenderAfterSubmit, restoreFocus } from './focus';
 
 export interface ChangelogModalOptions {
 	app: App;
@@ -122,8 +122,7 @@ export class ChangelogModal extends Modal {
 					this.busy = false;
 					new Notice(error instanceof Error ? error.message : String(error));
 					if (!this.isClosed) {
-						this.onOpen();
-						restoreFocus(this.contentEl, 'submit');
+						rerenderAfterSubmit(this.contentEl, () => this.onOpen());
 					}
 				});
 		});

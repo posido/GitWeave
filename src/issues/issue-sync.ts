@@ -43,6 +43,8 @@ export interface IssueSyncSummary {
 	firstStateError?: string;
 	/** Notes left alone because `issue_state` is neither open nor closed. */
 	unknownStatePaths?: string[];
+	/** Notes of issues that no longer exist on the host. */
+	missingIssuePaths?: string[];
 }
 
 function slugifySegment(raw: string, maxLen: number, fallback: string): string {
@@ -415,22 +417,22 @@ export async function syncRepositoryIssues(params: {
 	ensureNotDisposed();
 	const truncated = issuePage.truncated;
 	const remoteIssues = [...issuePage.issues];
-	if (!params.includeClosed && !truncated) {
-		// Notes that are open on both sides but missing from the open list were closed on the host.
-		const listedNumbers = new Set(remoteIssues.map((issue) => issue.number));
-		const possiblyClosed = Array.from(existingByNumber.entries())
-			.filter(
-				([issueNumber, note]) =>
-					!listedNumbers.has(issueNumber) && note.parsed.state === 'open' && note.parsed.remoteState === 'open',
-			)
-			.map(([issueNumber]) => issueNumber)
-			.slice(0, MAX_ISSUES_PER_SYNC);
-		for (const issueNumber of possiblyClosed) {
-			const issue = await params.provider.getIssue(params.target.owner, params.target.repo, issueNumber);
-			ensureNotDisposed();
-			if (issue?.number === issueNumber) {
-				remoteIssues.push(issue);
-			}
+	// Notes that are open on both sides but not in the list may belong to issues closed on the host.
+	const listedNumbers = new Set(remoteIssues.map((issue) => issue.number));
+	const unlistedOpenNotes = Array.from(existingByNumber.entries())
+		.filter(
+			([issueNumber, note]) =>
+				!listedNumbers.has(issueNumber) && note.parsed.state === 'open' && note.parsed.remoteState === 'open',
+		)
+		.slice(0, MAX_ISSUES_PER_SYNC);
+	const missingIssuePaths: string[] = [];
+	for (const [issueNumber, note] of unlistedOpenNotes) {
+		const issue = await params.provider.getIssue(params.target.owner, params.target.repo, issueNumber);
+		ensureNotDisposed();
+		if (issue?.number === issueNumber) {
+			remoteIssues.push(issue);
+		} else {
+			missingIssuePaths.push(note.path);
 		}
 	}
 	const unknownStatePaths = Array.from(existingByNumber.values())
@@ -751,5 +753,6 @@ export async function syncRepositoryIssues(params: {
 		folderPath,
 		...(failedStates > 0 ? { failedStates, firstStateError } : {}),
 		...(unknownStatePaths.length > 0 ? { unknownStatePaths } : {}),
+		...(missingIssuePaths.length > 0 ? { missingIssuePaths } : {}),
 	};
 }

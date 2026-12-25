@@ -34,13 +34,36 @@ export interface HttpResponse<T = unknown> {
 export class ForgeHttpError extends Error {
 	readonly status: number;
 	readonly endpoint: string;
+	/** The host refuses requests for a while because there were too many. */
+	readonly isRateLimit: boolean;
 
-	constructor(status: number, endpoint: string, message: string) {
+	constructor(status: number, endpoint: string, message: string, isRateLimit = false) {
 		super(message);
 		this.name = 'ForgeHttpError';
 		this.status = status;
 		this.endpoint = endpoint;
+		this.isRateLimit = isRateLimit;
 	}
+}
+
+/** GitHub reports its limits as 403 or 429, the other hosts as 429. */
+function describeRateLimit(response: RequestUrlResponse): string | null {
+	const header = (name: string): number =>
+		Number.parseInt(getHeaderCaseInsensitive(response.headers, name) ?? '', 10);
+	const retryAfterSeconds = header('retry-after');
+	const isLimited =
+		response.status === 429 ||
+		(response.status === 403 &&
+			(retryAfterSeconds > 0 ||
+				header('x-ratelimit-remaining') === 0 ||
+				/rate limit/i.test(response.text || '')));
+	if (!isLimited) {
+		return null;
+	}
+	const resetSeconds = header('x-ratelimit-reset') - Date.now() / 1000;
+	const waitSeconds = retryAfterSeconds > 0 ? retryAfterSeconds : resetSeconds;
+	const wait = waitSeconds > 0 ? `in about ${Math.ceil(waitSeconds / 60)} minute(s)` : 'later';
+	return `The host's request limit is reached (HTTP ${response.status}). Try again ${wait}.`;
 }
 
 const RETRYABLE_GET_STATUSES = new Set([429, 502, 503, 504]);
@@ -194,6 +217,10 @@ export class ForgeHttpClient {
 			}
 
 			const ok = (response.status >= 200 && response.status < 300) || allowStatuses.has(response.status);
+			const rateLimit = ok ? null : describeRateLimit(response);
+			if (rateLimit !== null) {
+				throw new ForgeHttpError(response.status, normalizedPath, rateLimit, true);
+			}
 			if (!ok) {
 				// Scrub full body before slicing so a token straddling index 300 cannot leak its prefix.
 				const scrubbedFull = scrubSecretsFromText(response.text || '', this.token);

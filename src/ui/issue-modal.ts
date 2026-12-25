@@ -3,7 +3,7 @@ import type { FolderMapping, LocalePreference } from '../types';
 import { translate } from '../i18n';
 import type { IssueSyncSummary } from '../issues/issue-sync';
 import type { RemoteIssue } from '../providers/provider';
-import { readFocusKey, restoreFocus } from './focus';
+import { readFocusKey, rerenderAfterSubmit, restoreFocus } from './focus';
 
 export interface CreateIssueModalOptions {
 	app: App;
@@ -187,8 +187,7 @@ export class CreateIssueModal extends Modal {
 					this.busy = false;
 					new Notice(error instanceof Error ? error.message : String(error));
 					if (!this.isClosed) {
-						this.onOpen();
-						restoreFocus(this.contentEl, 'submit');
+						rerenderAfterSubmit(this.contentEl, () => this.onOpen());
 					}
 				});
 		});
@@ -313,6 +312,13 @@ export class SyncIssuesModal extends Modal {
 							path: unknownStatePaths[0] ?? '',
 						});
 					}
+					const missingIssuePaths = summary.missingIssuePaths ?? [];
+					if (missingIssuePaths.length > 0) {
+						noticeText += translate(locale, 'issueMissingSuffix', {
+							count: missingIssuePaths.length,
+							path: missingIssuePaths[0] ?? '',
+						});
+					}
 					if (summary.truncated) {
 						noticeText += translate(locale, 'issueTruncatedSuffix');
 					}
@@ -333,8 +339,7 @@ export class SyncIssuesModal extends Modal {
 					this.busy = false;
 					new Notice(error instanceof Error ? error.message : String(error));
 					if (!this.isClosed) {
-						this.onOpen();
-						restoreFocus(this.contentEl, 'submit');
+						rerenderAfterSubmit(this.contentEl, () => this.onOpen());
 					}
 				});
 		});

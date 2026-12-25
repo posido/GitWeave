@@ -607,15 +607,6 @@ export class ForgejoProvider implements GitForgeProvider {
 			}
 		}
 
-		for (const change of params.changes) {
-			// Updates and renames keep the mode of the existing file.
-			if (change.operation === 'create' && change.mode === '100755') {
-				throw new Error(
-					`Forgejo REST API does not support setting executable mode (100755) on create for "${change.path}". Sync executable files via GitHub, GitLab, or git CLI.`,
-				);
-			}
-		}
-
 		const files = params.changes.map((change) => {
 			if (change.operation === 'delete') {
 				return {

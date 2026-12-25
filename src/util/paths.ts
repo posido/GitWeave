@@ -327,24 +327,30 @@ export function isPathExcluded(
 	if (isHardExcludedPath(filePath, configDir)) {
 		return true;
 	}
-	const rules: Array<{ pattern: string; excludes: boolean }> = [];
+	const rules: Array<{ pattern: string; excludes: boolean; namesPath: boolean }> = [];
 	for (const rawLine of patterns) {
 		const trimmed = rawLine.trim();
 		if (!trimmed || trimmed.startsWith('#')) {
 			continue;
 		}
 		if (trimmed.startsWith('!')) {
-			rules.push({ pattern: trimmed.slice(1).trim(), excludes: false });
+			const pattern = trimmed.slice(1).trim();
+			rules.push({ pattern, excludes: false, namesPath: pattern.replace(/\/+$/, '').includes('/') });
 		} else {
 			// Unescape leading \# or \! literal filename prefixes per gitignore rules.
-			rules.push({ pattern: /^\\[#!]/.test(trimmed) ? trimmed.slice(1) : trimmed, excludes: true });
+			rules.push({ pattern: /^\\[#!]/.test(trimmed) ? trimmed.slice(1) : trimmed, excludes: true, namesPath: true });
 		}
 	}
 	const segments = normalizePosixPath(filePath).split('/');
 	let excluded = false;
 	for (let depth = 1; depth <= segments.length; depth += 1) {
 		const level = segments.slice(0, depth);
+		const isParentExcluded = excluded;
 		for (const rule of rules) {
+			// Inside an excluded folder only a rule with its path counts: `!*.md` must not open `Private/`.
+			if (isParentExcluded && !rule.namesPath) {
+				continue;
+			}
 			if (rule.excludes !== excluded && matchesGlobExactly(level, depth < segments.length, rule.pattern)) {
 				excluded = rule.excludes;
 			}

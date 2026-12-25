@@ -4,7 +4,7 @@ import { translate } from '../i18n';
 import { createForgeProvider } from '../providers/factory';
 import { validateApiBaseUrl } from '../providers/http';
 import { getDefaultApiBaseUrl } from '../util/settings-healer';
-import { readFocusKey, restoreFocus } from './focus';
+import { readFocusKey, rerenderAfterSubmit, restoreFocus } from './focus';
 
 export interface AccountModalOptions {
 	app: App;
@@ -220,8 +220,7 @@ export class AccountModal extends Modal {
 					this.saving = false;
 					new Notice(error instanceof Error ? error.message : String(error));
 					if (!this.isClosed) {
-						this.onOpen();
-						restoreFocus(this.contentEl, 'submit');
+						rerenderAfterSubmit(this.contentEl, () => this.onOpen());
 					}
 				});
 		});

@@ -6,7 +6,7 @@ GitWeave syncs Obsidian vaults with GitHub, GitLab, and Forgejo or Gitea over HT
 
 Create a remote repository from inside the folder mapping modal. GitWeave enables private visibility by default on GitHub, GitLab, and Forgejo or Gitea.
 
-Switching to public visibility displays a danger warning before creation. The repository picker also tags every discovered repository as `[Private]` or `[Public]`.
+Switching to public visibility displays a danger warning before creation. The repository picker also tags every discovered repository as `[Private]` or `[Not private]`.
 
 Every new folder mapping turns on the **Require private repository** safety lock by default. Before outbound sync runs, GitWeave checks repository visibility over the host API.
 
@@ -26,17 +26,19 @@ In the sidebar Source Control view, switch between targets to inspect diffs, sta
 
 Sync your entire vault or isolate individual subfolders with separate schedules, transform profiles, privacy rules, and encryption settings.
 
-Store per-folder exclude rules in `gitweave.ignore`. As in gitignore, a rule that matches a folder also excludes everything inside it. Moving or renaming a mapped folder inside Obsidian updates the mapping path automatically.
+Store per-folder exclude rules in `gitweave.ignore`. As in gitignore, a rule that matches a folder also excludes everything inside it, and a rule such as `!*.md` does not reopen an excluded folder. To make an exception inside one, name its path, for example `!Private/public.md`. Moving or renaming a mapped folder inside Obsidian updates the mapping path automatically.
 
 ## Atomic single-commit sync and rename detection
 
 GitWeave batches creates, updates, renames, and deletes into one remote commit per sync run:
 
-- GitHub uses the Git Data API (blobs, trees, commits, and refs).
+- GitHub uses the Git Data API (blobs, trees, commits, and refs). The first sync to an empty repository creates one extra commit.
 - GitLab uses the Commits API with multi-action batches including native `move` actions.
 - Forgejo and Gitea use the batch contents endpoint. Servers older than 1.20 do not have it and get one commit per file instead.
 
 Matching blob SHA-1 hashes detect local and remote file renames instead of losing history through delete-and-create pairs. Encrypted mappings upload a renamed file as a delete and a create, because the path is part of the encryption.
+
+Hosts limit how many requests an account may send, GitHub for example to 5,000 per hour. Text files up to 512 KB travel to GitHub in batches, while images, encrypted files, and every download take one request each. If a download reaches the limit, GitWeave keeps the files it already has and continues with the next sync. If an upload reaches it, nothing is committed. For a very large encrypted vault, start with one folder at a time.
 
 ## Pre-push secret guard and privacy gate
 
@@ -72,6 +74,8 @@ GitWeave displays a **Verified** badge in note history when the Git host verifie
 
 Enable **Require verified commit signatures on pull** per mapping to block pulls when any newly pulled commit lacks a verified signature (`UNVERIFIED_COMMIT`).
 
+Hosts usually do not sign commits that GitWeave creates with an access token. Do not use the signature check or the author list on a device that pulls commits from GitWeave on your other devices.
+
 Optionally list **Trusted commit authors** per mapping. GitWeave checks every commit in the remote comparison range and requires a cryptographically verified commit signature. Both the author login and the committer login must match the allowlist, and on GitHub, GitWeave also accepts the `web-flow` committer that GitHub uses for commits made in its web interface. Unverified, unlisted, diverged, or truncated histories abort the pull (`UNTRUSTED_COMMIT_AUTHOR`). This allowlist applies to GitHub and Forgejo or Gitea targets because GitLab's commit API does not expose verified account usernames.
 
 ## Draft branch and pull or merge request workflow
@@ -84,7 +88,7 @@ GitWeave commits changes to a working branch named after the mapping (for exampl
 
 Run **GitWeave: Share current note as private gist or snippet** on any active note. GitWeave runs the privacy gate, converts wikilinks to GitHub CommonMark, and runs the secret guard first.
 
-Create a Secret Gist on GitHub or a Private Snippet on GitLab by default. Anyone with a GitHub Secret Gist URL can read it, whereas GitLab Private Snippets require login.
+Create a Secret Gist on GitHub or a Private Snippet on GitLab by default. Anyone with a GitHub Secret Gist URL can read it, whereas only your own GitLab account can see a Private Snippet.
 
 GitWeave stores `gitweave_share_id`, `gitweave_share_account`, `gitweave_share_filename`, and `gitweave_share_url` in frontmatter via `processFrontMatter`.
 
@@ -110,7 +114,7 @@ Run **GitWeave: Create repository issue from current note** to file an issue dir
 
 ## Smart large-file tracker and ignore assistant
 
-Files larger than the **Maximum file size (MB)** limit stay out of sync batches. They appear under **Skipped large files** in Source Control and dry-run previews.
+Files larger than the **Maximum file size (MB)** limit stay out of sync batches. They appear under **Skipped large files** in Source Control and dry-run previews. GitWeave does not download larger remote files either and lists them as not synced. GitLab does not report file sizes in its file list, so this does not apply to downloads from GitLab.
 
 Click **Ignore...** on any oversized file to open a one-click assistant. Append an exact path, extension glob (`**/*.ext`), or folder glob (`folder/**`) to `gitweave.ignore` without duplicating rules.
 
@@ -140,7 +144,7 @@ Keep native Obsidian wikilinks, embeds, and callouts locally while transforming 
 - GitHub CommonMark rewrites wikilinks and callouts for clean rendering on GitHub, GitLab, and Forgejo.
 - Static site publishing rewrites links and embeds for Quartz and Astro workflows.
 
-Both active transform profiles resolve links the way Obsidian does. A bare attachment name that matches no synced file in the mapped folder points to your configured asset folder. GitWeave renders links when it uploads a note, so moving a link target updates the published link the next time you edit the note.
+Both active transform profiles resolve links the way Obsidian does. A bare attachment name that matches no synced file in the mapped folder points to your configured asset folder. GitWeave renders links when it uploads a note, so moving a link target updates the published link the next time you edit the note. Image embeds from the asset folder arrive on other devices with their full vault path.
 
 ## Bilingual interface and Scorecard compliance
 

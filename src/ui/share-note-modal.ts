@@ -2,7 +2,7 @@ import { Modal, Notice, Setting, type App } from 'obsidian';
 import type { LocalePreference, ProviderAccount } from '../types';
 import { translate } from '../i18n';
 import type { NoteShareResult } from '../providers/provider';
-import { readFocusKey, restoreFocus } from './focus';
+import { readFocusKey, rerenderAfterSubmit, restoreFocus } from './focus';
 
 export interface ShareNoteModalOptions {
 	app: App;
@@ -179,16 +179,14 @@ export class ShareNoteModal extends Modal {
 						}),
 					);
 					if (!this.isClosed) {
-						this.onOpen();
-						restoreFocus(this.contentEl, 'submit');
+						rerenderAfterSubmit(this.contentEl, () => this.onOpen());
 					}
 				})
 				.catch((error: unknown) => {
 					this.busy = false;
 					new Notice(error instanceof Error ? error.message : String(error));
 					if (!this.isClosed) {
-						this.onOpen();
-						restoreFocus(this.contentEl, 'submit');
+						rerenderAfterSubmit(this.contentEl, () => this.onOpen());
 					}
 				});
 		});

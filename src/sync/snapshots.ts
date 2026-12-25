@@ -426,6 +426,7 @@ export async function restoreSnapshot(
 	let restored = 0;
 	// Created files go first: a file renamed only in case would block its old name on most file systems.
 	// Remove newly created/renamed targets ONLY when contained inside `localFolder`, recorded by GitWeave, and unmodified.
+	let firstTrashError: Error | undefined;
 	for (const rawTarget of createdTargets) {
 		ensureNotDisposed();
 		const relPath = sanitizeContainedRelativePath(rawTarget);
@@ -443,8 +444,13 @@ export async function restoreSnapshot(
 			continue;
 		}
 		ensureNotDisposed();
-		await vault.trashFile(destPath);
-		restored += 1;
+		try {
+			await vault.trashFile(destPath);
+			restored += 1;
+		} catch (error) {
+			// For example a file that is open in another program. The backups matter more, so continue with them.
+			firstTrashError ??= error instanceof Error ? error : new Error(String(error));
+		}
 	}
 
 	for (const entry of backupFiles) {
@@ -488,6 +494,9 @@ export async function restoreSnapshot(
 		restored += 1;
 	}
 
+	if (firstTrashError !== undefined) {
+		throw firstTrashError;
+	}
 	return restored;
 }
 

@@ -2922,7 +2922,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 		expect(rbRes.message).toContain('Disk locked during rollback');
 		expect(rbRes.message).toContain(BACKUP_ROOT_DIR);
 		expect(
-			rbData.recentLogs.some((l) => l.level === 'error' && l.message.includes('Rollback failed for snapshot')),
+			rbData.recentLogs.some((l) => l.level === 'error' && l.message.includes('Restoring from')),
 		).toBe(true);
 	});
 
@@ -3834,7 +3834,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 			expect(syncRes.status).toBe('synced');
 			expect(syncRes.commitSha).toBeTruthy();
 			expect(syncRes.appliedPushes).toBe(1);
-			expect(d.recentLogs.some((l) => l.level === 'warn' && l.message.includes('Backup cleanup failed'))).toBe(
+			expect(d.recentLogs.some((l) => l.level === 'warn' && l.message.includes('Old backups could not be removed'))).toBe(
 				true,
 			);
 		}
@@ -4051,7 +4051,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 			expect(v.folderExists('Notes')).toBe(false);
 			expect(v.fileExists('Notes/Note1.md')).toBe(false);
 			expect(d.activeJournal).toBeNull();
-			expect(d.recentLogs.some((l) => l.level === 'error' && l.message.includes('Journal snapshot restore failed'))).toBe(
+			expect(d.recentLogs.some((l) => l.level === 'error' && l.message.includes('Restoring from'))).toBe(
 				true,
 			);
 		}
@@ -4594,7 +4594,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 				const first = await eng.executeSync(mapping, target);
 				expect(first.status).toBe('synced');
 				expect(bytesToUtf8(await v.readBinary('Notes/plain.md'))).toBe(crlfPlain);
-				expect(bytesToUtf8(await v.readBinary('Notes/linked.md'))).toBe('# Assets\r\n![[logo.png]]\r\n');
+				expect(bytesToUtf8(await v.readBinary('Notes/linked.md'))).toBe('# Assets\r\n![[Notes/assets/logo.png]]\r\n');
 
 				const secondDry = await eng.computeDryRun(mapping, target);
 				expect(secondDry.plan.operations.find((o) => o.path === 'plain.md')?.kind).toBe('unchanged');
@@ -4734,7 +4734,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 			const local = bytesToUtf8(await v.readBinary('Notes/diagrams.md'));
 			expect(local).toContain('![Architecture](assets/sub/a.png)');
 			expect(local).toContain('![Custom](assets/b.png)');
-			expect(local).toContain('![[c.png]]');
+			expect(local).toMatch(/!\[\[(?:Notes\/)?assets\/c\.png\]\]/);
 
 			// Next sync must be clean unchanged with zero spurious push-update
 			const nextDry = await eng.computeDryRun(mapping, target);
@@ -6711,7 +6711,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 				noteRelativePath: 'notes/test.md',
 				assetRemoteDir: 'assets',
 			});
-			expect(pdfBack).toBe('See ![[doc.pdf#page=2]].');
+			expect(pdfBack).toBe('See ![[assets/doc.pdf#page=2]].');
 
 			expect(de.transformQuartz).toBe('Veröffentlichung als statische Website (Links und Assets)');
 		}
@@ -6891,7 +6891,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 				noteRelativePath: 'notes/page.md',
 				assetRemoteDir: 'assets',
 			});
-			expect(back).toBe('![[image (1).png]]');
+			expect(back).toBe('![[assets/image (1).png]]');
 		}
 
 		// 39A2-F2: one-way push-only and pull-only disclose one-sided overwrites while keeping unmodified inbound-transformed notes clean
@@ -11425,14 +11425,14 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 				noteRelativePath: 'assets/index.md',
 				assetRemoteDir: 'assets',
 			});
-			expect(insideAssets).toBe('![[logo.png]] and ![[doc.pdf#page=2]]');
+			expect(insideAssets).toBe('![[assets/logo.png]] and ![[assets/doc.pdf#page=2]]');
 
 			const nestedFrag = transformMarkdownInbound('![doc.pdf#page=3](../assets/doc.pdf#page=3)', {
 				profile: 'quartz-astro',
 				noteRelativePath: 'blog/post.md',
 				assetRemoteDir: 'assets',
 			});
-			expect(nestedFrag).toBe('![[doc.pdf#page=3]]');
+			expect(nestedFrag).toBe('![[assets/doc.pdf#page=3]]');
 
 			const keepCustom = transformMarkdownInbound('![Custom](../assets/logo.png) ![Sub](../assets/sub/a.png)', {
 				profile: 'github-commonmark',
@@ -12274,10 +12274,10 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 					createBranchIfMissing: false,
 					baseCommitSha: 'b1',
 					baseTreeSha: 'b1',
-					message: 'exec fail closed',
+					message: 'exec bit is dropped, the file is still sent',
 					changes: [{ operation: 'create', path: 'run.sh', content: utf8ToBytes('#!/bin/sh\n'), mode: '100755' }],
 				}),
-			).rejects.toThrow(/100755/);
+			).rejects.toThrow(/branch not found/);
 			await expect(
 				fj.commitAtomicBatch({
 					owner: 'o',

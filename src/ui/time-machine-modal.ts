@@ -4,6 +4,7 @@ import { formatLocalDate, formatLocalDateTime, translate } from '../i18n';
 import { computeLineDiff } from '../merge/diff';
 import type { FileCommitEntry } from '../providers/provider';
 import { BACKUP_ROOT_DIR } from '../sync/snapshots';
+import { refocusIfFree } from './focus';
 
 export interface TimeMachineModalOptions {
 	app: App;
@@ -123,6 +124,7 @@ export class TimeMachineModal extends Modal {
 										this.restoreInFlight = false;
 										restoreBtn.disabled = false;
 										copyBtn.disabled = false;
+										refocusIfFree(false, restoreBtn);
 									});
 							});
 
@@ -152,6 +154,7 @@ export class TimeMachineModal extends Modal {
 										this.restoreInFlight = false;
 										restoreBtn.disabled = false;
 										copyBtn.disabled = false;
+										refocusIfFree(false, copyBtn);
 									});
 							});
 

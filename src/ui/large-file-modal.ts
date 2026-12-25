@@ -2,6 +2,7 @@ import { Modal, Notice, type App } from 'obsidian';
 import type { LocalePreference, OversizedFileEntry } from '../types';
 import { translate } from '../i18n';
 import { getParentDirectory } from '../util/paths';
+import { refocusIfFree } from './focus';
 
 export interface LargeFileModalOptions {
 	app: App;
@@ -45,7 +46,7 @@ export class LargeFileModal extends Modal {
 		});
 
 		const buttons: HTMLButtonElement[] = [];
-		const applyPattern = (pattern: string): void => {
+		const applyPattern = (pattern: string, pressed: HTMLButtonElement): void => {
 			if (this.busy) {
 				return;
 			}
@@ -71,6 +72,7 @@ export class LargeFileModal extends Modal {
 					for (const btn of buttons) {
 						btn.disabled = false;
 					}
+					refocusIfFree(false, pressed);
 					new Notice(error instanceof Error ? error.message : String(error));
 				});
 		};
@@ -82,7 +84,7 @@ export class LargeFileModal extends Modal {
 			text: `${translate(locale, 'largeFileIgnoreExact')} (${file.path})`,
 		});
 		buttons.push(exactBtn);
-		exactBtn.addEventListener('click', () => applyPattern(exactPattern));
+		exactBtn.addEventListener('click', () => applyPattern(exactPattern, exactBtn));
 
 		if (file.extension) {
 			const extPattern = `**/*.${file.extension}`;
@@ -90,7 +92,7 @@ export class LargeFileModal extends Modal {
 				text: translate(locale, 'largeFileIgnoreExt', { ext: file.extension }),
 			});
 			buttons.push(extBtn);
-			extBtn.addEventListener('click', () => applyPattern(extPattern));
+			extBtn.addEventListener('click', () => applyPattern(extPattern, extBtn));
 		}
 
 		const parentDir = getParentDirectory(file.path);
@@ -100,7 +102,7 @@ export class LargeFileModal extends Modal {
 				text: translate(locale, 'largeFileIgnoreFolder', { folder: parentDir }),
 			});
 			buttons.push(dirBtn);
-			dirBtn.addEventListener('click', () => applyPattern(dirPattern));
+			dirBtn.addEventListener('click', () => applyPattern(dirPattern, dirBtn));
 		}
 
 		const footer = contentEl.createDiv({ cls: 'gitweave-modal-footer' });

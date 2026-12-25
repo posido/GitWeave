@@ -16,7 +16,7 @@ import type { RemoteRepository } from '../providers/provider';
 import { isSafeRelativePath, normalizePosixPath } from '../util/paths';
 import { DEFAULT_ENCRYPTION, DEFAULT_PRIVACY_GATE } from '../util/settings-healer';
 import { CreateRepoModal } from './create-repo-modal';
-import { restoreFocus } from './focus';
+import { rerenderAfterSubmit } from './focus';
 
 export interface MappingModalOptions {
 	app: App;
@@ -776,7 +776,7 @@ export class MappingModal extends Modal {
 				encryption:
 					this.draft.encryption.enabled && !isValidSaltBase64(this.draft.encryption.saltBase64)
 						? { ...this.draft.encryption, saltBase64: generateSaltBase64() }
-						: this.draft.encryption,
+						: { ...this.draft.encryption },
 				targets: normalizedTargets,
 			};
 			this.saving = true;
@@ -793,8 +793,7 @@ export class MappingModal extends Modal {
 					this.saving = false;
 					new Notice(error instanceof Error ? error.message : String(error));
 					if (!this.isClosed) {
-						this.onOpen();
-						restoreFocus(this.contentEl, 'submit');
+						rerenderAfterSubmit(this.contentEl, () => this.onOpen());
 					}
 				});
 		});

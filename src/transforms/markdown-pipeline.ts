@@ -21,8 +21,6 @@ export interface MarkdownTransformOptions {
 	localFolder?: string;
 	/** Resolves a link text to a path inside the mapping, or `null` if it points elsewhere or to nothing. */
 	resolveLink?: (linkpath: string) => string | null;
-	/** Whether several files in the mapping have this name, so that a bare link could mean either. */
-	isAmbiguousName?: (fileName: string) => boolean;
 }
 
 export interface MarkdownTransformResult {
@@ -972,7 +970,11 @@ function rewritePlainOutboundChunk(
 	});
 
 	// Transform wikilinks [[target|alias]].
-	result = result.replace(/\[\[([^\]\n]+)\]\]/g, (_match, rawInner: string) => {
+	const withEmbeds = result;
+	result = result.replace(/\[\[([^\]\n]+)\]\]/g, (_match, rawInner: string, offset: number) => {
+		if (isBackslashEscaped(withEmbeds, offset)) {
+			return _match;
+		}
 		const parts = rawInner.split('|');
 		const rawTarget = (parts[0] ?? '').replace(/\\$/, '').trim();
 		const rawAlias = parts.slice(1).join('|').trim();
@@ -1189,6 +1191,14 @@ export function transformMarkdownOutbound(
 	};
 }
 
+/** Writes bare embeds of files in the asset folder with their full path, as the inbound transform does. */
+export function expandAssetEmbeds(markdown: string, options: MarkdownTransformOptions): string {
+	const assetFolder = joinPosixPath(options.localFolder ?? '', options.assetRemoteDir);
+	return markdown.replace(/!\[\[([^\]\n|#/]+)(#[^\]\n|]*)?\]\]/g, (match, name: string, hash: string | undefined) =>
+		isAssetTarget(name) ? `![[${joinPosixPath(assetFolder, name.trim())}${hash ?? ''}]]` : match,
+	);
+}
+
 /**
  * Inbound reverse transform for bidirectional sync when remote repos contain
  * standard Markdown asset embeds generated from Obsidian wikilink embeds.
@@ -1248,13 +1258,9 @@ export function transformMarkdownInbound(
 					const resolvedRepoPath = resolveRelativeHrefToRepoPath(decodedPath);
 					if (resolvedRepoPath && resolvedRepoPath.startsWith(assetPrefix)) {
 						const assetName = resolvedRepoPath.slice(assetPrefix.length);
-						if (
-							assetName &&
-							!assetName.includes('/') &&
-							isAssetTarget(assetName) &&
-							!options.isAmbiguousName?.(assetName)
-						) {
-							const candidate = `![[${assetName}${decodedHash}]]`;
+						if (assetName && !assetName.includes('/') && isAssetTarget(assetName)) {
+							// The full path, because a bare name could mean another file, now or later.
+							const candidate = `![[${joinPosixPath(options.localFolder ?? '', resolvedRepoPath)}${decodedHash}]]`;
 							const roundtripped = rewritePlainOutboundChunk(candidate, options, {
 								links: 0,
 								embeds: 0,

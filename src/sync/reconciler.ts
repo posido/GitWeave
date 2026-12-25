@@ -421,6 +421,14 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		const remoteChanged = remoteSha !== baseSha;
 
 		if (localSha === remoteSha) {
+			if (local && base && input.direction !== 'pull-only') {
+				// A changed privacy setting can exclude a note that is already on the host.
+				const { excludedOp } = checkPrivacyOnly(path, local);
+				if (excludedOp) {
+					rawOperations.push(attachRemoteRetentionNote(excludedOp, remote, base));
+					continue;
+				}
+			}
 			rawOperations.push({
 				kind: 'unchanged',
 				path,

@@ -2,7 +2,7 @@ import { Modal, Notice, Setting, type App } from 'obsidian';
 import type { LocalePreference } from '../types';
 import { translate } from '../i18n';
 import type { CreateRepositoryParams, RemoteRepository } from '../providers/provider';
-import { readFocusKey, restoreFocus } from './focus';
+import { readFocusKey, rerenderAfterSubmit, restoreFocus } from './focus';
 
 export interface CreateRepoModalOptions {
 	app: App;
@@ -132,8 +132,7 @@ export class CreateRepoModal extends Modal {
 					if (this.isClosed) {
 						new Notice(this.statusMessage);
 					} else {
-						this.onOpen();
-						restoreFocus(this.contentEl, 'submit');
+						rerenderAfterSubmit(this.contentEl, () => this.onOpen());
 					}
 				});
 		});

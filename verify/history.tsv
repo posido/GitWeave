@@ -621,3 +621,9 @@ ts	id	event	commit	hash	note	result
 2026-12-25T10:28:06Z	waived-src-ui-focus-ts	waive	f45c7de		Two DOM helpers that keep keyboard focus across re-renders; checked in the browser harness, no state rule to extract	waived
 2026-12-25T10:28:07Z	reconciler-safety	sync	f45c7de	fcc4e12e7940906a	Retention note now distinguishes tracked notes from files that merely share a name; no operation kind changed.	holds
 2026-12-25T10:28:08Z	sync-system-model	sync	f45c7de	4cac6f33cbc5748e	Same reconciler change: only the reason text and baseSha of excluded notes. Transitions unchanged.	holds
+2026-12-25T10:47:44Z	reconciler-safety	run	13e952b	bef366b9d54c8924	exit 0, 0.2 s	holds
+2026-12-25T10:47:44Z	privacy-secret-gate	run	13e952b	10f09612e7c90e92	exit 0, 0.2 s	holds
+2026-12-25T10:47:44Z	journal-recovery	run	13e952b	ac205346011a31ef	exit 0, 0.2 s	holds
+2026-12-25T10:47:44Z	sync-system-model	run	13e952b	ba11811fc82ead75	exit 0, 0.2 s	holds
+2026-12-25T10:47:45Z	reconciler-safety	sync	13e952b	bef366b9d54c8924	An unchanged tracked note that a privacy setting now excludes is reported as excluded instead of unchanged; it still causes no operation on either side.	holds
+2026-12-25T10:47:46Z	sync-system-model	sync	13e952b	ba11811fc82ead75	Same reconciler change: excluded instead of unchanged for tracked notes; no push, pull or delete added.	holds

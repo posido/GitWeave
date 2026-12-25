@@ -51,7 +51,7 @@ describe('markdown and static-site transform pipeline', () => {
 			assetRemoteDir: 'assets',
 		});
 		expect(back).toContain('cover: ![cover](../assets/cover.png)');
-		expect(back).toContain('![[logo.png]]');
+		expect(back).toContain('![[assets/logo.png]]');
 		expect(back).toContain('![Architecture](../assets/charts/diagram.png)');
 		expect(back).toContain('`![code](../assets/code.png)`');
 		expect(back).toContain('![ext](https://example.com/a.png)');

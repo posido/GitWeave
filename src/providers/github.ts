@@ -1,5 +1,11 @@
 import type { PullRequestResult } from '../types';
-import { base64ToBytes, bytesToBase64, gitBlobSha1Hex, utf8ToBytes } from '../util/encoding';
+import {
+	base64ToBytes,
+	bytesToBase64,
+	gitBlobSha1Hex,
+	tryDecodeStrictUtf8Text,
+	utf8ToBytes,
+} from '../util/encoding';
 import { ForgeHttpClient, ForgeHttpError, getHeaderCaseInsensitive, parseRateLimitRemaining, type HttpClientOptions } from './http';
 import {
 	clampLimit,
@@ -22,6 +28,42 @@ import {
 	type RemoteTreeEntry,
 	type UpsertNoteShareParams,
 } from './provider';
+
+interface GitHubTreeEntry {
+	path: string;
+	mode: string;
+	type: 'blob';
+	/** `null` deletes the path. Absent when `content` carries the text itself. */
+	sha?: string | null;
+	content?: string;
+}
+
+const MAX_INLINE_FILE_BYTES = 512 * 1024;
+const MAX_TREE_CHUNK_BYTES = 2 * 1024 * 1024;
+const MAX_TREE_CHUNK_ENTRIES = 400;
+
+/** Blobs uploaded in this session, by repository and content. A retry after an error does not send them again. */
+const uploadedBlobs = new Map<string, string>();
+
+function chunkTreeEntries(entries: readonly GitHubTreeEntry[]): GitHubTreeEntry[][] {
+	const chunks: GitHubTreeEntry[][] = [];
+	let current: GitHubTreeEntry[] = [];
+	let currentBytes = 0;
+	for (const entry of entries) {
+		const bytes = entry.content?.length ?? 0;
+		if (
+			current.length > 0 &&
+			(current.length >= MAX_TREE_CHUNK_ENTRIES || currentBytes + bytes > MAX_TREE_CHUNK_BYTES)
+		) {
+			chunks.push(current);
+			current = [];
+			currentBytes = 0;
+		}
+		current.push(entry);
+		currentBytes += bytes;
+	}
+	return current.length > 0 ? [...chunks, current] : chunks;
+}
 
 interface GitHubUserResponse {
 	login: string;
@@ -573,56 +615,66 @@ export class GitHubProvider implements GitForgeProvider {
 			throw new Error('Missing base tree SHA; aborting to prevent accidental deletions.');
 		}
 
-		const treeEntries: Array<{ path: string; mode: string; type: 'blob'; sha: string | null }> = [];
+		const deletions: GitHubTreeEntry[] = [];
+		const uploads: GitHubTreeEntry[] = [];
+		const usedBlobKeys: string[] = [];
 		for (const change of remainingChanges) {
-			if (change.operation === 'delete') {
-				treeEntries.push({
-					path: change.path,
-					mode: '100644',
-					type: 'blob',
-					sha: null,
-				});
-				continue;
+			const deletedPath = change.operation === 'delete' ? change.path : change.previousPath;
+			if (deletedPath && (change.operation === 'delete' || change.operation === 'rename')) {
+				deletions.push({ path: deletedPath, mode: '100644', type: 'blob', sha: null });
 			}
-
-			if (change.operation === 'rename' && change.previousPath) {
-				treeEntries.push({
-					path: change.previousPath,
-					mode: '100644',
-					type: 'blob',
-					sha: null,
-				});
+			if (change.operation === 'delete') {
+				continue;
 			}
 
 			if (!change.content) {
 				throw new Error(`Missing blob content for "${change.path}".`);
 			}
-			const blobRes = await this.http.request<{ sha: string }>({
-				method: 'POST',
-				path: `/repos/${encOwner}/${encRepo}/git/blobs`,
-				headers: this.authHeaders,
-				body: {
-					content: bytesToBase64(change.content),
-					encoding: 'base64',
-				},
-			});
-			treeEntries.push({
-				path: change.path,
-				mode: change.mode ?? '100644',
-				type: 'blob',
-				sha: blobRes.json.sha,
-			});
+			const entry = { path: change.path, mode: change.mode ?? '100644', type: 'blob' as const };
+			// GitHub limits requests per hour, so text travels inside the tree and only the rest needs its own request.
+			const size = change.content.byteLength;
+			const text = size > 0 && size <= MAX_INLINE_FILE_BYTES ? tryDecodeStrictUtf8Text(change.content) : null;
+			if (text !== null && utf8ToBytes(text).byteLength === size) {
+				uploads.push({ ...entry, content: text });
+				continue;
+			}
+			const blobKey = `${this.http.baseUrl}/${encOwner}/${encRepo}:${await gitBlobSha1Hex(change.content)}`;
+			let blobSha = uploadedBlobs.get(blobKey);
+			if (blobSha === undefined) {
+				const blobRes = await this.http.request<{ sha: string }>({
+					method: 'POST',
+					path: `/repos/${encOwner}/${encRepo}/git/blobs`,
+					headers: this.authHeaders,
+					body: {
+						content: bytesToBase64(change.content),
+						encoding: 'base64',
+					},
+				});
+				blobSha = blobRes.json.sha;
+				uploadedBlobs.set(blobKey, blobSha);
+			}
+			usedBlobKeys.push(blobKey);
+			uploads.push({ ...entry, sha: blobSha });
 		}
 
-		const newTreeRes = await this.http.request<{ sha: string }>({
-			method: 'POST',
-			path: `/repos/${encOwner}/${encRepo}/git/trees`,
-			headers: this.authHeaders,
-			body: {
-				base_tree: parentTreeSha,
-				tree: treeEntries,
-			},
-		});
+		let newTreeSha = parentTreeSha;
+		try {
+			for (const chunk of chunkTreeEntries([...deletions, ...uploads])) {
+				const newTreeRes = await this.http.request<{ sha: string }>({
+					method: 'POST',
+					path: `/repos/${encOwner}/${encRepo}/git/trees`,
+					headers: this.authHeaders,
+					body: { base_tree: newTreeSha, tree: chunk },
+				});
+				newTreeSha = newTreeRes.json.sha;
+			}
+		} catch (error) {
+			if (error instanceof ForgeHttpError && !error.isRateLimit) {
+				// The host may have dropped an earlier upload, so send the files again next time.
+				usedBlobKeys.forEach((key) => uploadedBlobs.delete(key));
+			}
+			throw error;
+		}
 
 		const newCommitRes = await this.http.request<{ sha: string }>({
 			method: 'POST',
@@ -630,7 +682,7 @@ export class GitHubProvider implements GitForgeProvider {
 			headers: this.authHeaders,
 			body: {
 				message: params.message,
-				tree: newTreeRes.json.sha,
+				tree: newTreeSha,
 				parents: [parentCommitSha],
 			},
 		});

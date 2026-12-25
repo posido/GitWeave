@@ -2,6 +2,7 @@ import { Modal, Notice, type App } from 'obsidian';
 import type { LocalePreference } from '../types';
 import { translate, type TranslationKey } from '../i18n';
 import type { ConflictResolutionChoice, ConflictResolutionItem } from '../sync/engine';
+import { refocusIfFree } from './focus';
 
 export interface ConflictModalOptions {
 	app: App;
@@ -166,6 +167,7 @@ export class ConflictModal extends Modal {
 			for (const editor of interactiveEditors) {
 				editor.disabled = busy;
 			}
+			refocusIfFree(busy, applyBtn);
 		};
 		applyBtn.addEventListener('click', () => {
 			if (this.resolving) {
