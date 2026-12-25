@@ -94,7 +94,8 @@ export class ConflictModal extends Modal {
 		}
 	}
 
-	get isOpen(): boolean {
+	/** Not called `isOpen`, because Obsidian's dialogs have a field of that name. */
+	get isStillShown(): boolean {
 		return !this.isClosed;
 	}
 

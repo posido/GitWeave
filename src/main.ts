@@ -1748,7 +1748,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 					if (this.activeTargetModals.get(target.id) !== modal) {
 						return;
 					}
-					if (conflictBelow?.isOpen) {
+					if (conflictBelow?.isStillShown) {
 						this.activeTargetModals.set(target.id, conflictBelow);
 						if (askedBefore) {
 							this.askedAutomatically.set(target.id, askedBefore);
@@ -2086,7 +2086,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		// Closing the secret dialog brought back the question of the dialog below, which is settled as well.
 		this.askedAutomatically.delete(target.id);
 		const enteredPaths = Object.keys(conflictDialog?.enteredTexts ?? {});
-		if (conflictDialog?.isOpen && enteredPaths.length > 0) {
+		if (conflictDialog?.isStillShown && enteredPaths.length > 0) {
 			conflictDialog.showSettled(enteredPaths);
 			return;
 		}
