@@ -132,9 +132,9 @@ export class DryRunModal extends Modal {
 			});
 		}
 
-		// Held deletions and skipped remote files have no local version; their own reason explains them.
+		// Only notes that GitWeave uploaded before; other excluded entries are explained by their own reason.
 		const excludedWithRemote = visibleOps.filter(
-			(op) => op.kind === 'excluded-by-gate' && Boolean(op.remoteSha) && Boolean(op.localSha),
+			(op) => op.kind === 'excluded-by-gate' && Boolean(op.remoteSha && op.localSha && op.baseSha),
 		);
 		if (excludedWithRemote.length > 0) {
 			contentEl.createDiv({

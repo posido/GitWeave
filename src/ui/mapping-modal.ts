@@ -604,11 +604,14 @@ export class MappingModal extends Modal {
 			});
 		});
 
-		new Setting(contentEl).setName(translate(locale, 'mappingExcludeKey')).addText((text) => {
-			text.setPlaceholder('sync').setValue(this.draft.privacyGate.excludeFrontmatterKey).onChange((val) => {
-				this.draft.privacyGate.excludeFrontmatterKey = val.trim().replace(/[\s:]+$/, '') || 'sync';
+		new Setting(contentEl)
+			.setName(translate(locale, 'mappingExcludeKey'))
+			.setDesc(translate(locale, 'mappingExcludeKeyDesc'))
+			.addText((text) => {
+				text.setPlaceholder('sync').setValue(this.draft.privacyGate.excludeFrontmatterKey).onChange((val) => {
+					this.draft.privacyGate.excludeFrontmatterKey = val.trim().replace(/[\s:]+$/, '') || 'sync';
+				});
 			});
-		});
 
 		new Setting(contentEl).setName(translate(locale, 'mappingStripPrivate')).addToggle((t) => {
 			t.setValue(this.draft.privacyGate.stripPrivateBlocks).onChange((val) => {

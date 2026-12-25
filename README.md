@@ -46,7 +46,7 @@ See [docs/FEATURES.md](docs/FEATURES.md) for the complete reference of every fea
 
 - Private-first repository creation and public-repo safety lock: create private repositories directly inside Obsidian (default private, danger warning for public). Every new mapping enables `Require private repository` by default and aborts outbound sync if the target repo is public.
 - Multi-forge fan-out and per-folder mappings: sync one folder or your entire vault across multiple GitHub, GitLab, and Forgejo/Gitea targets at once. Per-folder ignore rules live in `gitweave.ignore`.
-- Atomic single-commit sync: GitWeave uses the GitHub Git Data API, GitLab batch commits API, and Forgejo/Gitea 1.18+ batch contents API. Each sync lands as one commit with rename detection.
+- Atomic single-commit sync: GitWeave uses the GitHub Git Data API, GitLab batch commits API, and Forgejo/Gitea batch contents API (1.20 or newer). Each sync lands as one commit with rename detection.
 - Sidebar source control, dry-run diffs, and smart large-file assistant: stage individual notes, inspect unified diffs, and exclude oversized files in one click via `gitweave.ignore`.
 - Note history and signature verification without `.git`: browse remote commit history per note on desktop and mobile with `Verified` signature badges. Optionally enforce signed commits or trusted commit authors on pull.
 - Share private gists or snippets, vault changelogs, and issue sync: share single notes as GitHub Secret Gists (unlisted link) or GitLab Private Snippets (account-protected) after secret scanning. Generate API-native vault changelogs with wikilinks and sync repository issues bidirectionally as Markdown notes.

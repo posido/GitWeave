@@ -41,6 +41,8 @@ export interface IssueSyncSummary {
 	/** Number of `skipped` notes whose state change the host refused, with the first error. */
 	failedStates?: number;
 	firstStateError?: string;
+	/** Notes left alone because `issue_state` is neither open nor closed. */
+	unknownStatePaths?: string[];
 }
 
 function slugifySegment(raw: string, maxLen: number, fallback: string): string {
@@ -416,22 +418,24 @@ export async function syncRepositoryIssues(params: {
 	if (!params.includeClosed && !truncated) {
 		// Notes that are open on both sides but missing from the open list were closed on the host.
 		const listedNumbers = new Set(remoteIssues.map((issue) => issue.number));
-		const possiblyClosed = new Set(
-			Array.from(existingByNumber.entries())
-				.filter(
-					([issueNumber, note]) =>
-						!listedNumbers.has(issueNumber) && note.parsed.state === 'open' && note.parsed.remoteState === 'open',
-				)
-				.map(([issueNumber]) => issueNumber),
-		);
-		if (possiblyClosed.size > 0) {
-			const all = params.provider.listIssuesPage
-				? (await params.provider.listIssuesPage(params.target.owner, params.target.repo, 'all', 100)).issues
-				: await params.provider.listIssues(params.target.owner, params.target.repo, 'all', 100);
+		const possiblyClosed = Array.from(existingByNumber.entries())
+			.filter(
+				([issueNumber, note]) =>
+					!listedNumbers.has(issueNumber) && note.parsed.state === 'open' && note.parsed.remoteState === 'open',
+			)
+			.map(([issueNumber]) => issueNumber)
+			.slice(0, MAX_ISSUES_PER_SYNC);
+		for (const issueNumber of possiblyClosed) {
+			const issue = await params.provider.getIssue(params.target.owner, params.target.repo, issueNumber);
 			ensureNotDisposed();
-			remoteIssues.push(...all.filter((issue) => possiblyClosed.has(issue.number)));
+			if (issue?.number === issueNumber) {
+				remoteIssues.push(issue);
+			}
 		}
 	}
+	const unknownStatePaths = Array.from(existingByNumber.values())
+		.filter((note) => note.parsed.hasUnknownState)
+		.map((note) => note.path);
 
 	const pendingWrites: Array<
 		| { path: string; content: string; isNew: true }
@@ -469,7 +473,6 @@ export async function syncRepositoryIssues(params: {
 		const local = existingByNumber.get(issue.number);
 		if (local?.parsed.hasUnknownState) {
 			// Do not overwrite a state the user typed but GitWeave cannot interpret.
-			preSkipped += 1;
 			continue;
 		}
 		let effectiveIssue = issue;
@@ -747,5 +750,6 @@ export async function syncRepositoryIssues(params: {
 		truncated,
 		folderPath,
 		...(failedStates > 0 ? { failedStates, firstStateError } : {}),
+		...(unknownStatePaths.length > 0 ? { unknownStatePaths } : {}),
 	};
 }

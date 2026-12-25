@@ -1070,6 +1070,17 @@ export class GitHubProvider implements GitForgeProvider {
 		return mapGitHubIssue(res.json);
 	}
 
+	async getIssue(owner: string, repo: string, issueNumber: number): Promise<RemoteIssue | null> {
+		const res = await this.http.request<GitHubIssueResponse>({
+			method: 'GET',
+			path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${issueNumber}`,
+			headers: this.authHeaders,
+			// 410: the issue was deleted.
+			allowStatuses: [404, 410],
+		});
+		return res.status === 404 || res.status === 410 ? null : mapGitHubIssue(res.json);
+	}
+
 	async updateIssueState(
 		owner: string,
 		repo: string,

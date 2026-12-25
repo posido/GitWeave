@@ -34,9 +34,9 @@ GitWeave batches creates, updates, renames, and deletes into one remote commit p
 
 - GitHub uses the Git Data API (blobs, trees, commits, and refs).
 - GitLab uses the Commits API with multi-action batches including native `move` actions.
-- Forgejo and Gitea use the 1.18+ batch contents endpoint and fall back safely on older servers.
+- Forgejo and Gitea use the batch contents endpoint. Servers older than 1.20 do not have it and get one commit per file instead.
 
-Matching blob SHA-1 hashes detect local and remote file renames instead of losing history through delete-and-create pairs.
+Matching blob SHA-1 hashes detect local and remote file renames instead of losing history through delete-and-create pairs. Encrypted mappings upload a renamed file as a delete and a create, because the path is part of the encryption.
 
 ## Pre-push secret guard and privacy gate
 
@@ -46,7 +46,7 @@ Run **GitWeave: Scan mapped folders for secrets** at any time to audit mapped no
 
 Control what leaves your vault with the frontmatter privacy gate:
 
-- Add `sync: false` or `private: true` to YAML frontmatter to exclude a note.
+- Add `sync: false` or `private: true` to YAML frontmatter to exclude a note. You can rename the `sync` key per mapping; a note is excluded when the key is set to `false` or `exclude`.
 - Enable **Require frontmatter "publish: true"** for strict opt-in publishing.
 - Wrap private paragraphs in `%%private ... %%` or `<!-- gitweave:private -->...<!-- /gitweave:private -->` so GitWeave strips them on upload while leaving local notes untouched.
 
@@ -62,7 +62,9 @@ To decrypt on a second desktop or mobile device, enter the same passphrase in se
 
 GitWeave leaves unencrypted remote files alone if it never synced them, such as a README created with the repository, and lists them as not synced.
 
-Turning encryption on for an existing mapping, or changing the passphrase, uploads every file again on the next sync. Older versions stay readable in the Git history.
+Turning encryption on for an existing mapping, or changing the passphrase, uploads every file again on the next sync. Sync all your devices first, so that no device still holds changes under the old setting. Then change it on one device, sync, and repeat the change on the others.
+
+Turning encryption off uploads every file unencrypted. In all cases, older versions stay in the Git history as they were.
 
 ## Commit signature verification and trusted-author pull guard
 
@@ -76,7 +78,7 @@ Optionally list **Trusted commit authors** per mapping. GitWeave checks every co
 
 Choose **Draft branch and pull request** per mapping target or toggle it directly in the Source Control sidebar.
 
-GitWeave commits changes to a prefixed working branch (for example `gitweave/sync`) and opens or updates a GitHub pull request, GitLab merge request, or Forgejo pull request.
+GitWeave commits changes to a working branch named after the mapping (for example `gitweave/sync-vault-notes`) and opens or updates a GitHub pull request, GitLab merge request, or Forgejo pull request.
 
 ## Share individual notes as private gists or snippets
 
@@ -122,9 +124,9 @@ Run **GitWeave: Open note history** on any mapped note to browse remote commits 
 
 GitWeave records transaction phases in a persistent sync journal so interrupted runs on mobile or unstable networks recover cleanly on next launch.
 
-If every synced file is suddenly missing from a mapped folder, automatic and one-click syncs stop instead of deleting the files on the host. Execute the plan from the sync preview if you want to delete them.
+If a mapped folder has no files left to sync and two or more synced files would be deleted on the host, automatic syncs stop. Execute the plan from **Preview diff** in Source Control if you want to delete them. As long as the folder still contains any other file, deletions sync normally.
 
-GitWeave keeps sync states apart per device, so a service that also syncs plugin settings cannot mix them up.
+GitWeave keeps sync states apart per device and per vault folder, so a service that also syncs plugin settings cannot mix them up.
 
 Before modifying local files, GitWeave writes a snapshot under `_gitweave-backups/`. Expired snapshots and pulled deletions move to Obsidian trash via `FileManager.trashFile`.
 
@@ -138,7 +140,7 @@ Keep native Obsidian wikilinks, embeds, and callouts locally while transforming 
 - GitHub CommonMark rewrites wikilinks and callouts for clean rendering on GitHub, GitLab, and Forgejo.
 - Static site publishing rewrites links and embeds for Quartz and Astro workflows.
 
-Both active transform profiles resolve links the way Obsidian does. A bare attachment name that matches no file in the mapped folder points to your configured asset folder.
+Both active transform profiles resolve links the way Obsidian does. A bare attachment name that matches no synced file in the mapped folder points to your configured asset folder. GitWeave renders links when it uploads a note, so moving a link target updates the published link the next time you edit the note.
 
 ## Bilingual interface and Scorecard compliance
 

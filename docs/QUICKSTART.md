@@ -33,9 +33,9 @@ Use [BRAT](https://github.com/TfTHacker/obsidian42-brat) to install and auto-upd
 
 GitWeave syncs over HTTPS and needs a scoped personal access token from your Git host.
 
-- GitHub (fine-grained token): Open **GitHub Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens**. Grant **Contents: Read and write**, plus **Pull requests: Read and write** for draft PR mode and **Issues: Read and write** for issue sync. Add **Administration: Read and write** if you create new repositories from inside Obsidian. For secret gists, a classic token with the `gist` scope works as well.
+- GitHub (fine-grained token): Open **GitHub Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens**. Grant **Contents: Read and write**, plus **Pull requests: Read and write** for draft PR mode and **Issues: Read and write** for issue sync. Add **Administration: Read and write** if you create new repositories from inside Obsidian, and the account permission **Gists: Read and write** if you share notes. A classic token needs the `repo` scope, plus `gist` for sharing notes.
 - GitLab: Create a **Project access token** or **Personal access token** with the `api` scope.
-- Forgejo / Gitea: Open **Settings -> Applications** and create a token with **repository (read and write)** permission.
+- Forgejo / Gitea: Open **Settings -> Applications** and create a token with **repository: read and write** and **user: read**. Add **issue: read and write** for issue sync. To create repositories from inside Obsidian, set **user** to read and write. For organization labels add **organization: read**, and to create repositories in an organization set it to read and write.
 
 ## 3. Connect your forge account
 

@@ -87,7 +87,8 @@ export function computeLineDiff(beforeText: string, afterText: string, contextLi
 	// newline is the whole difference.
 	const dropFinalNewline = (norm: string): string => (norm.endsWith('\n') ? norm.slice(0, -1) : norm);
 	const onlyNewlineDiffers = dropFinalNewline(normBefore) === dropFinalNewline(normAfter);
-	const split = (norm: string): string[] => splitLines(onlyNewlineDiffers ? norm : dropFinalNewline(norm));
+	const split = (norm: string): string[] =>
+		norm.length === 0 || onlyNewlineDiffers ? splitLines(norm) : dropFinalNewline(norm).split('\n');
 	return computeDiffFromArrays(split(normBefore), split(normAfter), contextLines);
 }
 

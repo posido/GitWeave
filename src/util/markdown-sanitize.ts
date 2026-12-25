@@ -1038,6 +1038,7 @@ function startsInterruptingBlock(line: string, cursor: ContainerCursor): boolean
 
 export type CommonMarkLineKind =
 	| 'code'
+	| 'html'
 	| 'blank'
 	| 'thematic-break'
 	| 'atx-heading'
@@ -1456,7 +1457,7 @@ export function stepCommonMarkLine(
 		if (end === null ? isBlank : end.test(currentLine.slice(cursor.pos))) {
 			state.htmlBlock = null;
 		}
-		return isBlank ? 'blank' : 'paragraph-start';
+		return isBlank ? 'blank' : 'html';
 	}
 
 	// Phase 2: open any new CommonMark containers (blockquotes / list items) up to MAX_CONTAINER_DEPTH.
@@ -1564,7 +1565,7 @@ export function stepCommonMarkLine(
 			}
 			state.inParagraph = false;
 			state.paragraphHead = null;
-			return 'paragraph-start';
+			return 'html';
 		}
 	}
 

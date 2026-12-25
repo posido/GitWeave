@@ -1078,6 +1078,16 @@ export class GitLabProvider implements GitForgeProvider {
 		return mapGitLabIssue(res.json);
 	}
 
+	async getIssue(owner: string, repo: string, issueNumber: number): Promise<RemoteIssue | null> {
+		const res = await this.http.request<GitLabIssueResponse>({
+			method: 'GET',
+			path: `/projects/${encodeProjectId(owner, repo)}/issues/${issueNumber}`,
+			headers: this.authHeaders,
+			allowStatuses: [404],
+		});
+		return res.status === 404 ? null : mapGitLabIssue(res.json);
+	}
+
 	async updateIssueState(
 		owner: string,
 		repo: string,

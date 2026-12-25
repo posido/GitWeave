@@ -286,6 +286,10 @@ class MockFeatureProvider implements GitForgeProvider {
 		);
 	}
 
+	getIssue(_o: string, _r: string, issueNumber: number): Promise<RemoteIssue | null> {
+		return Promise.resolve(this.issues.get(issueNumber) ?? null);
+	}
+
 	createIssue(_o: string, _r: string, params: CreateIssueParams): Promise<RemoteIssue> {
 		const num = this.issues.size + 1;
 		const created: RemoteIssue = {

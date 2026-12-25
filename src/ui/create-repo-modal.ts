@@ -129,7 +129,9 @@ export class CreateRepoModal extends Modal {
 				.catch((error: unknown) => {
 					this.submitting = false;
 					this.statusMessage = error instanceof Error ? error.message : String(error);
-					if (!this.isClosed) {
+					if (this.isClosed) {
+						new Notice(this.statusMessage);
+					} else {
 						this.onOpen();
 						restoreFocus(this.contentEl, 'submit');
 					}

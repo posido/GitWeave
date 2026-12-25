@@ -424,6 +424,29 @@ export async function restoreSnapshot(
 				.every((entry) => entry.path.startsWith(`${filesRoot}/`) || entry.path === manifestPath);
 	const backupFiles = useFilesSubdir ? vault.listFilesUnder(filesRoot) : vault.listFilesUnder(snapshotDir);
 	let restored = 0;
+	// Created files go first: a file renamed only in case would block its old name on most file systems.
+	// Remove newly created/renamed targets ONLY when contained inside `localFolder`, recorded by GitWeave, and unmodified.
+	for (const rawTarget of createdTargets) {
+		ensureNotDisposed();
+		const relPath = sanitizeContainedRelativePath(rawTarget);
+		const destPath = relPath ? resolveContainedVaultPath(localFolder, relPath) : null;
+		if (!relPath || !destPath) {
+			continue;
+		}
+		const recordedWritten = writtenHashes[relPath];
+		if (!recordedWritten || !vault.fileExists(destPath)) {
+			continue;
+		}
+		const currentBytes = await vault.readBinary(destPath);
+		const currentSha = await gitBlobSha1Hex(currentBytes);
+		if (currentSha !== recordedWritten) {
+			continue;
+		}
+		ensureNotDisposed();
+		await vault.trashFile(destPath);
+		restored += 1;
+	}
+
 	for (const entry of backupFiles) {
 		ensureMappedFolderPresent();
 		const rawRelPath = stripPrefix(entry.path, useFilesSubdir ? filesRoot : snapshotDir);
@@ -462,28 +485,6 @@ export async function restoreSnapshot(
 		}
 		ensureMappedFolderPresent();
 		await vault.writeBinary(destPath, data);
-		restored += 1;
-	}
-
-	// Remove newly created/renamed targets ONLY when contained inside `localFolder`, recorded by GitWeave, and unmodified.
-	for (const rawTarget of createdTargets) {
-		ensureNotDisposed();
-		const relPath = sanitizeContainedRelativePath(rawTarget);
-		const destPath = relPath ? resolveContainedVaultPath(localFolder, relPath) : null;
-		if (!relPath || !destPath) {
-			continue;
-		}
-		const recordedWritten = writtenHashes[relPath];
-		if (!recordedWritten || !vault.fileExists(destPath)) {
-			continue;
-		}
-		const currentBytes = await vault.readBinary(destPath);
-		const currentSha = await gitBlobSha1Hex(currentBytes);
-		if (currentSha !== recordedWritten) {
-			continue;
-		}
-		ensureNotDisposed();
-		await vault.trashFile(destPath);
 		restored += 1;
 	}
 

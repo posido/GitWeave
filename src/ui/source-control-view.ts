@@ -406,7 +406,7 @@ export class SourceControlView extends ItemView {
 		if (mapping.encryption.enabled) {
 			metaBar.createSpan({ cls: 'gitweave-e2ee-pill', text: 'E2EE' });
 		}
-		if (mapping.privacyGate.enabled && mapping.privacyGate.secretScanEnabled) {
+		if (mapping.privacyGate.secretScanEnabled) {
 			metaBar.createSpan({ cls: 'gitweave-guard-pill', text: translate(locale, 'settingsSecretGuardBadge') });
 		}
 
@@ -664,9 +664,9 @@ export class SourceControlView extends ItemView {
 
 		const visible = plan.operations.filter((op) => op.kind !== 'unchanged');
 		const oversized = plan.oversizedFiles ?? [];
-		// Held deletions and skipped remote files have no local version; their own reason explains them.
+		// Only notes that GitWeave uploaded before; other excluded entries are explained by their own reason.
 		const excludedWithRemote = visible.filter(
-			(op) => op.kind === 'excluded-by-gate' && Boolean(op.remoteSha) && Boolean(op.localSha),
+			(op) => op.kind === 'excluded-by-gate' && Boolean(op.remoteSha && op.localSha && op.baseSha),
 		);
 		if (excludedWithRemote.length > 0) {
 			list.createDiv({

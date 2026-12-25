@@ -151,6 +151,7 @@ export class ShareNoteModal extends Modal {
 				locale,
 				updatingExisting ? 'shareSubmitUpdate' : this.isPublic ? 'shareSubmitCreatePublic' : 'shareSubmitCreate',
 			),
+			attr: { 'data-focus-key': 'submit' },
 		});
 		submitBtn.disabled = this.busy || Boolean(requiresPlaintextConfirmation && !this.plaintextConfirmed);
 		submitBtn.addEventListener('click', () => {
@@ -179,6 +180,7 @@ export class ShareNoteModal extends Modal {
 					);
 					if (!this.isClosed) {
 						this.onOpen();
+						restoreFocus(this.contentEl, 'submit');
 					}
 				})
 				.catch((error: unknown) => {
@@ -186,6 +188,7 @@ export class ShareNoteModal extends Modal {
 					new Notice(error instanceof Error ? error.message : String(error));
 					if (!this.isClosed) {
 						this.onOpen();
+						restoreFocus(this.contentEl, 'submit');
 					}
 				});
 		});

@@ -67,12 +67,17 @@ export class ConflictModal extends Modal {
 			const isNonEditable = item.isBinary || !item.localExists || !item.remoteExists;
 
 			if (isNonEditable) {
-				const reasonKey = item.isBinary
-					? 'conflictBinaryNotice'
-					: !item.localExists
-						? 'conflictLocalDeleted'
-						: 'conflictRemoteDeleted';
-				card.createDiv({ cls: 'gitweave-muted', text: translate(locale, reasonKey) });
+				const reasonKey = !item.localExists
+					? 'conflictLocalDeleted'
+					: !item.remoteExists
+						? 'conflictRemoteDeleted'
+						: 'conflictBinaryNotice';
+				const bothExist = item.localExists && item.remoteExists;
+				card.createDiv({
+					cls: 'gitweave-muted',
+					// The planner knows more, for example that an unedited note is kept because of private blocks.
+					text: bothExist ? translate(locale, reasonKey) : (item.reason ?? translate(locale, reasonKey)),
+				});
 				const statusEl = card.createDiv({
 					cls: 'gitweave-op-reason',
 					text: translate(locale, selectionStatusKey(item, 'local')),

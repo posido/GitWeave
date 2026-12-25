@@ -16,6 +16,8 @@ export interface ChangelogBuildParams {
 	targetLabel: string;
 	windowDays: number;
 	generatedIso: string;
+	/** Local calendar day shown in the heading; defaults to the day of `generatedIso`. */
+	dateStamp?: string;
 	commits: readonly BranchCommitDetail[];
 	/** Set when the provider query hit this limit, so older commits may be missing. */
 	truncatedAt?: number;
@@ -68,7 +70,12 @@ export function buildVaultChangelogMarkdown(params: ChangelogBuildParams): strin
 		}
 		for (const file of commit.files) {
 			// A commit can also touch files outside the mapped remote folder; those have no note here.
-			if (params.remotePath && stripPrefix(file.path, params.remotePath) === null) {
+			const isMapped = (path: string): boolean =>
+				!params.remotePath || stripPrefix(path, params.remotePath) !== null;
+			if (!isMapped(file.path)) {
+				if (file.previousPath && isMapped(file.previousPath)) {
+					deleted.add(formatCodePath(file.previousPath));
+				}
 				continue;
 			}
 			const link = formatNoteLink(file.path, params.localFolder, params.remotePath);
@@ -91,7 +98,9 @@ export function buildVaultChangelogMarkdown(params: ChangelogBuildParams): strin
 		}
 	}
 
-	const dateStamp = /^\d{4}-\d{2}-\d{2}/.test(params.generatedIso) ? params.generatedIso.slice(0, 10) : 'unknown-date';
+	const dateStamp =
+		params.dateStamp ??
+		(/^\d{4}-\d{2}-\d{2}/.test(params.generatedIso) ? params.generatedIso.slice(0, 10) : 'unknown-date');
 	const safeLabel = escapeInlineMarkdownText(params.mappingLabel);
 	const safeTarget = formatCodePath(params.targetLabel);
 	const lines: string[] = [
@@ -208,11 +217,34 @@ export async function generateVaultChangelogNote(params: {
 		},
 	);
 
+	const targetLabel = `${params.target.owner}/${params.target.repo}@${params.target.branch}`;
+	if (commits.length === 0) {
+		// Hosts answer a missing branch like an empty history. Do not replace a good report with an empty one.
+		const head = await params.provider.getBranchHeadTree(
+			params.target.owner,
+			params.target.repo,
+			params.target.branch,
+		);
+		if (head.commitSha === null) {
+			throw new Error(
+				translate(params.locale ?? 'en', 'changelogBranchMissing', {
+					branch: params.target.branch,
+					target: `${params.target.owner}/${params.target.repo}`,
+				}),
+			);
+		}
+	}
+
+	// The user's calendar day, not the UTC day.
+	const dateStamp = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+		.map((part) => String(part).padStart(2, '0'))
+		.join('-');
 	const markdown = buildVaultChangelogMarkdown({
+		dateStamp,
 		mappingLabel: params.mapping.label,
 		localFolder: params.mapping.localFolder,
 		remotePath: params.target.remotePath,
-		targetLabel: `${params.target.owner}/${params.target.repo}@${params.target.branch}`,
+		targetLabel,
 		windowDays: params.windowDays,
 		generatedIso: now.toISOString(),
 		commits,
@@ -220,7 +252,6 @@ export async function generateVaultChangelogNote(params: {
 		locale: params.locale,
 	});
 
-	const dateStamp = now.toISOString().slice(0, 10);
 	// Labels can slugify to the same text, and one mapping can have several targets; the target ID is unique.
 	const fileName = `changelog-${dateStamp}-${slugifyLabel(params.mapping.label)}-${slugifyLabel(params.target.id)}.md`;
 	const filePath = joinPosixPath(CHANGELOG_FOLDER, fileName);

@@ -339,6 +339,10 @@ class MockProvider implements GitForgeProvider {
 		);
 	}
 
+	getIssue(_o: string, _r: string, issueNumber: number): Promise<RemoteIssue | null> {
+		return Promise.resolve(this.issues.get(issueNumber) ?? null);
+	}
+
 	createIssue(_o: string, _r: string, params: CreateIssueParams): Promise<RemoteIssue> {
 		return Promise.resolve({
 			number: 1,
@@ -996,7 +1000,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 		const dry = await engine.computeDryRun(mapping, target);
 		const goodOp = dry.plan.operations.find((op) => op.path === 'good.md');
 		expect(goodOp?.kind).toBe('excluded-by-gate');
-		expect(goodOp?.reason).toMatch(/withheld/i);
+		expect(goodOp?.reason).toMatch(/held/i);
 	});
 
 	it('RECHECK-18: changelog generator safely escapes paths containing backticks, brackets, pipes, or templater tags', () => {

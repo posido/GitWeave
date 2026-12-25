@@ -21,6 +21,8 @@ export interface MarkdownTransformOptions {
 	localFolder?: string;
 	/** Resolves a link text to a path inside the mapping, or `null` if it points elsewhere or to nothing. */
 	resolveLink?: (linkpath: string) => string | null;
+	/** Whether several files in the mapping have this name, so that a bare link could mean either. */
+	isAmbiguousName?: (fileName: string) => boolean;
 }
 
 export interface MarkdownTransformResult {
@@ -173,16 +175,15 @@ function locateLinkTarget(
 	}
 	if (/^\.\.?\//.test(cleanTarget)) {
 		const parts = getParentDirectory(options.noteRelativePath).split('/').filter(Boolean);
-		let leavesMapping = false;
 		for (const segment of cleanTarget.split('/')) {
-			if (segment === '..') {
-				leavesMapping = leavesMapping || parts.length === 0;
+			if (segment === '..' && parts.length > 0 && parts[parts.length - 1] !== '..') {
 				parts.pop();
 			} else if (segment !== '.') {
+				// A link may leave the mapped folder; keep every further `..`.
 				parts.push(segment);
 			}
 		}
-		return { path: leavesMapping ? cleanTarget : parts.join('/'), isExact: false };
+		return { path: parts.join('/'), isExact: false };
 	}
 	const prefix = options.localFolder ? `${normalizePosixPath(options.localFolder)}/` : '';
 	return {
@@ -204,6 +205,18 @@ function locateNote(cleanTarget: string, isNonMarkdown: boolean, options: Markdo
 	return located.isExact || isNonMarkdown || located.path.toLowerCase().endsWith('.md')
 		? located.path
 		: `${located.path}.md`;
+}
+
+function buildNoteUrl(
+	cleanTarget: string,
+	rawHeading: string,
+	isNonMarkdown: boolean,
+	options: MarkdownTransformOptions,
+): string {
+	const path = locateNote(cleanTarget, isNonMarkdown, options);
+	// A note can be called `config.yaml.md`, so the located file decides what its fragment means.
+	const anchor = buildHeadingAnchor(rawHeading, !path.toLowerCase().endsWith('.md'));
+	return `${encodeUriPath(relativePathBetween(options.noteRelativePath, path))}${anchor}`;
 }
 
 function isAssetTarget(target: string): boolean {
@@ -929,8 +942,7 @@ function rewritePlainOutboundChunk(
 		const noteTarget = cleanLinkPath(notePathPart);
 		const isMediaAttachment = isMediaAttachmentTarget(noteTarget);
 		const isDocNonMd = isDocumentNonMdTarget(noteTarget);
-		const isNonMd = isMediaAttachment || isDocNonMd;
-		const anchor = buildHeadingAnchor(rawHeading, isNonMd);
+		const anchor = buildHeadingAnchor(rawHeading, isMediaAttachment);
 
 		if (!noteTarget && rawHeading) {
 			const leafHeading = extractLeafHeading(rawHeading);
@@ -955,11 +967,8 @@ function rewritePlainOutboundChunk(
 			return `[${label}](${relUrl}${anchor})`;
 		}
 
-		const relUrl = encodeUriPath(
-			relativePathBetween(options.noteRelativePath, locateNote(noteTarget, isDocNonMd, options)),
-		);
 		const label = rawAlt || noteTarget.replace(/^\.\//, '');
-		return `[${label}](${relUrl}${anchor})`;
+		return `[${label}](${buildNoteUrl(noteTarget, rawHeading, isDocNonMd, options)})`;
 	});
 
 	// Transform wikilinks [[target|alias]].
@@ -976,8 +985,7 @@ function rewritePlainOutboundChunk(
 		const cleanNote = cleanLinkPath(notePathPart);
 		const isAttachment = isAssetTarget(cleanNote) || isMediaAttachmentTarget(cleanNote);
 		const isDocNonMd = isDocumentNonMdTarget(cleanNote);
-		const isRawFile = isAttachment || isDocNonMd;
-		const anchor = buildHeadingAnchor(rawHeading, isRawFile);
+		const anchor = buildHeadingAnchor(rawHeading, isAttachment);
 
 		if (!cleanNote && rawHeading) {
 			const leafHeading = extractLeafHeading(rawHeading);
@@ -1002,11 +1010,8 @@ function rewritePlainOutboundChunk(
 			return `[${label}](${relUrl}${anchor})`;
 		}
 
-		const relUrl = encodeUriPath(
-			relativePathBetween(options.noteRelativePath, locateNote(cleanNote, isDocNonMd, options)),
-		);
 		const label = rawAlias || defaultLabel;
-		return `[${label}](${relUrl}${anchor})`;
+		return `[${label}](${buildNoteUrl(cleanNote, rawHeading, isDocNonMd, options)})`;
 	});
 
 	return result;
@@ -1105,7 +1110,13 @@ function transformBodyOutsideFences(
 		// Compare frames, not depth: a line can close a list and open a quote at the same depth.
 		const lastFrame = state.containers[state.containers.length - 1];
 		const firstLineOpenedQuote = lastFrame?.type === 'quote' && !prevFrames.includes(lastFrame);
-		if (kind === 'code' || kind === 'blank' || kind === 'thematic-break' || kind === 'setext-underline') {
+		if (
+			kind === 'code' ||
+			kind === 'html' ||
+			kind === 'blank' ||
+			kind === 'thematic-break' ||
+			kind === 'setext-underline'
+		) {
 			chunks.push(body.slice(i, nextPos));
 			i = nextPos;
 			continue;
@@ -1237,7 +1248,12 @@ export function transformMarkdownInbound(
 					const resolvedRepoPath = resolveRelativeHrefToRepoPath(decodedPath);
 					if (resolvedRepoPath && resolvedRepoPath.startsWith(assetPrefix)) {
 						const assetName = resolvedRepoPath.slice(assetPrefix.length);
-						if (assetName && !assetName.includes('/') && isAssetTarget(assetName)) {
+						if (
+							assetName &&
+							!assetName.includes('/') &&
+							isAssetTarget(assetName) &&
+							!options.isAmbiguousName?.(assetName)
+						) {
 							const candidate = `![[${assetName}${decodedHash}]]`;
 							const roundtripped = rewritePlainOutboundChunk(candidate, options, {
 								links: 0,

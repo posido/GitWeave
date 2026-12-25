@@ -608,9 +608,10 @@ export class ForgejoProvider implements GitForgeProvider {
 		}
 
 		for (const change of params.changes) {
-			if ((change.operation === 'create' || change.operation === 'rename') && change.mode === '100755') {
+			// Updates and renames keep the mode of the existing file.
+			if (change.operation === 'create' && change.mode === '100755') {
 				throw new Error(
-					`Forgejo REST API does not support setting executable mode (100755) on ${change.operation} for "${change.path}". Sync executable files via GitHub, GitLab, or git CLI.`,
+					`Forgejo REST API does not support setting executable mode (100755) on create for "${change.path}". Sync executable files via GitHub, GitLab, or git CLI.`,
 				);
 			}
 		}
@@ -846,7 +847,16 @@ export class ForgejoProvider implements GitForgeProvider {
 			// 404: no commit touches this path yet. 409: the repository is still empty.
 			allowStatuses: [404, 409],
 		});
-		if (res.status === 404 || res.status === 409) {
+		if (res.status === 404) {
+			// Lost access and a deleted branch also answer 404; this request then reports the real problem.
+			await this.http.request({
+				method: 'GET',
+				path: `/repos/${encOwner}/${encRepo}/branches/${encodePathSegments(branch)}`,
+				headers: this.authHeaders,
+			});
+			return [];
+		}
+		if (res.status === 409) {
 			return [];
 		}
 		if (!Array.isArray(res.json)) {
@@ -1113,7 +1123,7 @@ export class ForgejoProvider implements GitForgeProvider {
 			if (requested.length > 0) {
 				const byLowerName = new Map<string, number>();
 				const hasAllLabels = (): boolean => requested.every((name) => byLowerName.has(name.toLowerCase()));
-				const collectLabels = async (basePath: string): Promise<boolean> => {
+				const collectLabels = async (basePath: string): Promise<number> => {
 					let fetchedLabels = 0;
 					const maxLabelPages = 20;
 					for (let labelPage = 1; labelPage <= maxLabelPages && !hasAllLabels(); labelPage += 1) {
@@ -1124,7 +1134,7 @@ export class ForgejoProvider implements GitForgeProvider {
 							allowStatuses: [403, 404],
 						});
 						if (labelsRes.status !== 200 || !Array.isArray(labelsRes.json)) {
-							return false;
+							return labelsRes.status === 200 ? 502 : labelsRes.status;
 						}
 						const batch = labelsRes.json;
 						fetchedLabels += batch.length;
@@ -1144,17 +1154,15 @@ export class ForgejoProvider implements GitForgeProvider {
 							break;
 						}
 					}
-					return true;
+					return 200;
 				};
-				if (!(await collectLabels(`/repos/${encOwner}/${encRepo}`))) {
+				if ((await collectLabels(`/repos/${encOwner}/${encRepo}`)) !== 200) {
 					throw new Error(
 						`Unable to resolve Forgejo label IDs for "${owner}/${repo}". Omit labels or ensure your token can read repository labels.`,
 					);
 				}
-				if (!hasAllLabels()) {
-					// Organizations share labels across repositories; user accounts answer 404 here.
-					await collectLabels(`/orgs/${encOwner}`);
-				}
+				// Organizations share labels across repositories; user accounts answer 404 here.
+				const orgStatus = hasAllLabels() ? 200 : await collectLabels(`/orgs/${encOwner}`);
 				const resolvedIds: number[] = [];
 				const missing: string[] = [];
 				for (const name of requested) {
@@ -1164,6 +1172,11 @@ export class ForgejoProvider implements GitForgeProvider {
 					} else {
 						missing.push(name);
 					}
+				}
+				if (missing.length > 0 && orgStatus === 403) {
+					throw new Error(
+						`Label(s) not found in "${owner}/${repo}": ${missing.join(', ')}. They may be organization labels, which this token cannot read. Grant it "organization: read" or omit the labels.`,
+					);
 				}
 				if (missing.length > 0) {
 					throw new Error(
@@ -1185,6 +1198,16 @@ export class ForgejoProvider implements GitForgeProvider {
 			},
 		});
 		return mapForgejoIssue(res.json);
+	}
+
+	async getIssue(owner: string, repo: string, issueNumber: number): Promise<RemoteIssue | null> {
+		const res = await this.http.request<ForgejoIssueResponse>({
+			method: 'GET',
+			path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${issueNumber}`,
+			headers: this.authHeaders,
+			allowStatuses: [404],
+		});
+		return res.status === 404 ? null : mapForgejoIssue(res.json);
 	}
 
 	async updateIssueState(

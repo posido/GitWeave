@@ -552,6 +552,10 @@ function healTargetStates(
 				baseBlobSha: asString(fileState.baseBlobSha, ''),
 				lastSyncedAt: asString(fileState.lastSyncedAt, ''),
 				encrypted: asBoolean(fileState.encrypted, false),
+				...(typeof fileState.localRawKey === 'string' && fileState.localRawKey
+					? { localRawKey: fileState.localRawKey }
+					: {}),
+				...(fileState.reencrypt === true ? { reencrypt: true } : {}),
 			};
 		}
 		const ownCommitShas = Array.isArray(value.ownCommitShas)
@@ -580,6 +584,9 @@ function healTargetStates(
 							remoteBlobSha,
 							...(resolvedBaseRemoteSha ? { resolvedBaseRemoteSha } : {}),
 							...(baseRemoteSha ? { baseRemoteSha } : {}),
+							...(typeof entry.localRawKey === 'string' && entry.localRawKey
+								? { localRawKey: entry.localRawKey }
+								: {}),
 						};
 					}
 				}
@@ -613,6 +620,7 @@ function healTargetStates(
 
 		output[key] = {
 			targetId: key,
+			...(typeof value.localFolder === 'string' ? { localFolder: normalizePosixPath(value.localFolder) } : {}),
 			lastCommitSha: typeof value.lastCommitSha === 'string' ? value.lastCommitSha : null,
 			lastSyncedAt: typeof value.lastSyncedAt === 'string' ? value.lastSyncedAt : null,
 			lastError: typeof value.lastError === 'string' ? value.lastError : null,
@@ -680,6 +688,22 @@ function healLogs(raw: unknown): SyncLogEntry[] {
 }
 
 const MAX_OTHER_DEVICES = 10;
+
+/** States written before 0.1.1 do not name their folder; they belong to the folder configured now. */
+function withLocalFolders(
+	targetStates: Record<string, TargetSyncState>,
+	mappings: readonly FolderMapping[],
+): Record<string, TargetSyncState> {
+	const folderByTarget = new Map(
+		mappings.flatMap((m) => m.targets.map((target): [string, string] => [target.id, m.localFolder])),
+	);
+	return Object.fromEntries(
+		Object.entries(targetStates).map(([targetId, state]) => {
+			const folder = state.localFolder ?? folderByTarget.get(targetId);
+			return [targetId, folder === undefined ? state : { ...state, localFolder: folder }];
+		}),
+	);
+}
 
 /**
  * Splits the stored sync states into those of this device and those of others. A file sync service may
@@ -777,17 +801,20 @@ export function healPersistedData(
 			continue;
 		}
 		otherDevices[otherId] = {
-			targetStates: Object.fromEntries(
-				Object.entries(healTargetStates(otherState.targetStates, duplicates.targets)).filter(([targetId]) =>
-					liveTargetIds.has(targetId),
+			targetStates: withLocalFolders(
+				Object.fromEntries(
+					Object.entries(healTargetStates(otherState.targetStates, duplicates.targets)).filter(([targetId]) =>
+						liveTargetIds.has(targetId),
+					),
 				),
+				settings.mappings,
 			),
 			activeJournal: healJournal(otherState.activeJournal),
 		};
 	}
 	return {
 		settings,
-		targetStates: healTargetStates(own.targetStates, duplicates.targets),
+		targetStates: withLocalFolders(healTargetStates(own.targetStates, duplicates.targets), settings.mappings),
 		activeJournal: safeJournal,
 		recentLogs: [...recentLogs, ...warnLogs].slice(-200),
 		...(deviceId ? { deviceId } : {}),

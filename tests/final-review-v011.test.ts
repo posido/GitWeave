@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { type RequestUrlParam, type RequestUrlResponse } from 'obsidian';
 import type { FolderMapping, GitWeavePersistedData, MappingTarget, ProviderAccount, PullRequestResult } from '../src/types';
-import { buildVaultChangelogMarkdown } from '../src/changelog/changelog-generator';
+import { buildVaultChangelogMarkdown, generateVaultChangelogNote } from '../src/changelog/changelog-generator';
 import { decryptWithPassphrase, encryptWithPassphrase, isEncryptedEnvelope } from '../src/crypto/e2ee';
 import { de } from '../src/i18n/de';
 import { en } from '../src/i18n/en';
@@ -323,6 +323,10 @@ class MockProvider implements GitForgeProvider {
 		);
 	}
 
+	getIssue(_o: string, _r: string, issueNumber: number): Promise<RemoteIssue | null> {
+		return Promise.resolve(this.issues.get(issueNumber) ?? null);
+	}
+
 	createIssue(_o: string, _r: string, params: CreateIssueParams): Promise<RemoteIssue> {
 		return Promise.resolve({
 			number: 1,
@@ -555,7 +559,8 @@ describe('final review: encryption', () => {
 		await provider.seedRemoteFile('main', 'a.md', 'tampered', 'remote-2');
 		const result = await device.sync();
 		expect(result.status).toBe('error');
-		expect(result.message).toContain('is not encrypted');
+		expect(result.message).toContain('was replaced by an unencrypted version');
+		expect(result.message).not.toContain('turn it off');
 		expect(await device.read('a.md')).toBe('secret');
 	});
 
@@ -612,9 +617,9 @@ describe('final review: deletions and unusual names', () => {
 				remotePaths: remote,
 				localPaths: local,
 				trackedPaths: new Set(tracked),
-				isUnchangedLocally: () => unchanged,
+				canReplaceLocally: () => unchanged,
 			});
-			return { remote: Object.fromEntries(found.remote), local: Array.from(found.local) };
+			return { remote: Object.fromEntries(found.remote), local: Array.from(found.local.keys()) };
 		};
 		expect(find(['README.md'], ['readme.md'])).toEqual({ remote: { 'README.md': 'case' }, local: ['readme.md'] });
 		expect(find(['A.md', 'a.md'], [])).toEqual({ remote: { 'a.md': 'case' }, local: [] });
@@ -624,6 +629,11 @@ describe('final review: deletions and unusual names', () => {
 		expect(find(['Reise\u00a0Plan.md', 'u\u0308.md'], [])).toEqual({
 			remote: { 'Reise\u00a0Plan.md': 'unicode', 'u\u0308.md': 'unicode' },
 			local: [],
+		});
+		// 0.1.0 tracked such names although Obsidian stores them under another one.
+		expect(find(['Reise\u00a0Plan.md'], ['Reise Plan.md'], ['Reise\u00a0Plan.md'])).toEqual({
+			remote: { 'Reise\u00a0Plan.md': 'unicode' },
+			local: ['Reise Plan.md'],
 		});
 		expect(find(['note.md'], ['Note.md'], ['note.md'])).toEqual({ remote: {}, local: [] });
 		expect(find(['A.md', 'a.md'], ['A.md', 'a.md'])).toEqual({ remote: {}, local: [] });
@@ -730,9 +740,48 @@ describe('final review: pull requests, guards and merges', () => {
 		await provider.seedRemoteFile('main', 'X.md', 'new on main', 'remote-2');
 		await device.sync();
 		await device.vault.trashFile('Notes/X.md');
+		provider.compareResult = { status: 'diverged', commits: [], truncated: false };
 		const result = await device.sync();
 		expect(result.status).toBe('error');
 		expect(result.message).toContain(`"${DRAFT}" is older than "main"`);
+
+		// The same holds for a rename and for a deletion chosen in the conflict dialog.
+		await device.write('Y.md', 'new on main');
+		expect((await device.sync()).message).toContain('is older than "main"');
+		await device.vault.trashFile('Notes/Y.md');
+		await provider.seedRemoteFile('main', 'X.md', 'changed on main', 'remote-3');
+		const resolved = await device.sync({ resolvedConflicts: { 'X.md': { kind: 'use-local' } } });
+		expect(resolved.message).toContain('is older than "main"');
+	});
+
+	it('accepts a deletion that is already on the draft branch', async () => {
+		const provider = new MockProvider();
+		await provider.seedRemoteFile('main', 'X.md', 'x');
+		await provider.seedRemoteFile('main', 'keep.md', 'k');
+		await provider.seedRemoteFile(DRAFT, 'keep.md', 'k', 'draft-1');
+		const device = new Device(prPair(), provider);
+		await device.sync();
+		await device.vault.trashFile('Notes/X.md');
+		for (const status of ['ahead', 'diverged'] as const) {
+			provider.compareResult = { status, commits: [], truncated: false };
+			provider.listFileHistory = () => Promise.resolve(status === 'diverged' ? [commitDetail('d')] : []);
+			device.data = { ...device.data, targetStates: { 'tgt-1': { ...device.state!, draftBranches: {}, pendingPrBranches: [] } } };
+			expect((await device.sync()).status, status).toBe('synced');
+			expect(device.state?.draftBranches?.[DRAFT]?.['X.md']?.deleted).toBe(true);
+			expect((await device.sync()).status, status).toBe('noop');
+		}
+		expect(provider.commitCalls).toHaveLength(0);
+	});
+
+	it('keeps syncing while confirmed deletions wait on the draft branch', async () => {
+		const provider = new MockProvider();
+		for (const name of ['a.md', 'b.md', 'c.md']) await provider.seedRemoteFile('main', name, name);
+		const device = new Device(prPair(), provider);
+		await device.sync();
+		for (const name of ['a.md', 'b.md', 'c.md']) await device.vault.trashFile(`Notes/${name}`);
+		expect((await device.sync()).message).toContain('"Notes" is empty');
+		expect((await device.sync({ confirmedPlan: true })).status).toBe('synced');
+		expect((await device.sync()).status).toBe('noop');
 	});
 
 	it('does not drop a change that a merged draft branch already contained', async () => {
@@ -785,13 +834,20 @@ describe('final review: pull requests, guards and merges', () => {
 		await device.write('b.md', 'b');
 		expect((await device.sync()).status).toBe('synced');
 		expect(device.state?.lastVerifiedCommitSha).toBe('c1');
+		await device.write('b.md', 'b2');
+		expect((await device.sync()).status).toBe('synced');
+		expect(device.state?.lastVerifiedCommitSha).toBe('c1');
 		const healed = healPersistedData(JSON.parse(JSON.stringify(device.data)));
 		expect(healed.targetStates['tgt-1']?.lastVerifiedCommitSha).toBe('c1');
 
 		device.configure({ direction: 'bidirectional' });
 		provider.recentCommits = [commitDetail('c2', { verified: false }), commitDetail('own-commit-1', { verified: false })];
 		expect((await device.plan()).plan.aborted?.code).toBe('UNVERIFIED_COMMIT');
-		provider.recentCommits = [commitDetail('c2'), commitDetail('own-commit-1', { verified: false })];
+		provider.recentCommits = [
+			commitDetail('c2'),
+			commitDetail('own-commit-1', { verified: false }),
+			commitDetail('own-commit-2', { verified: false }),
+		];
 		expect((await device.sync()).status).toBe('synced');
 		expect(device.state?.lastVerifiedCommitSha).toBeUndefined();
 	});
@@ -980,12 +1036,55 @@ describe('final review: devices, accounts and startup', () => {
 		const { plugin } = makePlugin(stored('A', 'a.md'), secrets);
 		const mapping = { ...makeMapping().mapping, encryption: encrypted({ secretKeyId: 'gitweave-e2ee-map-1' }) };
 		const flag = () =>
-			(plugin as unknown as { persisted: GitWeavePersistedData }).persisted.targetStates['tgt-1']?.files['a.md']?.encrypted;
+			(plugin as unknown as { persisted: GitWeavePersistedData }).persisted.targetStates['tgt-1']?.files['a.md']?.reencrypt;
 		await plugin.saveMapping(mapping, 'old');
+		expect(flag()).toBeUndefined();
+
+		// A running sync still records files as encrypted with the old passphrase, so the change waits for it.
+		let finishSync: () => void = () => undefined;
+		Object.assign(plugin, { syncQueue: new Promise<void>((resolve) => (finishSync = resolve)) });
+		const saving = plugin.saveMapping(mapping, 'new');
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		expect(secrets.get('gitweave-e2ee-map-1')).toBe('old');
+		finishSync();
+		await saving;
 		expect(flag()).toBe(true);
-		await plugin.saveMapping(mapping, 'new');
-		expect(flag()).toBe(false);
 		expect(secrets.get('gitweave-e2ee-map-1')).toBe('new');
+	});
+
+	it('ties sync states to their folder, so a folder renamed on one device deletes nothing on another', async () => {
+		const provider = new MockProvider();
+		for (const name of ['a.md', 'b.md', 'c.md']) await provider.seedRemoteFile('main', name, name);
+		const device = new Device(makeMapping(), provider);
+		await device.sync();
+		expect(device.state?.localFolder).toBe('Notes');
+		// The other device renamed the folder; here only part of the renamed folder has arrived.
+		await device.vault.writeBinary('Docs/a.md', utf8ToBytes('a.md'));
+		device.configure({ localFolder: 'Docs' });
+		expect((await device.plan()).plan.operations.some((op) => op.kind === 'push-delete')).toBe(false);
+		expect((await device.sync()).status).toBe('synced');
+		expect(remotePaths(provider)).toEqual(['a.md', 'b.md', 'c.md']);
+		expect(device.vault.fileExists('Docs/b.md')).toBe(true);
+		expect(device.state?.localFolder).toBe('Docs');
+
+		// Renaming inside Obsidian moves the files too, so the state stays valid.
+		const { plugin } = makePlugin(healPersistedData(stored('A', 'a.md'), undefined, 'A'));
+		const rename = plugin as unknown as {
+			updateSettingsWith: (update: unknown, renamed: boolean) => Promise<boolean>;
+			persisted: GitWeavePersistedData;
+		};
+		expect(rename.persisted.targetStates['tgt-1']?.localFolder).toBe('Notes');
+		const moved = makeMapping({ localFolder: 'Docs' }).mapping;
+		await rename.updateSettingsWith(() => ({ mappings: [moved] }), true);
+		expect(rename.persisted.targetStates['tgt-1']?.localFolder).toBe('Docs');
+	});
+
+	it('answers recovery and secret scans before the vault is loaded instead of running them', async () => {
+		const { plugin, notices } = makePlugin(stored('A', 'a.md'));
+		Object.assign(plugin, { engine: { recoverPendingJournal: () => Promise.reject(new Error('must not run')) } });
+		await plugin.recoverJournalFromView();
+		await plugin.scanAllMappedFoldersForSecrets();
+		expect(notices).toEqual([en.noticeVaultLoading, en.noticeVaultLoading]);
 	});
 
 	it('removes the token of a deleted account and deletes entries by ID', async () => {
@@ -1049,6 +1148,22 @@ describe('final review: Markdown', () => {
 		expect(transformMarkdownInbound(pushed, { ...options, resolveLink: () => 'assets/pic.png' })).toBe('![[pic.png]]\n');
 	});
 
+	it('keeps links stable that leave the mapping, are ambiguous, or sit in raw HTML', () => {
+		expect(out('[[../../Wiki/x]] ![[../../Wiki/p.png]]\n')).toBe('[x](../../Wiki/x.md) ![p.png](../../Wiki/p.png)\n');
+		const pushed = '![pic.png](../assets/pic.png)\n';
+		const resolveLink = () => 'assets/pic.png';
+		expect(transformMarkdownInbound(pushed, { ...options, resolveLink })).toBe('![[pic.png]]\n');
+		expect(transformMarkdownInbound(pushed, { ...options, resolveLink, isAmbiguousName: () => true })).toBe(pushed);
+		const html = '<pre>\nUse [[Note]] here\n\n    [[1, 2]]\n</pre>\n';
+		expect(out(`${html}\n[[posts/a]]\n`)).toBe(`${html}\n[a](a.md)\n`);
+		expect(out('[[config.yaml#Basic usage]]\n', { resolveLink: () => 'config.yaml.md' })).toBe(
+			'[config.yaml](../config.yaml.md#basic-usage)\n',
+		);
+		expect(out('[[config.yaml#Basic usage]]\n', { resolveLink: () => 'config.yaml' })).toBe(
+			'[config.yaml](../config.yaml#Basic%20usage)\n',
+		);
+	});
+
 	it('leaves math alone and does not append .md to other documents', () => {
 		expect(out('$[[x]]$ and $$[[y]]$$ but $5 [[posts/a]] or $6\n')).toBe('$[[x]]$ and $$[[y]]$$ but $5 [a](a.md) or $6\n');
 		expect(out('[[posts/report.docx]] ![[doc.pdf #page=2]]\n')).toBe('[report.docx](report.docx) ![doc.pdf#page=2](../assets/doc.pdf#page=2)\n');
@@ -1090,7 +1205,10 @@ describe('final review: issues, changelog, scanner and diff', () => {
 		const path = vault.listFilesUnder('Notes')[0]?.path ?? '';
 		const edited = bytesToUtf8(await vault.readBinary(path)).replace('issue_state: open', 'issue_state: later');
 		await vault.writeBinary(path, utf8ToBytes(edited));
-		expect((await syncRepositoryIssues({ vault, provider, mapping, target })).skipped).toBe(1);
+		expect(await syncRepositoryIssues({ vault, provider, mapping, target })).toMatchObject({
+			skipped: 0,
+			unknownStatePaths: [path],
+		});
 		expect(bytesToUtf8(await vault.readBinary(path))).toBe(edited);
 	});
 
@@ -1181,9 +1299,13 @@ describe('final review: providers', () => {
 
 	it('shows an empty history for notes without commits', async () => {
 		const answer = (status: number) => () => Promise.resolve(jsonResponse(status, { message: 'nope' }));
-		const forgejo = new ForgejoProvider(base('https://git.example.com/api/v1', answer(404)));
+		const forgejoWith = (branchStatus: number) =>
+			new ForgejoProvider(
+				base('https://git.example.com/api/v1', (req) => answer(req.url.includes('/branches/') ? branchStatus : 404)()),
+			);
 		const github = new GitHubProvider(base('https://api.github.com', answer(409)));
-		expect(await forgejo.listFileHistory('o', 'r', 'main', 'a.md')).toEqual([]);
+		expect(await forgejoWith(200).listFileHistory('o', 'r', 'main', 'a.md')).toEqual([]);
+		await expect(forgejoWith(404).listFileHistory('o', 'r', 'main', 'a.md')).rejects.toThrow(/404/);
 		expect(await github.listFileHistory('o', 'r', 'main', 'a.md')).toEqual([]);
 	});
 
@@ -1199,6 +1321,31 @@ describe('final review: providers', () => {
 		);
 		await forgejo.createIssue('acme', 'r', { title: 't', body: '', labels: ['Bug', 'docs'] });
 		expect(body.labels).toEqual([9, 3]);
+
+		const withoutOrgScope = new ForgejoProvider(
+			base('https://git.example.com/api/v1', (req) =>
+				Promise.resolve(req.url.includes('/orgs/') ? jsonResponse(403, {}) : jsonResponse(200, [])),
+			),
+		);
+		await expect(withoutOrgScope.createIssue('acme', 'r', { title: 't', body: '', labels: ['bug'] })).rejects.toThrow(
+			/organization: read/,
+		);
+	});
+
+	it('reads single issues and treats missing ones as gone', async () => {
+		const respond = (status: number) => () =>
+			Promise.resolve(jsonResponse(status, { number: 5, iid: 5, title: 't', state: 'closed', html_url: '', web_url: '' }));
+		const providers = (status: number) => [
+			new GitHubProvider(base('https://api.github.com', respond(status))),
+			new GitLabProvider(base('https://gitlab.com/api/v4', respond(status))),
+			new ForgejoProvider(base('https://git.example.com/api/v1', respond(status))),
+		];
+		for (const provider of providers(200)) {
+			expect(await provider.getIssue('o', 'r', 5)).toMatchObject({ number: 5, state: 'closed' });
+		}
+		for (const provider of providers(404)) {
+			expect(await provider.getIssue('o', 'r', 5)).toBeNull();
+		}
 	});
 
 	it('reads GitLab namespaces directly and trusts signatures GitLab made itself', async () => {
@@ -1218,5 +1365,334 @@ describe('final review: providers', () => {
 		expect((await gitlab.createRepository({ name: 'n', owner: 'dev' })).owner).toBe('dev');
 		expect(urls.some((u) => u.includes('search='))).toBe(false);
 		expect((await gitlab.listFileHistory('o', 'r', 'main', 'a.md'))[0]?.verified).toBe(true);
+	});
+});
+
+describe('final review, round 2: encryption changes on several devices', () => {
+	/** Two devices that share one encrypted repository. */
+	const twoDevices = async (encryptFirst: boolean) => {
+		const provider = new MockProvider();
+		const make = () => new Device(makeMapping(encryptFirst ? { encryption: encrypted() } : {}), provider);
+		const a = make();
+		const b = make();
+		await a.write('note.md', 'v1');
+		await a.write('gone.md', 'delete me');
+		await a.write('private.md', 'shared\n\n%%private\nmine\n%%\n');
+		await a.sync();
+		await b.sync();
+		await b.write('private.md', 'shared\n\n%%private\nonly on b\n%%\n');
+		return { provider, a, b };
+	};
+	const changePassphrase = (device: Device): void => {
+		const state = device.state!;
+		device.passphrase = 'new passphrase';
+		const files = Object.fromEntries(Object.entries(state.files).map(([path, file]) => [path, { ...file, reencrypt: true }]));
+		device.data = { ...device.data, targetStates: { 'tgt-1': { ...state, files } } };
+	};
+	const editOnA = async (a: Device): Promise<void> => {
+		await a.write('note.md', 'v2 from a');
+		await a.write('private.md', 'shared and extended\n\n%%private\nmine\n%%\n');
+		await a.vault.trashFile('Notes/gone.md');
+		expect((await a.sync()).status).toBe('synced');
+	};
+	const expectCleanPull = async (provider: MockProvider, b: Device): Promise<void> => {
+		const commits = provider.commitCalls.length;
+		const result = await b.sync();
+		expect(result.conflicts).toEqual([]);
+		expect(result.status).toBe('synced');
+		expect(await b.read('note.md')).toBe('v2 from a');
+		expect(await b.read('private.md')).toBe('shared and extended\n\n%%private\nonly on b\n%%\n');
+		expect(b.vault.fileExists('Notes/gone.md')).toBe(false);
+		expect(provider.commitCalls).toHaveLength(commits);
+		expect((await b.sync()).status).toBe('noop');
+	};
+
+	it('pulls cleanly when encryption is turned on, or off, on the second device later', async () => {
+		const { provider, a, b } = await twoDevices(false);
+		a.configure({ encryption: encrypted() });
+		await editOnA(a);
+		b.configure({ encryption: encrypted() });
+		await expectCleanPull(provider, b);
+
+		const off = await twoDevices(true);
+		off.a.configure({ encryption: { ...DEFAULT_ENCRYPTION, secretKeyId: 'k' } });
+		await editOnA(off.a);
+		expect(remoteText(off.provider, 'note.md')).toBe('v2 from a');
+		off.b.configure({ encryption: { ...DEFAULT_ENCRYPTION, secretKeyId: 'k' } });
+		await expectCleanPull(off.provider, off.b);
+	});
+
+	it('pulls cleanly when the new passphrase is entered on the second device later', async () => {
+		const { provider, a, b } = await twoDevices(true);
+		changePassphrase(a);
+		await editOnA(a);
+		for (const { bytes } of provider.branches.get('main')?.files.values() ?? []) {
+			expect(isEncryptedEnvelope(bytes)).toBe(true);
+		}
+		expect(Object.values(a.state?.files ?? {}).some((file) => file.reencrypt)).toBe(false);
+		changePassphrase(b);
+		await expectCleanPull(provider, b);
+	});
+
+	it('takes over a plaintext edit made before the other device knew about the encryption', async () => {
+		for (const alsoEditedLocally of [false, true]) {
+			const { provider, a, b } = await twoDevices(false);
+			a.configure({ encryption: encrypted() });
+			await b.write('note.md', 'v1\nb');
+			await b.sync();
+			if (alsoEditedLocally) await a.write('note.md', 'a\nv1');
+			const first = await a.sync();
+			expect(first.status, first.message).toBe('synced');
+			await a.sync();
+			expect(await a.read('note.md')).toBe(alsoEditedLocally ? 'a\nv1\nb' : 'v1\nb');
+			for (const [path, { bytes }] of provider.branches.get('main')?.files ?? []) {
+				expect(isEncryptedEnvelope(bytes), path).toBe(true);
+			}
+			expect((await a.sync()).status).toBe('noop');
+		}
+	});
+
+	it('finds a wrong passphrase behind plaintext files and is not fooled by one renamed file', async () => {
+		const { provider, a } = await twoDevices(true);
+		for (let i = 0; i < 6; i += 1) await provider.seedRemoteFile('main', `LICENSE-${i}`, 'x', 'remote-9');
+		const typo = new Device(makeMapping({ encryption: encrypted() }), provider);
+		typo.passphrase = 'typo';
+		await typo.write('mine.md', 'mine');
+		const commits = provider.commitCalls.length;
+		expect((await typo.sync()).message).toContain('wrong passphrase');
+		expect(provider.commitCalls).toHaveLength(commits);
+
+		const files = provider.branches.get('main')!.files;
+		files.set('renamed.md', files.get('note.md')!);
+		files.delete('note.md');
+		const pusher = new Device(makeMapping({ encryption: encrypted(), direction: 'push-only' }), provider);
+		await pusher.write('mine.md', 'mine');
+		expect((await pusher.sync()).status).toBe('synced');
+		expect(a.passphrase).toBe(pusher.passphrase);
+	});
+
+	it('shows old revisions and previews without advice that would decrypt the repository', async () => {
+		const { provider, a } = await twoDevices(true);
+		provider.readFileAtCommit = () => Promise.resolve(utf8ToBytes('before encryption'));
+		expect(await a.engine.readNoteRevisionText(a.pair.mapping, a.pair.target, 'c', 'Notes/note.md')).toBe('before encryption');
+		const blob = provider.branches.get('main')!.files.get('note.md')!.bytes;
+		provider.readFileAtCommit = () => Promise.resolve(blob);
+		a.configure({ encryption: { ...DEFAULT_ENCRYPTION, secretKeyId: 'k' } });
+		await expect(a.engine.readNoteRevisionText(a.pair.mapping, a.pair.target, 'c', 'Notes/note.md')).rejects.toThrow(
+			'This version is encrypted',
+		);
+		const ctx = await a.plan();
+		const op = ctx.plan.operations.find((item) => item.path === 'note.md')!;
+		expect(op.kind).toBe('push-update');
+		await expect(a.engine.previewOperationDiff(a.pair.mapping, a.pair.target, ctx, op)).rejects.toThrow(
+			'This upload replaces it',
+		);
+	});
+
+	it('announces files it skipped because of their encryption once', async () => {
+		const { provider } = await twoDevices(true);
+		const plain = new Device(makeMapping(), provider);
+		await plain.write('note.md', 'v1');
+		await plain.write('gone.md', 'delete me');
+		await plain.write('private.md', 'shared');
+		const commits = provider.commitCalls.length;
+		const first = await plain.sync();
+		expect(first.status).toBe('synced');
+		expect(first.message).toContain('Skipped 3 remote file(s)');
+		expect(plain.data.recentLogs.at(-1)?.message).toContain('Skipped 3 remote file(s)');
+		expect((await plain.sync()).status).toBe('noop');
+		expect(provider.commitCalls).toHaveLength(commits);
+	});
+});
+
+describe('final review, round 2: links and unchanged notes', () => {
+	const linked = (overrides: Partial<FolderMapping> = {}) => {
+		const provider = new MockProvider();
+		const device: Device = new Device(makeMapping({ transformProfile: 'github-commonmark', ...overrides }), provider, {
+			resolveLinkpath: (link, source) => {
+				const paths = Array.from(device.vault.files.keys());
+				const dir = source.slice(0, source.lastIndexOf('/') + 1);
+				const names = [link, `${link}.md`];
+				return (
+					paths.find((path) => names.some((name) => path === dir + name)) ??
+					paths.find((path) => names.some((name) => path === name || path.endsWith(`/${name}`))) ??
+					null
+				);
+			},
+		});
+		return { provider, device };
+	};
+
+	it('does not upload or question a note only because its links render differently now', async () => {
+		for (const direction of ['bidirectional', 'pull-only'] as const) {
+			const { provider, device } = linked({ direction });
+			await provider.seedRemoteFile('main', 'a.md', 'see [[Unique]]\n');
+			expect((await device.sync()).status).toBe('synced');
+			const commits = provider.commitCalls.length;
+			await device.vault.writeBinary('Notes/deep/Unique.md', utf8ToBytes('target'));
+			const { operations } = (await device.plan()).plan;
+			expect(operations.find((op) => op.path === 'a.md')?.kind, direction).toBe('unchanged');
+			await device.sync();
+			expect(provider.commitCalls.slice(commits).flatMap((c) => c.changes.map((change) => change.path))).not.toContain('a.md');
+		}
+		// An edited note is rendered with the current links.
+		const { provider, device } = linked();
+		await device.write('a.md', 'see [[Unique]]\n');
+		await device.write('deep/Unique.md', 'target');
+		await device.sync();
+		expect(remoteText(provider, 'a.md')).toBe('see [Unique](deep/Unique.md)\n');
+	});
+
+	it('refreshes baselines from older versions of a pull-only mapping without a conflict', async () => {
+		const { provider, device } = linked({ direction: 'pull-only' });
+		await provider.seedRemoteFile('main', 'a.md', 'see [[Unique]]\n');
+		await device.sync();
+		const file = device.state!.files['a.md']!;
+		device.data = {
+			...device.data,
+			targetStates: { 'tgt-1': { ...device.state!, files: { 'a.md': { ...file, localRawKey: undefined, localBlobSha: 'old rendering' } } } },
+		};
+		const result = await device.sync();
+		expect(result.conflicts).toEqual([]);
+		expect(result.status).toBe('synced');
+		expect((await device.sync()).status).toBe('noop');
+	});
+
+	it('never links to backups or excluded notes', async () => {
+		const { provider, device } = linked();
+		await device.vault.writeBinary('Notes/_gitweave-backups/run/files/posts/a.md', utf8ToBytes('old'));
+		await device.write('Health/Private/Diagnosis.md', '---\nprivate: true\n---\nx');
+		await device.write('ignored/Plan.md', 'x');
+		await device.write('gitweave.ignore', 'ignored/\n');
+		await device.write('b.md', '[[a]] [[Diagnosis]] [[Plan]]\n');
+		await device.sync();
+		expect(remoteText(provider, 'b.md')).toBe('[a](a.md) [Diagnosis](Diagnosis.md) [Plan](Plan.md)\n');
+	});
+
+	it('uploads again when the render settings change', async () => {
+		const { provider, device } = linked({ transformProfile: 'none' });
+		await device.write('a.md', '[[b]]\n');
+		await device.write('b.md', 'b');
+		await device.sync();
+		device.configure({ transformProfile: 'github-commonmark' });
+		await device.sync();
+		expect(remoteText(provider, 'a.md')).toBe('[b](b.md)\n');
+	});
+});
+
+describe('final review, round 2: smaller fixes', () => {
+	it('applies ignore rules level by level like git', () => {
+		const included = (path: string, rules: string[]): boolean => !isPathExcluded(path, rules);
+		const manual = ['/*', '!/foo', '/foo/*', '!/foo/bar'];
+		expect(['foo/bar/x.md', 'foo/bar/deep/y.md'].every((path) => included(path, manual))).toBe(true);
+		expect(['foo/a.md', 'other/a.md', 'a.md'].some((path) => included(path, manual))).toBe(false);
+		expect(included('Public/a.md', ['/*', '!/Public'])).toBe(true);
+		const journal = ['Journal/*', '!Journal', '!Journal/public.md'];
+		expect(included('Journal/diary.md', journal)).toBe(false);
+		expect(included('Journal/public.md', journal)).toBe(true);
+		expect(included('Private/public.md', ['Private/', '!Private/public.md'])).toBe(true);
+		expect(included('docs/a.md', ['docs/**', '!docs/'])).toBe(false);
+	});
+
+	it('rolls back a rename in case on file systems that ignore case', async () => {
+		class CaseInsensitiveVault extends MemoryVault {
+			override writeBinary(filePath: string, data: Uint8Array): Promise<void> {
+				const clash = Array.from(this.files.keys()).some(
+					(path) => path !== filePath && path.toLowerCase() === filePath.toLowerCase(),
+				);
+				return clash ? Promise.reject(new Error('File already exists.')) : super.writeBinary(filePath, data);
+			}
+		}
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		Object.assign(device, { vault: new CaseInsensitiveVault() });
+		Object.assign((device.engine as unknown as { deps: SyncEngineDependencies }).deps, { vault: device.vault });
+		await device.vault.ensureFolder('Notes');
+		await device.write('todo.md', 'one');
+		await device.write('z.md', 'z');
+		await device.sync();
+		provider.branches.get('main')!.files.delete('todo.md');
+		await provider.seedRemoteFile('main', 'Todo.md', 'two', 'remote-2');
+		const broken = await provider.seedRemoteFile('main', 'z.md', 'z2', 'remote-2');
+		provider.blobs.delete(broken);
+		const result = await device.sync();
+		expect(result.status).toBe('error');
+		expect(result.message).not.toContain('rollback failed');
+		expect(await device.read('todo.md')).toBe('one');
+		expect(device.vault.fileExists('Notes/Todo.md')).toBe(false);
+	});
+
+	it('withholds a rename in case if the old note has private text', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		await device.write('todo.md', 'one\n\n%%private\nmine\n%%\n');
+		await device.sync();
+		provider.branches.get('main')!.files.delete('todo.md');
+		await provider.seedRemoteFile('main', 'Todo.md', 'two', 'remote-2');
+		expect((await device.sync()).conflicts).toEqual([]);
+		expect(await device.read('todo.md')).toContain('mine');
+		expect(device.vault.fileExists('Notes/Todo.md')).toBe(false);
+	});
+
+	it('keeps CRLF when a conflict is resolved by hand', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		await device.write('a.md', 'one\r\ntwo\r\n');
+		await device.sync();
+		await device.write('a.md', 'local\r\ntwo\r\n');
+		await provider.seedRemoteFile('main', 'a.md', 'remote\r\ntwo\r\n', 'remote-2');
+		expect((await device.sync()).conflicts).toEqual(['a.md']);
+		await device.sync({ resolvedConflicts: { 'a.md': { kind: 'custom-text', text: 'local\r\nremote\ntwo\n' } } });
+		expect(await device.read('a.md')).toBe('local\r\nremote\r\ntwo\r\n');
+		expect(remoteText(provider, 'a.md')).toBe('local\r\nremote\r\ntwo\r\n');
+	});
+
+	it('claims an earlier upload only for notes it uploaded', async () => {
+		const provider = new MockProvider();
+		await provider.seedRemoteFile('main', 'a.md', 'from a colleague');
+		const device = new Device(makeMapping(), provider);
+		await device.write('a.md', '---\nprivate: true\n---\nmine');
+		await device.write('b.md', 'b');
+		await device.sync();
+		await device.write('b.md', '---\nprivate: true\n---\nb');
+		const reasonOf = async (path: string) => (await device.plan()).plan.operations.find((op) => op.path === path)?.reason;
+		expect(await reasonOf('a.md')).toContain('already has a different file with this name');
+		expect(await reasonOf('b.md')).toContain('previously synced copy');
+	});
+
+	it('writes changelogs with the local date, lists moved-out notes and keeps the old report if the branch is gone', async () => {
+		const markdown = buildVaultChangelogMarkdown({
+			mappingLabel: 'L',
+			localFolder: 'Notes',
+			remotePath: 'vault',
+			targetLabel: 'o/r@main',
+			windowDays: 7,
+			generatedIso: '2026-12-24T23:30:00Z',
+			dateStamp: '2026-12-25',
+			commits: [
+				commitDetail('c', { files: [{ path: 'archive/old.md', previousPath: 'vault/old.md', status: 'renamed' }] }),
+			],
+		});
+		expect(markdown).toContain('2026-12-25');
+		expect(markdown).toContain('- `vault/old.md`');
+
+		const provider = new MockProvider();
+		const vault = new MemoryVault();
+		const { mapping, target } = makeMapping();
+		const now = new Date(2026, 11, 25, 0, 30);
+		const { filePath } = await generateVaultChangelogNote({ vault, provider, mapping, target, windowDays: 7, now });
+		expect(filePath).toContain('changelog-2026-12-25-');
+		const writes = vault.writeCount;
+		provider.branches.clear();
+		await expect(
+			generateVaultChangelogNote({ vault, provider, mapping, target, windowDays: 7, now, locale: 'en' }),
+		).rejects.toThrow('No changelog was written');
+		expect(vault.writeCount).toBe(writes);
+	});
+
+	it('shows a removed blank line', () => {
+		expect(computeLineDiff('\n', 'x')).toMatchObject({ additions: 1, deletions: 1 });
+		expect(computeLineDiff('', 'x')).toMatchObject({ additions: 1, deletions: 0 });
+		expect(computeLineDiff('a\n', 'a\nb')).toMatchObject({ additions: 1, deletions: 0 });
 	});
 });

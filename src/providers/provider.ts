@@ -199,6 +199,8 @@ export interface GitForgeProvider {
 		state?: 'open' | 'closed' | 'all',
 		limit?: number,
 	): Promise<{ issues: RemoteIssue[]; truncated: boolean }>;
+	/** Returns `null` if the issue does not exist (any more). */
+	getIssue(owner: string, repo: string, issueNumber: number): Promise<RemoteIssue | null>;
 	createIssue(owner: string, repo: string, params: CreateIssueParams): Promise<RemoteIssue>;
 	updateIssueState(
 		owner: string,

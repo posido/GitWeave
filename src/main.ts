@@ -79,6 +79,9 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	private isUnloaded = false;
 	private runningSyncs = 0;
 	private readonly pendingIntervalRuns = new Set<string>();
+	/** Mappings whose change-triggered sync waits for other syncs and will still see the latest edits. */
+	private readonly waitingOnSaveRuns = new Set<string>();
+	private settingTab: GitWeaveSettingTab | null = null;
 
 	async onload(): Promise<void> {
 		const rawData: unknown = await this.loadData();
@@ -129,7 +132,8 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 
 		this.registerView(VIEW_TYPE_SOURCE_CONTROL, (leaf) => new SourceControlView(leaf, this));
 
-		this.addSettingTab(new GitWeaveSettingTab(this.app, this));
+		this.settingTab = new GitWeaveSettingTab(this.app, this);
+		this.addSettingTab(this.settingTab);
 
 		this.addRibbonIcon('git-branch', translate(this.settings.locale, 'ribbonTooltip'), () => {
 			this.runUserAction(() => this.openSourceControlView());
@@ -220,6 +224,8 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			this.closeOrphanedTargetModals(incoming.settings.mappings);
 			this.updateStatusBar(this.lastStatusState, this.lastStatusDetail);
 			this.refreshOpenSourceControlViews();
+			// Rows of an open settings tab would otherwise save the old values back.
+			this.settingTab?.update();
 		});
 	}
 
@@ -502,10 +508,18 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				if (this.isUnloaded) {
 					return;
 				}
-				const current = this.settings.mappings.find((m) => m.id === mappingId);
-				if (current && current.enabled && current.schedule === 'on-save') {
-					void this.syncMapping(current, 'auto', true);
+				if (this.waitingOnSaveRuns.has(mappingId)) {
+					return;
 				}
+				this.waitingOnSaveRuns.add(mappingId);
+				void this.syncQueue.then(() => {
+					this.waitingOnSaveRuns.delete(mappingId);
+					const current = this.settings.mappings.find((m) => m.id === mappingId);
+					if (!this.isUnloaded && current && current.enabled && current.schedule === 'on-save') {
+						return this.syncMapping(current, 'auto', true);
+					}
+					return undefined;
+				});
 			}, 4000);
 			this.onSaveTimers.set(mappingId, timerId);
 		}
@@ -540,7 +554,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 								return mapping;
 							});
 							return mutated ? { mappings: nextMappings } : null;
-						});
+						}, true);
 						if (changed && !this.isUnloaded) {
 							this.notify(
 								'info',
@@ -684,6 +698,8 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 
 	private async updateSettingsWith(
 		updater: (current: GitWeaveSettings) => Partial<GitWeaveSettings> | null,
+		/** The files moved together with a changed `localFolder`, so the sync states stay valid. */
+		foldersWereRenamed = false,
 	): Promise<boolean> {
 		return this.enqueuePersistedSave(async () => {
 			if (this.isUnloaded) {
@@ -700,6 +716,9 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			const candidatePersisted: GitWeavePersistedData = {
 				...this.persisted,
 				settings: nextSettings,
+				targetStates: foldersWereRenamed
+					? this.moveTargetStates(nextSettings.mappings)
+					: this.persisted.targetStates,
 			};
 			await this.saveData(candidatePersisted);
 			this.settings = nextSettings;
@@ -711,6 +730,20 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			this.refreshOpenSourceControlViews();
 			return true;
 		});
+	}
+
+	private moveTargetStates(nextMappings: readonly FolderMapping[]): GitWeavePersistedData['targetStates'] {
+		const next = { ...this.persisted.targetStates };
+		for (const mapping of nextMappings) {
+			const oldFolder = this.settings.mappings.find((m) => m.id === mapping.id)?.localFolder;
+			for (const target of mapping.targets) {
+				const state = next[target.id];
+				if (state && oldFolder !== mapping.localFolder && (state.localFolder ?? oldFolder) === oldFolder) {
+					next[target.id] = { ...state, localFolder: mapping.localFolder };
+				}
+			}
+		}
+		return next;
 	}
 
 	async updateSettings(patch: Partial<GitWeaveSettings>): Promise<void> {
@@ -884,6 +917,17 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	}
 
 	async saveMapping(mapping: FolderMapping, e2eePassphraseInput: string): Promise<void> {
+		const save = (): Promise<void> => this.persistMapping(mapping, e2eePassphraseInput);
+		// A running sync would record its files as encrypted with the current passphrase and undo the change.
+		await (this.isNewPassphrase(mapping, e2eePassphraseInput) ? this.enqueueSync(save) : save());
+	}
+
+	private isNewPassphrase(mapping: FolderMapping, e2eePassphraseInput: string): boolean {
+		const stored = this.app.secretStorage.getSecret(mapping.encryption.secretKeyId);
+		return Boolean(e2eePassphraseInput && stored && stored !== e2eePassphraseInput);
+	}
+
+	private async persistMapping(mapping: FolderMapping, e2eePassphraseInput: string): Promise<void> {
 		await this.enqueuePersistedSave(async () => {
 			if (this.isUnloaded) {
 				throw new Error('GitWeave plugin instance was unloaded; reopen settings to save.');
@@ -938,12 +982,8 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			const nextMappings = prevMapping
 				? this.settings.mappings.map((m) => (m.id === mapping.id ? sanitizedMapping : m))
 				: [...this.settings.mappings, sanitizedMapping];
-			const storedPassphrase = this.app.secretStorage.getSecret(mapping.encryption.secretKeyId);
-			const passphraseChanged = Boolean(
-				e2eePassphraseInput && storedPassphrase && storedPassphrase !== e2eePassphraseInput,
-			);
 			const prunedTargetStates = this.computePrunedTargetStates(nextMappings);
-			const nextTargetStates = passphraseChanged
+			const nextTargetStates = this.isNewPassphrase(mapping, e2eePassphraseInput)
 				? this.markForReencryption(prunedTargetStates, sanitizedMapping)
 				: prunedTargetStates;
 			const nextSettings: GitWeaveSettings = {
@@ -985,7 +1025,10 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			next[target.id] = {
 				...state,
 				files: Object.fromEntries(
-					Object.entries(state.files).map(([path, file]) => [path, { ...file, encrypted: false }]),
+					Object.entries(state.files).map(([path, file]) => [
+						path,
+						file.encrypted ? { ...file, reencrypt: true } : file,
+					]),
 				),
 				...(state.draftBranches
 					? {
@@ -995,7 +1038,9 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 									Object.fromEntries(
 										Object.entries(entries).map(([path, entry]) => [
 											path,
-											entry.deleted ? entry : { ...entry, localPlainSha: 'passphrase-changed' },
+											entry.deleted
+												? entry
+												: { ...entry, localPlainSha: 'passphrase-changed', localRawKey: undefined },
 										]),
 									),
 								]),
@@ -1393,7 +1438,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	}
 
 	async recoverJournalFromView(): Promise<void> {
-		if (this.isUnloaded) {
+		if (this.isUnloaded || !this.isVaultReady(true)) {
 			return;
 		}
 		try {
@@ -1839,7 +1884,12 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
 		const cachedShare = this.recentNoteShares.get(file);
 		// If the share was written to the note and is gone from it now, the user removed it on purpose.
-		const wasUnlinked = Boolean(cachedShare?.savedToNote && !rawText.includes(cachedShare.id));
+		const wasUnlinked = Boolean(
+			cachedShare?.savedToNote &&
+				!rawText
+					.split(/\r?\n/)
+					.some((line) => line.startsWith('gitweave_share_id:') && line.includes(cachedShare.id)),
+		);
 		const validCachedShare =
 			cachedShare && !wasUnlinked && supportedAccounts.some((a) => a.id === cachedShare.accountId)
 				? cachedShare
@@ -1944,7 +1994,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		}
 		const mappings = this.settings.mappings.filter((m) => m.enabled && m.targets.length > 0);
 		if (mappings.length === 0) {
-			this.tell(translate(this.settings.locale, 'scNoMappingsTitle'));
+			this.tellNoActiveMapping();
 			return;
 		}
 		new ChangelogModal({
@@ -1988,7 +2038,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		}
 		const mappings = this.settings.mappings.filter((m) => m.enabled && m.targets.length > 0);
 		if (mappings.length === 0) {
-			this.tell(translate(this.settings.locale, 'scNoMappingsTitle'));
+			this.tellNoActiveMapping();
 			return;
 		}
 		new SyncIssuesModal({
@@ -2039,7 +2089,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		}
 		const mappings = this.settings.mappings.filter((m) => m.enabled && m.targets.length > 0);
 		if (mappings.length === 0) {
-			this.tell(translate(this.settings.locale, 'scNoMappingsTitle'));
+			this.tellNoActiveMapping();
 			return;
 		}
 		const cleanPath = normalizePosixPath(file.path);
@@ -2219,11 +2269,15 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				const livePair = requireLivePair();
 				return this.engine.readNoteRevisionText(livePair.mapping, livePair.target, sha, cleanPath);
 			},
-			restoreRevision: (sha, asCopy) =>
-				this.enqueueSync(() => {
+			restoreRevision: async (sha, asCopy) => {
+				const restored = await this.enqueueSync(() => {
 					const livePair = requireLivePair();
 					return this.engine.restoreNoteRevision(livePair.mapping, livePair.target, sha, cleanPath, asCopy);
-				}),
+				});
+				// GitWeave ignores its own writes, but a restored note is a change the user wants to sync.
+				this.scheduleOnSaveForPath(restored.targetPath);
+				return restored;
+			},
 			onModalClose: () => {
 				const set = this.activeTimeMachineModals.get(target.id);
 				if (set) {
@@ -2244,7 +2298,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	}
 
 	async scanAllMappedFoldersForSecrets(): Promise<void> {
-		if (this.isUnloaded) {
+		if (this.isUnloaded || !this.isVaultReady(true)) {
 			return;
 		}
 		try {
@@ -2310,7 +2364,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 								ruleLabel: 'Non-UTF-8 or NUL-containing Markdown (cannot verify privacy/secrets)',
 								redactedPreview: '<non-UTF-8 or binary Markdown bytes>',
 							});
-						} else if (mapping.privacyGate.secretScanEnabled) {
+						} else {
 							const fallbackText = decodeFallbackSecretScanText(relPath, bytes);
 							if (fallbackText !== undefined) {
 								findings.push(

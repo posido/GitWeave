@@ -74,6 +74,10 @@ export interface TrackedFileState {
 	baseBlobSha: string;
 	lastSyncedAt: string;
 	encrypted: boolean;
+	/** Local bytes and render settings of the last sync. While they match, the note counts as unchanged. */
+	localRawKey?: string;
+	/** Set after a passphrase change until the file was uploaded with the new passphrase. */
+	reencrypt?: boolean;
 }
 
 export interface DraftBranchFileState {
@@ -82,10 +86,13 @@ export interface DraftBranchFileState {
 	deleted?: boolean;
 	resolvedBaseRemoteSha?: string;
 	baseRemoteSha?: string;
+	localRawKey?: string;
 }
 
 export interface TargetSyncState {
 	targetId: string;
+	/** Vault folder that `files` describes. */
+	localFolder?: string;
 	lastCommitSha: string | null;
 	lastSyncedAt: string | null;
 	lastError: string | null;

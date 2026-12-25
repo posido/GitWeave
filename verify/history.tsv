@@ -614,3 +614,10 @@ ts	id	event	commit	hash	note	result
 2026-12-25T10:01:54Z	privacy-secret-gate	run	93ef7bc	10f09612e7c90e92	exit 0, 0.3 s	holds
 2026-12-25T10:01:55Z	journal-recovery	run	93ef7bc	ac205346011a31ef	exit 0, 0.2 s	holds
 2026-12-25T10:01:55Z	sync-system-model	run	93ef7bc	2d324fc85fd567ff	exit 0, 0.3 s	holds
+2026-12-25T10:27:39Z	reconciler-safety	run	f45c7de	fcc4e12e7940906a	exit 0, 0.4 s	holds
+2026-12-25T10:27:40Z	privacy-secret-gate	run	f45c7de	10f09612e7c90e92	exit 0, 0.6 s	holds
+2026-12-25T10:27:40Z	journal-recovery	run	f45c7de	ac205346011a31ef	exit 0, 0.5 s	holds
+2026-12-25T10:27:41Z	sync-system-model	run	f45c7de	4cac6f33cbc5748e	exit 0, 0.5 s	holds
+2026-12-25T10:28:06Z	waived-src-ui-focus-ts	waive	f45c7de		Two DOM helpers that keep keyboard focus across re-renders; checked in the browser harness, no state rule to extract	waived
+2026-12-25T10:28:07Z	reconciler-safety	sync	f45c7de	fcc4e12e7940906a	Retention note now distinguishes tracked notes from files that merely share a name; no operation kind changed.	holds
+2026-12-25T10:28:08Z	sync-system-model	sync	f45c7de	4cac6f33cbc5748e	Same reconciler change: only the reason text and baseSha of excluded notes. Transitions unchanged.	holds

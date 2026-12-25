@@ -287,6 +287,10 @@ class InMemoryForgeProvider implements GitForgeProvider {
 		return Promise.resolve([]);
 	}
 
+	getIssue(): Promise<null> {
+		return Promise.resolve(null);
+	}
+
 	createIssue(_o: string, _r: string, params: CreateIssueParams): Promise<RemoteIssue> {
 		return Promise.resolve({
 			number: 1,

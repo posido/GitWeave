@@ -317,15 +317,17 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 	const attachRemoteRetentionNote = (
 		op: PlannedOperation,
 		remote: RemoteFileSnapshot | undefined,
+		base: TrackedFileState | undefined,
 	): PlannedOperation => {
 		if (!remote) {
 			return op;
 		}
-		const baseReason = op.reason ?? t('planGateDefault');
+		const reason = (op.reason ?? t('planGateDefault')).replace(/\.$/, '');
 		return {
 			...op,
 			remoteSha: remote.sha,
-			reason: t('planRemoteCopyRemains', { reason: baseReason.replace(/\.$/, '') }),
+			...(base ? { baseSha: base.baseBlobSha } : {}),
+			reason: t(base ? 'planRemoteCopyRemains' : 'planRemoteTwinExists', { reason }),
 		};
 	};
 
@@ -435,7 +437,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 			if (local && (!remote || localSha !== remoteSha)) {
 				const privacy = checkPrivacyOnly(path, local);
 				if (privacy.excludedOp) {
-					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
+					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote, base));
 					continue;
 				}
 				if (!isStaged(path)) {
@@ -509,7 +511,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 				if (local) {
 					const privacy = checkPrivacyOnly(path, local);
 					if (privacy.excludedOp) {
-						rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
+						rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote, base));
 						continue;
 					}
 					if (!remoteChanged && base?.localBlobSha === local.sha) {
@@ -610,7 +612,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 			if (local) {
 				const privacy = checkPrivacyOnly(path, local);
 				if (privacy.excludedOp) {
-					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
+					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote, base));
 					continue;
 				}
 				if (!isStaged(path)) {
@@ -664,7 +666,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 			if (local) {
 				const privacy = checkPrivacyOnly(path, local);
 				if (privacy.excludedOp) {
-					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
+					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote, base));
 					continue;
 				}
 				if (privacy.strippedBlocks > 0 || local.hasLossyOutboundTransform) {
@@ -724,7 +726,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		if (local) {
 			const privacy = checkPrivacyOnly(path, local);
 			if (privacy.excludedOp) {
-				rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
+				rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote, base));
 				continue;
 			}
 			// Intentionally only scan diverged files when staged so unstaged diverged notes never block pushing

@@ -306,14 +306,22 @@ export class SyncIssuesModal extends Modal {
 					if (summary.skipped > failed) {
 						noticeText += translate(locale, 'issueSkippedSuffix', { count: summary.skipped - failed });
 					}
-					if (failed > 0) {
-						noticeText += translate(locale, 'issueFailedSuffix', {
-							count: failed,
-							error: summary.firstStateError ?? '',
+					const unknownStatePaths = summary.unknownStatePaths ?? [];
+					if (unknownStatePaths.length > 0) {
+						noticeText += translate(locale, 'issueUnknownStateSuffix', {
+							count: unknownStatePaths.length,
+							path: unknownStatePaths[0] ?? '',
 						});
 					}
 					if (summary.truncated) {
 						noticeText += translate(locale, 'issueTruncatedSuffix');
+					}
+					if (failed > 0) {
+						// Last, because the host's error text may end without a period.
+						noticeText += translate(locale, 'issueFailedSuffix', {
+							count: failed,
+							error: summary.firstStateError ?? '',
+						});
 					}
 					new Notice(noticeText);
 					this.busy = false;
