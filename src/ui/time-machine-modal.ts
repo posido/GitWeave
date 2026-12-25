@@ -13,12 +13,14 @@ export interface TimeMachineModalOptions {
 	loadHistory: () => Promise<FileCommitEntry[]>;
 	loadRevisionText: (commitSha: string) => Promise<string>;
 	restoreRevision: (commitSha: string, saveAsCopy: boolean) => Promise<{ targetPath: string; snapshotDir: string | null }>;
+	onModalClose?: () => void;
 }
 
 export class TimeMachineModal extends Modal {
 	private readonly opts: TimeMachineModalOptions;
 	private activeRequestId = 0;
 	private isClosed = false;
+	private restoreInFlight = false;
 
 	constructor(opts: TimeMachineModalOptions) {
 		super(opts.app);
@@ -85,8 +87,18 @@ export class TimeMachineModal extends Modal {
 								cls: 'mod-cta',
 								text: translate(locale, 'historyRestore'),
 							});
+							const copyBtn = actions.createEl('button', {
+								text: translate(locale, 'historySaveCopy'),
+							});
+							restoreBtn.disabled = this.restoreInFlight;
+							copyBtn.disabled = this.restoreInFlight;
 							restoreBtn.addEventListener('click', () => {
+								if (this.restoreInFlight) {
+									return;
+								}
+								this.restoreInFlight = true;
 								restoreBtn.disabled = true;
+								copyBtn.disabled = true;
 								void this.opts
 									.restoreRevision(commit.sha, false)
 									.then((res) => {
@@ -96,18 +108,26 @@ export class TimeMachineModal extends Modal {
 												backup: res.snapshotDir ?? BACKUP_ROOT_DIR,
 											}),
 										);
-										this.close();
+										if (!this.isClosed) {
+											this.close();
+										}
 									})
 									.catch((error: unknown) => {
-										restoreBtn.disabled = false;
 										new Notice(error instanceof Error ? error.message : String(error));
+									})
+									.finally(() => {
+										this.restoreInFlight = false;
+										restoreBtn.disabled = false;
+										copyBtn.disabled = false;
 									});
 							});
 
-							const copyBtn = actions.createEl('button', {
-								text: translate(locale, 'historySaveCopy'),
-							});
 							copyBtn.addEventListener('click', () => {
+								if (this.restoreInFlight) {
+									return;
+								}
+								this.restoreInFlight = true;
+								restoreBtn.disabled = true;
 								copyBtn.disabled = true;
 								void this.opts
 									.restoreRevision(commit.sha, true)
@@ -117,11 +137,17 @@ export class TimeMachineModal extends Modal {
 												path: res.targetPath,
 											}),
 										);
-										this.close();
+										if (!this.isClosed) {
+											this.close();
+										}
 									})
 									.catch((error: unknown) => {
-										copyBtn.disabled = false;
 										new Notice(error instanceof Error ? error.message : String(error));
+									})
+									.finally(() => {
+										this.restoreInFlight = false;
+										restoreBtn.disabled = false;
+										copyBtn.disabled = false;
 									});
 							});
 
@@ -167,7 +193,7 @@ export class TimeMachineModal extends Modal {
 						cls: 'gitweave-commit-item',
 						attr: { type: 'button' },
 					});
-					const top = rowEl.createDiv({ cls: 'gitweave-commit-top' });
+					const top = rowEl.createSpan({ cls: 'gitweave-commit-top' });
 					const leftMeta = top.createSpan({ cls: 'gitweave-commit-top-left' });
 					leftMeta.createSpan({ cls: 'gitweave-commit-sha', text: commit.shortSha });
 					if (commit.verified) {
@@ -180,12 +206,17 @@ export class TimeMachineModal extends Modal {
 						cls: 'gitweave-commit-date',
 						text: formatLocalDate(commit.dateIso, locale),
 					});
-					rowEl.createDiv({
+					rowEl.createSpan({
 						cls: 'gitweave-commit-msg',
 						text: commit.message || translate(locale, 'historyNoMessage'),
 					});
-					rowEl.createDiv({ cls: 'gitweave-commit-author', text: commit.authorName });
-					rowEl.addEventListener('click', () => selectCommit(commit, rowEl));
+					rowEl.createSpan({ cls: 'gitweave-commit-author', text: commit.authorName });
+					rowEl.addEventListener('click', () => {
+						if (this.restoreInFlight) {
+							return;
+						}
+						selectCommit(commit, rowEl);
+					});
 					if (idx === 0) {
 						selectCommit(commit, rowEl);
 					}
@@ -207,5 +238,6 @@ export class TimeMachineModal extends Modal {
 		this.isClosed = true;
 		this.activeRequestId += 1;
 		this.contentEl.empty();
+		this.opts.onModalClose?.();
 	}
 }

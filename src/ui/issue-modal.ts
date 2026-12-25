@@ -29,6 +29,7 @@ export class CreateIssueModal extends Modal {
 	private labelsText = '';
 	private plaintextConfirmed = false;
 	private busy = false;
+	private isClosed = false;
 
 	constructor(opts: CreateIssueModalOptions) {
 		super(opts.app);
@@ -41,6 +42,7 @@ export class CreateIssueModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.isClosed = false;
 		const { contentEl } = this;
 		const { locale, mappings } = this.opts;
 		contentEl.empty();
@@ -73,6 +75,17 @@ export class CreateIssueModal extends Modal {
 			});
 		});
 
+		let createBtn: HTMLButtonElement | null = null;
+		const updateCreateBtnState = (): void => {
+			if (createBtn) {
+				createBtn.disabled =
+					this.busy ||
+					!this.targetId ||
+					!this.title.trim() ||
+					Boolean(this.opts.requiresPlaintextConfirmation && !this.plaintextConfirmed);
+			}
+		};
+
 		if (selectedMapping.targets.length > 1) {
 			new Setting(contentEl).setName(translate(locale, 'scTargetLabel')).addDropdown((dd) => {
 				for (const target of selectedMapping.targets) {
@@ -80,6 +93,7 @@ export class CreateIssueModal extends Modal {
 				}
 				dd.setValue(this.targetId).onChange((val) => {
 					this.targetId = val;
+					updateCreateBtnState();
 				});
 			});
 		}
@@ -87,6 +101,7 @@ export class CreateIssueModal extends Modal {
 		new Setting(contentEl).setName(translate(locale, 'issueTitleField')).addText((text) => {
 			text.setValue(this.title).onChange((val) => {
 				this.title = val.trim();
+				updateCreateBtnState();
 			});
 		});
 
@@ -113,7 +128,7 @@ export class CreateIssueModal extends Modal {
 			new Setting(contentEl).setName(translate(locale, 'shareE2eeConfirm')).addToggle((toggle) => {
 				toggle.setValue(this.plaintextConfirmed).onChange((val) => {
 					this.plaintextConfirmed = val;
-					this.onOpen();
+					updateCreateBtnState();
 				});
 			});
 		}
@@ -122,23 +137,23 @@ export class CreateIssueModal extends Modal {
 		const cancelBtn = footer.createEl('button', { text: translate(locale, 'dryRunCancel') });
 		cancelBtn.addEventListener('click', () => this.close());
 
-		const createBtn = footer.createEl('button', {
+		createBtn = footer.createEl('button', {
 			cls: 'mod-cta',
 			text: translate(locale, 'issueSubmit'),
 		});
-		createBtn.disabled =
-			this.busy || !this.targetId || Boolean(this.opts.requiresPlaintextConfirmation && !this.plaintextConfirmed);
-		createBtn.addEventListener('click', () => {
+		const submitBtn = createBtn;
+		updateCreateBtnState();
+		submitBtn.addEventListener('click', () => {
 			if (
 				this.busy ||
 				!this.targetId ||
-				!this.title ||
+				!this.title.trim() ||
 				(this.opts.requiresPlaintextConfirmation && !this.plaintextConfirmed)
 			) {
 				return;
 			}
 			this.busy = true;
-			createBtn.disabled = true;
+			submitBtn.disabled = true;
 			const labels = this.labelsText
 				.split(',')
 				.map((s) => s.trim())
@@ -158,17 +173,23 @@ export class CreateIssueModal extends Modal {
 							url: issue.url,
 						}),
 					);
-					this.close();
+					this.busy = false;
+					if (!this.isClosed) {
+						this.close();
+					}
 				})
 				.catch((error: unknown) => {
 					this.busy = false;
-					createBtn.disabled = false;
 					new Notice(error instanceof Error ? error.message : String(error));
+					if (!this.isClosed) {
+						this.onOpen();
+					}
 				});
 		});
 	}
 
 	onClose(): void {
+		this.isClosed = true;
 		this.contentEl.empty();
 	}
 }
@@ -186,6 +207,7 @@ export class SyncIssuesModal extends Modal {
 	private targetId: string;
 	private includeClosed = false;
 	private busy = false;
+	private isClosed = false;
 
 	constructor(opts: SyncIssuesModalOptions) {
 		super(opts.app);
@@ -196,6 +218,7 @@ export class SyncIssuesModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.isClosed = false;
 		const { contentEl } = this;
 		const { locale, mappings } = this.opts;
 		contentEl.empty();
@@ -263,28 +286,36 @@ export class SyncIssuesModal extends Modal {
 			void this.opts
 				.onSync(this.mappingId, this.targetId, this.includeClosed)
 				.then((summary) => {
-					const baseNotice = translate(locale, 'issueSyncedNotice', {
+					let noticeText = translate(locale, 'issueSyncedNotice', {
 						folder: summary.folderPath,
 						imported: summary.imported,
 						updated: summary.updatedLocal,
 						pushed: summary.pushedStates,
 					});
-					new Notice(
-						summary.truncated
-							? `${baseNotice}${translate(locale, 'issueTruncatedSuffix')}`
-							: baseNotice,
-					);
-					this.close();
+					if (summary.skipped > 0) {
+						noticeText += translate(locale, 'issueSkippedSuffix', { count: summary.skipped });
+					}
+					if (summary.truncated) {
+						noticeText += translate(locale, 'issueTruncatedSuffix');
+					}
+					new Notice(noticeText);
+					this.busy = false;
+					if (!this.isClosed) {
+						this.close();
+					}
 				})
 				.catch((error: unknown) => {
 					this.busy = false;
-					syncBtn.disabled = false;
 					new Notice(error instanceof Error ? error.message : String(error));
+					if (!this.isClosed) {
+						this.onOpen();
+					}
 				});
 		});
 	}
 
 	onClose(): void {
+		this.isClosed = true;
 		this.contentEl.empty();
 	}
 }

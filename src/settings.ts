@@ -1,6 +1,7 @@
 import {
 	PluginSettingTab,
 	type App,
+	type Plugin,
 	type SettingDefinitionItem,
 	type SettingGroupItem,
 } from 'obsidian';
@@ -25,6 +26,7 @@ export interface GitWeaveSettingsPluginHost {
 	reorderMappings(oldIndex: number, newIndex: number): Promise<void>;
 	openSourceControlView(): Promise<void>;
 	scanAllMappedFoldersForSecrets(): Promise<void>;
+	runUserAction(action: () => Promise<void>): void;
 }
 
 function directionLabel(locale: GitWeaveSettings['locale'], direction: SyncDirection): string {
@@ -46,7 +48,7 @@ function directionLabel(locale: GitWeaveSettings['locale'], direction: SyncDirec
 export class GitWeaveSettingTab extends PluginSettingTab {
 	private readonly host: GitWeaveSettingsPluginHost;
 
-	constructor(app: App, plugin: GitWeaveSettingsPluginHost & import('obsidian').Plugin) {
+	constructor(app: App, plugin: GitWeaveSettingsPluginHost & Plugin) {
 		super(app, plugin);
 		this.host = plugin;
 	}
@@ -236,7 +238,10 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 					},
 				},
 				onDelete: (index) => {
-					void this.host.deleteAccountAt(index).then(() => this.update());
+					this.host.runUserAction(async () => {
+						await this.host.deleteAccountAt(index);
+						this.update();
+					});
 				},
 			},
 			{
@@ -259,10 +264,16 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 					},
 				},
 				onDelete: (index) => {
-					void this.host.deleteMappingAt(index).then(() => this.update());
+					this.host.runUserAction(async () => {
+						await this.host.deleteMappingAt(index);
+						this.update();
+					});
 				},
 				onReorder: (oldIndex, newIndex) => {
-					void this.host.reorderMappings(oldIndex, newIndex).then(() => this.update());
+					this.host.runUserAction(async () => {
+						await this.host.reorderMappings(oldIndex, newIndex);
+						this.update();
+					});
 				},
 			},
 			{
@@ -309,7 +320,7 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 					{
 						name: translate(locale, 'settingsOpenSourceControl'),
 						action: () => {
-							void this.host.openSourceControlView();
+							this.host.runUserAction(() => this.host.openSourceControlView());
 						},
 					},
 					{

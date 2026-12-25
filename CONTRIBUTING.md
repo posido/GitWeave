@@ -31,7 +31,7 @@ Every pull request must pass `npm run check` with zero warnings and zero `npm au
 
 ## Release and Obsidian Community checklist
 
-Before publishing a public release and submitting to `obsidianmd/obsidian-releases`:
+Before publishing a public release and submitting via `community.obsidian.md`:
 
 1. Make the GitHub repository public under the MIT license, then run `npm run repo:protect`. This activates `Protect main` (squash PRs, linear history, required `verify` check, CodeQL) and `Protect release tags`.
 2. Verify that `fundingUrl` in `manifest.json` (`https://github.com/sponsors/posido`) returns HTTP 200. Remove `fundingUrl` before submission if GitHub Sponsors is not active yet.

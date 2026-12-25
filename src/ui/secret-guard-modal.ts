@@ -1,4 +1,4 @@
-import { Modal, type App } from 'obsidian';
+import { Modal, Notice, type App } from 'obsidian';
 import type { LocalePreference, SecretFinding } from '../types';
 import { translate } from '../i18n';
 
@@ -8,6 +8,7 @@ export interface SecretGuardModalOptions {
 	findings: SecretFinding[];
 	auditOnly?: boolean;
 	onOverrideOnce?: () => Promise<void>;
+	onModalClose?: () => void;
 }
 
 export class SecretGuardModal extends Modal {
@@ -62,12 +63,15 @@ export class SecretGuardModal extends Modal {
 			});
 			overrideBtn.addEventListener('click', () => {
 				this.close();
-				void overrideHandler();
+				void overrideHandler().catch((error: unknown) => {
+					new Notice(error instanceof Error ? error.message : String(error));
+				});
 			});
 		}
 	}
 
 	onClose(): void {
 		this.contentEl.empty();
+		this.opts.onModalClose?.();
 	}
 }

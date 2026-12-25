@@ -80,3 +80,525 @@ ts	id	event	commit	hash	note	result
 2026-12-24T09:27:33Z	reconciler-safety	sync	3fcaea8	3cb40c2b9b2478db	Hardened pull branches against erasing private blocks and added remote-retention warnings on excluded notes; all 288 states still agree.	holds
 2026-12-24T09:27:34Z	privacy-secret-gate	sync	3fcaea8	86b933fdca1e3b9a	Rewrote stripPrivateBlocks as single-pass state machine blocking unclosed private blocks and tightened secret placeholder token matching; all 160 states hold.	holds
 2026-12-24T09:27:34Z	sync-system-model	sync	3fcaea8	25c16f4ea135b1b9	Verified end-to-end privacy, reconciler, and journal seam after OPUS and OpenRouter review fixes; all 8 states hold.	holds
+2026-12-24T10:56:10Z	reconciler-safety	run	2eb8958	c6a804e01bee7db1	exit 0, 0.3 s	holds
+2026-12-24T10:56:10Z	privacy-secret-gate	run	2eb8958	146bc01a2473c57d	exit 0, 0.2 s	holds
+2026-12-24T10:56:10Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T10:56:11Z	sync-system-model	run	2eb8958	dcf9d791a5dd181b	exit 0, 0.2 s	holds
+2026-12-24T10:56:11Z	reconciler-safety	sync	2eb8958	c6a804e01bee7db1	v0.1.1 RECHECK-1 pull-only unchanged optimization when remote unchanged and local has private blocks	holds
+2026-12-24T10:56:12Z	privacy-secret-gate	sync	2eb8958	146bc01a2473c57d	v0.1.1 RECHECK-2 and RECHECK-14 container-aware fences, unclosed private fence fail-closed, escaped backticks, and quoted YAML keys	holds
+2026-12-24T10:56:12Z	sync-system-model	sync	2eb8958	dcf9d791a5dd181b	v0.1.1 reconciler and privacy gate hardening verified across exhaustive system model	holds
+2026-12-24T11:17:42Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 0.2 s	holds
+2026-12-24T11:17:42Z	privacy-secret-gate	run	2eb8958	8e6cf2286203f8ee	exit 0, 0.2 s	holds
+2026-12-24T11:17:42Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T11:17:43Z	sync-system-model	run	2eb8958	e22779751d451f7f	exit 0, 0.2 s	holds
+2026-12-24T11:17:43Z	reconciler-safety	sync	2eb8958	08a0cbe2f2051e20	v0.1.1 Round-2 L-3 skip secret scan on unstaged diverged notes and tighten pull-only localBlobSha baseline check	holds
+2026-12-24T11:17:43Z	privacy-secret-gate	sync	2eb8958	8e6cf2286203f8ee	v0.1.1 Round-2 H-1 tab/blockquote-exit/combined container fence handling and sticky fail-closed container private marker guard	holds
+2026-12-24T11:17:44Z	sync-system-model	sync	2eb8958	e22779751d451f7f	v0.1.1 Round-2 reconciler and privacy gate hardening verified across exhaustive system model	holds
+2026-12-24T11:30:53Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 0.2 s	holds
+2026-12-24T11:30:54Z	privacy-secret-gate	run	2eb8958	647f7c1179aea882	exit 0, 0.2 s	holds
+2026-12-24T11:30:54Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T11:30:54Z	sync-system-model	run	2eb8958	0c3a313aae893863	exit 0, 0.2 s	holds
+2026-12-24T11:30:55Z	privacy-secret-gate	sync	2eb8958	647f7c1179aea882	v0.1.1 Round-3 M-A sticky container-fence guard, L-C multiline inline backticks, L-D empty frontmatter	holds
+2026-12-24T11:30:55Z	sync-system-model	sync	2eb8958	0c3a313aae893863	v0.1.1 Round-3 privacy gate updates verified in exhaustive system model	holds
+2026-12-24T11:50:23Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 0.3 s	holds
+2026-12-24T11:50:23Z	privacy-secret-gate	run	2eb8958	e30f6d93b9011652	exit 0, 0.2 s	holds
+2026-12-24T11:50:24Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T11:50:24Z	sync-system-model	run	2eb8958	b813cccbb91e7a02	exit 0, 0.2 s	holds
+2026-12-24T11:50:24Z	privacy-secret-gate	sync	2eb8958	e30f6d93b9011652	Round-4 R4-1/R4-4 frontmatter-gate hardening verified	holds
+2026-12-24T11:50:25Z	sync-system-model	sync	2eb8958	b813cccbb91e7a02	Round-4 R4-1/R4-4 end-to-end hardening verified	holds
+2026-12-24T12:12:37Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 0.2 s	holds
+2026-12-24T12:12:37Z	privacy-secret-gate	run	2eb8958	d4d37c73c24534cf	exit 0, 0.2 s	holds
+2026-12-24T12:12:37Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T12:12:37Z	sync-system-model	run	2eb8958	d19aeaeaef89245a	exit 0, 0.2 s	holds
+2026-12-24T12:12:38Z	privacy-secret-gate	sync	2eb8958	d4d37c73c24534cf	Round-5 JSON frontmatter fail-closed and sanitizer hardening verified	holds
+2026-12-24T12:12:38Z	sync-system-model	sync	2eb8958	d19aeaeaef89245a	Round-5 end-to-end hardening verified	holds
+2026-12-24T12:22:28Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 0.2 s	holds
+2026-12-24T12:22:29Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T12:22:29Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T12:22:29Z	sync-system-model	run	2eb8958	27011d5d069934bc	exit 0, 0.2 s	holds
+2026-12-24T12:22:29Z	privacy-secret-gate	sync	2eb8958	cbb96550b407f63e	Round-6 F7 frontmatter comment+indent hardening verified	holds
+2026-12-24T12:22:30Z	sync-system-model	sync	2eb8958	27011d5d069934bc	Round-6 F1-F8 end-to-end hardening verified	holds
+2026-12-24T12:31:48Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 0.2 s	holds
+2026-12-24T12:31:49Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T12:31:49Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T12:31:49Z	sync-system-model	run	2eb8958	27011d5d069934bc	exit 0, 0.2 s	holds
+2026-12-24T12:37:19Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 0.3 s	holds
+2026-12-24T12:37:19Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.3 s	holds
+2026-12-24T12:37:20Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T12:37:20Z	sync-system-model	run	2eb8958	27011d5d069934bc	exit 0, 0.3 s	holds
+2026-12-24T12:41:22Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 0.2 s	holds
+2026-12-24T12:41:22Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T12:41:22Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T12:41:22Z	sync-system-model	run	2eb8958	27011d5d069934bc	exit 0, 0.2 s	holds
+2026-12-24T12:46:45Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 0.2 s	holds
+2026-12-24T12:46:46Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T12:46:46Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T12:46:46Z	sync-system-model	run	2eb8958	27011d5d069934bc	exit 0, 0.2 s	holds
+2026-12-24T12:50:36Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 0.2 s	holds
+2026-12-24T12:50:36Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T12:50:36Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T12:50:37Z	sync-system-model	run	2eb8958	27011d5d069934bc	exit 0, 0.2 s	holds
+2026-12-24T12:54:45Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 1 s	holds
+2026-12-24T12:54:46Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.6 s	holds
+2026-12-24T12:54:47Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.6 s	holds
+2026-12-24T12:54:47Z	sync-system-model	run	2eb8958	27011d5d069934bc	exit 0, 0.5 s	holds
+2026-12-24T13:06:11Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 0.2 s	holds
+2026-12-24T13:06:12Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T13:06:12Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T13:06:12Z	sync-system-model	run	2eb8958	27011d5d069934bc	exit 0, 0.2 s	holds
+2026-12-24T13:21:33Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 0.3 s	holds
+2026-12-24T13:21:34Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T13:21:34Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T13:21:34Z	sync-system-model	run	2eb8958	27011d5d069934bc	exit 0, 0.2 s	holds
+2026-12-24T13:35:16Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 0.2 s	holds
+2026-12-24T13:35:17Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T13:35:17Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T13:35:17Z	sync-system-model	run	2eb8958	27011d5d069934bc	exit 0, 0.2 s	holds
+2026-12-24T13:47:24Z	reconciler-safety	run	2eb8958	08a0cbe2f2051e20	exit 0, 0.2 s	holds
+2026-12-24T13:47:24Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T13:47:24Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T13:47:24Z	sync-system-model	run	2eb8958	27011d5d069934bc	exit 0, 0.2 s	holds
+2026-12-24T14:02:57Z	reconciler-safety	run	2eb8958	258be79f62f1ad37	exit 0, 0.3 s	holds
+2026-12-24T14:02:57Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.3 s	holds
+2026-12-24T14:02:57Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T14:02:57Z	sync-system-model	run	2eb8958	ec0f0e8e5678f604	exit 0, 0.3 s	holds
+2026-12-24T14:03:43Z	reconciler-safety	sync	2eb8958	258be79f62f1ad37	Added scoped approvedSecretFingerprints filter in checkSecretGuard; 3-tree reconciler, direction isolation, staging, and missing-folder invariants unchanged and verified exhaustively.	holds
+2026-12-24T14:03:44Z	sync-system-model	sync	2eb8958	ec0f0e8e5678f604	Added scoped approvedSecretFingerprints filter in reconciler checkSecretGuard; end-to-end privacy, secret gating, reconciler, and journal invariants unchanged and verified exhaustively.	holds
+2026-12-24T14:03:44Z	reconciler-safety	run	2eb8958	258be79f62f1ad37	exit 0, 0.3 s	holds
+2026-12-24T14:03:44Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.3 s	holds
+2026-12-24T14:03:45Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.3 s	holds
+2026-12-24T14:03:45Z	sync-system-model	run	2eb8958	ec0f0e8e5678f604	exit 0, 0.2 s	holds
+2026-12-24T14:08:43Z	reconciler-safety	run	2eb8958	258be79f62f1ad37	exit 0, 0.2 s	holds
+2026-12-24T14:08:43Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T14:08:44Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T14:08:44Z	sync-system-model	run	2eb8958	ec0f0e8e5678f604	exit 0, 0.2 s	holds
+2026-12-24T14:15:26Z	reconciler-safety	run	2eb8958	258be79f62f1ad37	exit 0, 0.2 s	holds
+2026-12-24T14:15:26Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T14:15:26Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T14:15:27Z	sync-system-model	run	2eb8958	ec0f0e8e5678f604	exit 0, 0.2 s	holds
+2026-12-24T14:19:41Z	reconciler-safety	run	2eb8958	258be79f62f1ad37	exit 0, 0.3 s	holds
+2026-12-24T14:19:41Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.3 s	holds
+2026-12-24T14:19:42Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T14:19:42Z	sync-system-model	run	2eb8958	ec0f0e8e5678f604	exit 0, 0.2 s	holds
+2026-12-24T14:24:05Z	reconciler-safety	run	2eb8958	258be79f62f1ad37	exit 0, 0.3 s	holds
+2026-12-24T14:24:05Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.3 s	holds
+2026-12-24T14:24:05Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T14:24:06Z	sync-system-model	run	2eb8958	ec0f0e8e5678f604	exit 0, 0.3 s	holds
+2026-12-24T14:33:04Z	reconciler-safety	run	2eb8958	258be79f62f1ad37	exit 0, 0.4 s	holds
+2026-12-24T14:33:05Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.3 s	holds
+2026-12-24T14:33:05Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.4 s	holds
+2026-12-24T14:33:05Z	sync-system-model	run	2eb8958	ec0f0e8e5678f604	exit 0, 0.3 s	holds
+2026-12-24T14:43:31Z	reconciler-safety	run	2eb8958	258be79f62f1ad37	exit 0, 0.3 s	holds
+2026-12-24T14:43:32Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T14:43:32Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T14:43:32Z	sync-system-model	run	2eb8958	ec0f0e8e5678f604	exit 0, 0.3 s	holds
+2026-12-24T14:51:55Z	reconciler-safety	run	2eb8958	258be79f62f1ad37	exit 0, 0.5 s	holds
+2026-12-24T14:51:56Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.9 s	holds
+2026-12-24T14:51:57Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 1.2 s	holds
+2026-12-24T14:51:58Z	sync-system-model	run	2eb8958	ec0f0e8e5678f604	exit 0, 1.5 s	holds
+2026-12-24T15:03:48Z	reconciler-safety	run	2eb8958	83ddbec147e581e1	exit 0, 0.4 s	holds
+2026-12-24T15:03:49Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.3 s	holds
+2026-12-24T15:03:49Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.3 s	holds
+2026-12-24T15:03:49Z	sync-system-model	run	2eb8958	754711769a6880a7	exit 0, 0.3 s	holds
+2026-12-24T15:03:50Z	reconciler-safety	sync	2eb8958	83ddbec147e581e1	Preserve lossy-transformed Obsidian notes via three-way-merge/conflict on remote changes (R25-1)	holds
+2026-12-24T15:03:50Z	sync-system-model	sync	2eb8958	754711769a6880a7	Sync system model ledger after R25-1 reconciler update	holds
+2026-12-24T15:11:19Z	reconciler-safety	run	2eb8958	929e73ea40ab6c4a	exit 0, 0.3 s	holds
+2026-12-24T15:11:19Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T15:11:20Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T15:11:20Z	sync-system-model	run	2eb8958	b375854dc4571732	exit 0, 0.2 s	holds
+2026-12-24T15:11:20Z	reconciler-safety	sync	2eb8958	929e73ea40ab6c4a	Exclude non-UTF-8 or NUL-containing Markdown notes when privacy gate is enabled (R26-3)	holds
+2026-12-24T15:11:21Z	sync-system-model	sync	2eb8958	b375854dc4571732	Sync system model ledger after R26-3 reconciler update	holds
+2026-12-24T15:21:25Z	reconciler-safety	run	2eb8958	2f0a095975d26e16	exit 0, 0.2 s	holds
+2026-12-24T15:21:25Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T15:21:25Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T15:21:26Z	sync-system-model	run	2eb8958	08b2eea2645f5dc4	exit 0, 0.2 s	holds
+2026-12-24T15:21:26Z	reconciler-safety	sync	2eb8958	2f0a095975d26e16	Avoid pull-only re-pull loop on unchanged inbound-transformed notes (R27-4)	holds
+2026-12-24T15:21:26Z	sync-system-model	sync	2eb8958	08b2eea2645f5dc4	Sync system model ledger after R27-4 reconciler update	holds
+2026-12-24T15:30:46Z	reconciler-safety	run	2eb8958	2f0a095975d26e16	exit 0, 0.2 s	holds
+2026-12-24T15:30:47Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T15:30:47Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T15:30:47Z	sync-system-model	run	2eb8958	08b2eea2645f5dc4	exit 0, 0.2 s	holds
+2026-12-24T15:38:10Z	reconciler-safety	run	2eb8958	2f0a095975d26e16	exit 0, 0.2 s	holds
+2026-12-24T15:38:10Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T15:38:11Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T15:38:11Z	sync-system-model	run	2eb8958	08b2eea2645f5dc4	exit 0, 0.2 s	holds
+2026-12-24T15:44:28Z	reconciler-safety	run	2eb8958	2f0a095975d26e16	exit 0, 0.2 s	holds
+2026-12-24T15:44:28Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T15:44:28Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T15:44:29Z	sync-system-model	run	2eb8958	08b2eea2645f5dc4	exit 0, 0.2 s	holds
+2026-12-24T16:03:20Z	reconciler-safety	run	2eb8958	2f0a095975d26e16	exit 0, 0.2 s	holds
+2026-12-24T16:03:20Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T16:03:20Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T16:03:21Z	sync-system-model	run	2eb8958	08b2eea2645f5dc4	exit 0, 0.2 s	holds
+2026-12-24T16:15:21Z	reconciler-safety	run	2eb8958	2f0a095975d26e16	exit 0, 0.2 s	holds
+2026-12-24T16:15:21Z	privacy-secret-gate	run	2eb8958	cbb96550b407f63e	exit 0, 0.2 s	holds
+2026-12-24T16:15:21Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T16:15:22Z	sync-system-model	run	2eb8958	08b2eea2645f5dc4	exit 0, 0.2 s	holds
+2026-12-24T16:42:55Z	reconciler-safety	run	2eb8958	82b0cc44de16b379	exit 0, 0.2 s	holds
+2026-12-24T16:42:55Z	privacy-secret-gate	run	2eb8958	7d63972eabe97af1	exit 0, 0.2 s	holds
+2026-12-24T16:42:56Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T16:42:56Z	sync-system-model	run	2eb8958	3394eba2c479f3a0	exit 0, 0.1 s	holds
+2026-12-24T16:42:56Z	reconciler-safety	sync	2eb8958	82b0cc44de16b379	detectRenames requires unmodified deleted side relative to baseSha; single-note reconciler invariants unchanged	holds
+2026-12-24T16:42:56Z	privacy-secret-gate	sync	2eb8958	7d63972eabe97af1	parseFrontmatter complexKeys fails closed on multi-line/tagged YAML privacy keys; all privacy invariants preserved	holds
+2026-12-24T16:42:56Z	sync-system-model	sync	2eb8958	3394eba2c479f3a0	reconciler rename guard and frontmatter complexKeys fail-closed hardening preserve end-to-end safety invariants	holds
+2026-12-24T17:12:42Z	reconciler-safety	run	2eb8958	82b0cc44de16b379	exit 0, 0.2 s	holds
+2026-12-24T17:12:43Z	privacy-secret-gate	run	2eb8958	415078f5199ca901	exit 0, 0.2 s	holds
+2026-12-24T17:12:43Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T17:12:43Z	sync-system-model	run	2eb8958	8e89e3eadfd0c41b	exit 0, 0.2 s	holds
+2026-12-24T17:12:43Z	privacy-secret-gate	sync	2eb8958	415078f5199ca901	parseFrontmatter fails closed on explicit/tagged YAML root keys; all privacy gate invariants preserved	holds
+2026-12-24T17:12:44Z	sync-system-model	sync	2eb8958	8e89e3eadfd0c41b	frontmatter root-key fail-closed check preserves end-to-end safety invariants	holds
+2026-12-24T17:48:55Z	reconciler-safety	run	2eb8958	82b0cc44de16b379	exit 0, 0.2 s	holds
+2026-12-24T17:48:55Z	privacy-secret-gate	run	2eb8958	5b5902344515f21e	exit 0, 0.1 s	holds
+2026-12-24T17:48:55Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T17:48:56Z	sync-system-model	run	2eb8958	d8838b52c39ee665	exit 0, 0.2 s	holds
+2026-12-24T17:48:56Z	privacy-secret-gate	sync	2eb8958	5b5902344515f21e	parseFrontmatter fails closed on backslash-escaped or malformed quoted YAML root keys	holds
+2026-12-24T17:48:56Z	sync-system-model	sync	2eb8958	d8838b52c39ee665	quoted YAML root-key fail-closed check preserves end-to-end safety invariants	holds
+2026-12-24T18:13:55Z	reconciler-safety	run	2eb8958	82b0cc44de16b379	exit 0, 0.2 s	holds
+2026-12-24T18:13:55Z	privacy-secret-gate	run	2eb8958	2d24050f7dd1ba82	exit 0, 0.2 s	holds
+2026-12-24T18:13:56Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T18:13:56Z	sync-system-model	run	2eb8958	884548bb041d7ec1	exit 0, 0.2 s	holds
+2026-12-24T18:13:56Z	privacy-secret-gate	sync	2eb8958	2d24050f7dd1ba82	evaluatePrivacyGate fails closed on duplicate normalized privacy/publish/exclude keys in YAML and JSON frontmatter	holds
+2026-12-24T18:13:56Z	sync-system-model	sync	2eb8958	884548bb041d7ec1	duplicate frontmatter gate key fail-closed check preserves end-to-end safety invariants	holds
+2026-12-24T18:48:56Z	reconciler-safety	run	2eb8958	82b0cc44de16b379	exit 0, 0.3 s	holds
+2026-12-24T18:48:56Z	privacy-secret-gate	run	2eb8958	39dd2fedcc2e5174	exit 0, 0.3 s	holds
+2026-12-24T18:48:57Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.3 s	holds
+2026-12-24T18:48:57Z	sync-system-model	run	2eb8958	5402374b953a7226	exit 0, 0.3 s	holds
+2026-12-24T18:48:58Z	privacy-secret-gate	sync	2eb8958	39dd2fedcc2e5174	frontmatter-gate fails closed on inconsistent YAML indentation, JSON complex values, unclosed frontmatter with gate keys, and empty paired %%private%% markers while preserving multi-blank code blocks	holds
+2026-12-24T18:48:58Z	sync-system-model	sync	2eb8958	5402374b953a7226	hardened frontmatter and private-block gate checks preserve end-to-end safety invariants	holds
+2026-12-24T19:19:08Z	reconciler-safety	run	2eb8958	24d655c3eaa1dd2e	exit 0, 0.2 s	holds
+2026-12-24T19:19:08Z	privacy-secret-gate	run	2eb8958	39aaf09246559f4a	exit 0, 0.1 s	holds
+2026-12-24T19:19:08Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T19:19:09Z	sync-system-model	run	2eb8958	fd793818e246c239	exit 0, 0.2 s	holds
+2026-12-24T19:19:09Z	reconciler-safety	sync	2eb8958	24d655c3eaa1dd2e	reconciler discloses one-way push-only/pull-only divergent replacements via operation reasons while preserving all bidirectional and safety invariants	holds
+2026-12-24T19:19:09Z	privacy-secret-gate	sync	2eb8958	39aaf09246559f4a	frontmatter-gate supports valid zero-indented YAML sequence mappings and multi-line flow/quoted values while failing closed on scalar-root children, unclosed gate keys, and stray HTML/Obsidian close markers	holds
+2026-12-24T19:19:09Z	sync-system-model	sync	2eb8958	fd793818e246c239	reconciler reason metadata and frontmatter-gate refinements preserve all end-to-end system invariants	holds
+2026-12-24T19:39:40Z	reconciler-safety	run	2eb8958	df6bdeffbb3cef1f	exit 0, 0.2 s	holds
+2026-12-24T19:39:40Z	privacy-secret-gate	run	2eb8958	f2b23e91c1f6cdce	exit 0, 0.2 s	holds
+2026-12-24T19:39:40Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T19:39:41Z	sync-system-model	run	2eb8958	7c35295e94cc897a	exit 0, 0.2 s	holds
+2026-12-24T19:39:41Z	reconciler-safety	sync	2eb8958	df6bdeffbb3cef1f	reconciler discloses one-way push-only and pull-only overwrites for both one-sided and divergent edits while preserving unmodified inbound-transformed notes	holds
+2026-12-24T19:39:41Z	privacy-secret-gate	sync	2eb8958	f2b23e91c1f6cdce	frontmatter-gate blocks nested %%private openers, root-column flow continuations, colon exclude keys, and multi-line publish values while allowing flow apostrophes and trailing comments	holds
+2026-12-24T19:39:42Z	sync-system-model	sync	2eb8958	7c35295e94cc897a	reconciler and frontmatter-gate updates preserve all end-to-end system invariants	holds
+2026-12-24T20:02:11Z	reconciler-safety	run	2eb8958	d649a11eb3d70134	exit 0, 0.2 s	holds
+2026-12-24T20:02:11Z	privacy-secret-gate	run	2eb8958	aed438b2739178f9	exit 0, 0.2 s	holds
+2026-12-24T20:02:11Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T20:02:11Z	sync-system-model	run	2eb8958	47249ee009cf5c88	exit 0, 0.2 s	holds
+2026-12-24T20:02:12Z	reconciler-safety	sync	2eb8958	d649a11eb3d70134	reconciler encrypted pull-only localUserModified check matches both localBlobSha and remoteBlobSha while preserving all safety invariants	holds
+2026-12-24T20:02:12Z	privacy-secret-gate	sync	2eb8958	aed438b2739178f9	frontmatter-gate fails closed on cross-syntax HTML/Obsidian private block overlaps, normalizes trailing colons on exclude keys, and preserves namespaced YAML keys	holds
+2026-12-24T20:02:12Z	sync-system-model	sync	2eb8958	47249ee009cf5c88	reconciler and frontmatter-gate updates preserve all end-to-end system invariants	holds
+2026-12-24T20:29:23Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.3 s	holds
+2026-12-24T20:29:23Z	privacy-secret-gate	run	2eb8958	3b22d55a83db1941	exit 0, 0.3 s	holds
+2026-12-24T20:29:24Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.3 s	holds
+2026-12-24T20:29:24Z	sync-system-model	run	2eb8958	25653dd4571114bc	exit 0, 0.3 s	holds
+2026-12-24T20:29:24Z	reconciler-safety	sync	2eb8958	02c9fd44c92731ea	reconciler pull-only disclosure wording uses neutral phrasing for content differing from last synced version	holds
+2026-12-24T20:29:25Z	privacy-secret-gate	sync	2eb8958	3b22d55a83db1941	frontmatter-gate FenceState.sawOpenPrivateMarker blocks close markers inside later fences after stripped private blocks	holds
+2026-12-24T20:29:25Z	sync-system-model	sync	2eb8958	25653dd4571114bc	reconciler and frontmatter-gate updates preserve all end-to-end system invariants	holds
+2026-12-24T20:43:40Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-24T20:43:40Z	privacy-secret-gate	run	2eb8958	7db1694f44748bd3	exit 0, 0.2 s	holds
+2026-12-24T20:43:40Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T20:43:40Z	sync-system-model	run	2eb8958	9ff537d55640bae1	exit 0, 0.2 s	holds
+2026-12-24T20:43:41Z	privacy-secret-gate	sync	2eb8958	7db1694f44748bd3	frontmatter-gate tracks privateInnerFence inside private blocks and left-to-right privateOpenDepth inside fences to block Mermaid and ordered-marker leaks	holds
+2026-12-24T20:43:41Z	sync-system-model	sync	2eb8958	9ff537d55640bae1	frontmatter-gate inner-fence and ordered-balance guards preserve all end-to-end system invariants	holds
+2026-12-24T20:49:47Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.3 s	holds
+2026-12-24T20:49:47Z	privacy-secret-gate	run	2eb8958	7fadff3eb98cab12	exit 0, 0.3 s	holds
+2026-12-24T20:49:47Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.3 s	holds
+2026-12-24T20:49:48Z	sync-system-model	run	2eb8958	cd2aa7180e3c182e	exit 0, 0.3 s	holds
+2026-12-24T20:49:48Z	privacy-secret-gate	sync	2eb8958	7fadff3eb98cab12	frontmatter-gate handles indented inner fences, container exits, inline backtick close markers, and separate HTML/Obsidian fence depths including bare %% closers	holds
+2026-12-24T20:49:49Z	sync-system-model	sync	2eb8958	cd2aa7180e3c182e	frontmatter-gate Round 43 privacy hardening preserves all end-to-end system invariants	holds
+2026-12-24T20:57:10Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-24T20:57:10Z	privacy-secret-gate	run	2eb8958	1521b475d0d1855e	exit 0, 0.2 s	holds
+2026-12-24T20:57:11Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T20:57:11Z	sync-system-model	run	2eb8958	af18efcb2d75b81f	exit 0, 0.2 s	holds
+2026-12-24T20:57:11Z	privacy-secret-gate	sync	2eb8958	1521b475d0d1855e	frontmatter-gate tracks multiline private inline code spans, ordinary HTML/Obsidian comments, quote-bounded fence exits, and 1+-column private inner fences	holds
+2026-12-24T20:57:11Z	sync-system-model	sync	2eb8958	af18efcb2d75b81f	frontmatter-gate Round 44 privacy hardening preserves all end-to-end system invariants	holds
+2026-12-24T21:13:02Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-24T21:13:02Z	privacy-secret-gate	run	2eb8958	0964c57dcb1be1ba	exit 0, 0.2 s	holds
+2026-12-24T21:13:02Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T21:13:02Z	sync-system-model	run	2eb8958	b3584a4c7ad6fcab	exit 0, 0.2 s	holds
+2026-12-24T21:13:02Z	privacy-secret-gate	sync	2eb8958	0964c57dcb1be1ba	frontmatter-gate uses exact O(N) paragraph-scoped CommonMark 6.1 code-span matching and frontmatter isolation	holds
+2026-12-24T21:13:03Z	sync-system-model	sync	2eb8958	b3584a4c7ad6fcab	frontmatter-gate Round 45 paragraph-scoped code-span matching preserves all end-to-end system invariants	holds
+2026-12-24T21:26:03Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-24T21:26:03Z	privacy-secret-gate	run	2eb8958	547e52b3ea489d9c	exit 0, 0.2 s	holds
+2026-12-24T21:26:03Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T21:26:04Z	sync-system-model	run	2eb8958	3c7ddbb319e50f3c	exit 0, 0.2 s	holds
+2026-12-24T21:26:04Z	privacy-secret-gate	sync	2eb8958	547e52b3ea489d9c	frontmatter-gate enforces CommonMark 0.31.2 HTML Types 1-6 interruption, indented-code boundaries, lazy quote paragraph inheritance, O(N) paragraph index reuse, and inline HTML tag/autolink skipping	holds
+2026-12-24T21:26:04Z	sync-system-model	sync	2eb8958	3c7ddbb319e50f3c	frontmatter-gate Round 46 O(N) CommonMark hardening preserves all end-to-end system invariants	holds
+2026-12-24T21:52:13Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-24T21:52:13Z	privacy-secret-gate	run	2eb8958	a9b1423605b5eab0	exit 0, 0.2 s	holds
+2026-12-24T21:52:13Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T21:52:13Z	sync-system-model	run	2eb8958	3f7331030922c385	exit 0, 0.2 s	holds
+2026-12-24T21:52:13Z	privacy-secret-gate	sync	2eb8958	a9b1423605b5eab0	frontmatter-gate tracks CommonMark list stacks, link-ref-def/Setext parity, raw HTML blocks Types 1-7, escaped angle brackets, blockquoted multiline tags, private HTML comments, and O(N) single-close terminator caches	holds
+2026-12-24T21:52:14Z	sync-system-model	sync	2eb8958	3f7331030922c385	frontmatter-gate Round 47 CommonMark hardening preserves all end-to-end system invariants	holds
+2026-12-24T22:05:16Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-24T22:05:17Z	privacy-secret-gate	run	2eb8958	f634b7701e02efa2	exit 0, 0.2 s	holds
+2026-12-24T22:05:17Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T22:05:17Z	sync-system-model	run	2eb8958	4d55fc3eba99cad8	exit 0, 0.2 s	holds
+2026-12-24T22:05:17Z	privacy-secret-gate	sync	2eb8958	f634b7701e02efa2	frontmatter-gate Round 48 fixes HTML block list exit, Type 2 comments, private-region HTML block parity, Type 7/open-comment guards, exact-position O(N) caches, inline link backtick checks, and case-sensitive CDATA	holds
+2026-12-24T22:05:17Z	sync-system-model	sync	2eb8958	4d55fc3eba99cad8	frontmatter-gate Round 48 hardening preserves all end-to-end system invariants	holds
+2026-12-24T22:17:02Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-24T22:17:02Z	privacy-secret-gate	run	2eb8958	770f8da2cd30283f	exit 0, 0.2 s	holds
+2026-12-24T22:17:02Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T22:17:03Z	sync-system-model	run	2eb8958	693780e2b87ff0f0	exit 0, 0.2 s	holds
+2026-12-24T22:17:03Z	privacy-secret-gate	sync	2eb8958	770f8da2cd30283f	frontmatter-gate Round 49 fixes GFM table pipe spans, private-marker Type 2 tails, sticky inline comment ambiguity, reference link label backticks, 32-paren O(N) link destination bound, Type 6-7 private blank-line desync, and paired-span fail-closed invariant	holds
+2026-12-24T22:17:03Z	sync-system-model	sync	2eb8958	693780e2b87ff0f0	frontmatter-gate Round 49 hardening preserves all end-to-end system invariants	holds
+2026-12-24T22:25:15Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-24T22:25:15Z	privacy-secret-gate	run	2eb8958	bf3b683451973271	exit 0, 0.2 s	holds
+2026-12-24T22:25:15Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T22:25:15Z	sync-system-model	run	2eb8958	5fd0031e6882bdca	exit 0, 0.1 s	holds
+2026-12-24T22:25:16Z	privacy-secret-gate	sync	2eb8958	bf3b683451973271	frontmatter-gate Round 50 fixes piped span/tag parity, NBSP Markdown blank lines, U+2028/U+2029 fail-closed guard, O(N) math backtick parity, and GFM source Type 6 block	holds
+2026-12-24T22:25:16Z	sync-system-model	sync	2eb8958	5fd0031e6882bdca	frontmatter-gate Round 50 hardening preserves all end-to-end system invariants	holds
+2026-12-24T22:33:07Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-24T22:33:07Z	privacy-secret-gate	run	2eb8958	212f8620a259c8a1	exit 0, 0.2 s	holds
+2026-12-24T22:33:07Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T22:33:07Z	sync-system-model	run	2eb8958	c9f7bf5c01b8bf7a	exit 0, 0.2 s	holds
+2026-12-24T22:33:08Z	privacy-secret-gate	sync	2eb8958	212f8620a259c8a1	frontmatter-gate Round 51 fixes multiline tag parity, NBSP list/autolink matching, escaped-dollar math, zero-padded 01. list interruption, disjoint O(N) wikilink backtick check, and cross-line inline-span opener/closer fail-closed invariant	holds
+2026-12-24T22:33:08Z	sync-system-model	sync	2eb8958	c9f7bf5c01b8bf7a	frontmatter-gate Round 51 hardening preserves all end-to-end system invariants	holds
+2026-12-24T22:40:58Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.3 s	holds
+2026-12-24T22:40:59Z	privacy-secret-gate	run	2eb8958	4abc6ede548035ef	exit 0, 0.2 s	holds
+2026-12-24T22:40:59Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T22:40:59Z	sync-system-model	run	2eb8958	8751e9cecbb0e4cf	exit 0, 0.2 s	holds
+2026-12-24T22:40:59Z	privacy-secret-gate	sync	2eb8958	4abc6ede548035ef	frontmatter-gate Round 52 fixes HTML-private %% backtick parity, dropped private paragraph unmatched ticks, O(N) GFM bare-URL autolink backticks, and mixed-marker inline-span %% closer guard	holds
+2026-12-24T22:41:00Z	sync-system-model	sync	2eb8958	8751e9cecbb0e4cf	frontmatter-gate Round 52 hardening preserves all end-to-end system invariants	holds
+2026-12-24T22:48:21Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-24T22:48:21Z	privacy-secret-gate	run	2eb8958	cf10f51daca1ca37	exit 0, 0.2 s	holds
+2026-12-24T22:48:21Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T22:48:22Z	sync-system-model	run	2eb8958	72816f51a68cf710	exit 0, 0.2 s	holds
+2026-12-24T22:48:22Z	privacy-secret-gate	sync	2eb8958	cf10f51daca1ca37	frontmatter-gate Round 53 fixes indented pseudo-fence parity tokens, cross-close private constructs swallowing public backticks, and digit-prefixed protocol URL autolinks	holds
+2026-12-24T22:48:22Z	sync-system-model	sync	2eb8958	72816f51a68cf710	frontmatter-gate Round 53 hardening preserves all end-to-end system invariants	holds
+2026-12-24T23:09:42Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.3 s	holds
+2026-12-24T23:09:42Z	privacy-secret-gate	run	2eb8958	3c68fa1703a21149	exit 0, 0.3 s	holds
+2026-12-24T23:09:42Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.3 s	holds
+2026-12-24T23:09:43Z	sync-system-model	run	2eb8958	f50b99bf24e2b259	exit 0, 0.3 s	holds
+2026-12-24T23:10:05Z	privacy-secret-gate	sync	2eb8958	3c68fa1703a21149	Reviewed 54A1-1..6 fixes in src/privacy/frontmatter-gate.ts (privateParaOpen, pseudo-fence token preservation, private quote-depth inheritance, crossing-scan code-span skip and cached terminators); all 117 Vitest tests and privacy formal model pass	holds
+2026-12-24T23:10:05Z	sync-system-model	sync	2eb8958	f50b99bf24e2b259	Reviewed 54A1-1..6 fixes in src/privacy/frontmatter-gate.ts; sync system model invariants and liveness still hold with 0 failures	holds
+2026-12-24T23:20:01Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.4 s	holds
+2026-12-24T23:20:01Z	privacy-secret-gate	run	2eb8958	01c5e066633c49e0	exit 0, 0.3 s	holds
+2026-12-24T23:20:01Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T23:20:02Z	sync-system-model	run	2eb8958	16419a620dda8d65	exit 0, 0.3 s	holds
+2026-12-24T23:20:02Z	privacy-secret-gate	sync	2eb8958	01c5e066633c49e0	Reviewed 55A1-1..4 fixes in src/privacy/frontmatter-gate.ts (isPrivateNonParaLeaf, activePrivateHtmlBlockType, hasQuoteIndentOverflow, quoted-blank pseudo-fence reset); all 117 Vitest tests and privacy formal model pass	holds
+2026-12-24T23:20:03Z	sync-system-model	sync	2eb8958	16419a620dda8d65	Reviewed 55A1-1..4 fixes in src/privacy/frontmatter-gate.ts; sync system model invariants and liveness hold with 0 failures	holds
+2026-12-24T23:28:58Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.3 s	holds
+2026-12-24T23:28:58Z	privacy-secret-gate	run	2eb8958	c192bcc03f558a57	exit 0, 0.2 s	holds
+2026-12-24T23:28:59Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-24T23:28:59Z	sync-system-model	run	2eb8958	3cf99c4b16b521d6	exit 0, 0.3 s	holds
+2026-12-24T23:28:59Z	privacy-secret-gate	sync	2eb8958	c192bcc03f558a57	Reviewed 56A1-1..5 fixes in src/privacy/frontmatter-gate.ts (cross-close HTML block scan, GFM table paragraph close, exact tab columns after >, footnote def fence/HTML guard, opening-line Type 4 end condition); all 117 Vitest tests and privacy formal model pass	holds
+2026-12-24T23:29:00Z	sync-system-model	sync	2eb8958	3cf99c4b16b521d6	Reviewed 56A1-1..5 fixes in src/privacy/frontmatter-gate.ts; sync system model invariants and liveness hold with 0 failures	holds
+2026-12-24T23:42:16Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-24T23:42:16Z	privacy-secret-gate	run	2eb8958	2c6ccf4061f0e508	exit 0, 0.2 s	holds
+2026-12-24T23:42:16Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T23:42:16Z	sync-system-model	run	2eb8958	d7ce804e84d29bf8	exit 0, 0.2 s	holds
+2026-12-24T23:42:16Z	privacy-secret-gate	sync	2eb8958	2c6ccf4061f0e508	Reviewed 57A1-1..7 fixes and direct detectOpeningFence defense-in-depth in src/privacy/frontmatter-gate.ts; all 117 Vitest tests and privacy formal model pass	holds
+2026-12-24T23:42:17Z	sync-system-model	sync	2eb8958	d7ce804e84d29bf8	Reviewed 57A1-1..7 fixes in src/privacy/frontmatter-gate.ts; sync system model invariants and liveness hold with 0 failures	holds
+2026-12-24T23:49:50Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-24T23:49:50Z	privacy-secret-gate	run	2eb8958	2774fe2f35f70d5b	exit 0, 0.2 s	holds
+2026-12-24T23:49:50Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T23:49:50Z	sync-system-model	run	2eb8958	fe0b2d1d75f8369e	exit 0, 0.2 s	holds
+2026-12-24T23:49:50Z	privacy-secret-gate	sync	2eb8958	2774fe2f35f70d5b	Reviewed 58A1-1..5 fixes in src/privacy/frontmatter-gate.ts (quoted-blank private table exit, privateListStack and footnote container indent, inOuterGfmTable clear, raw header cell count parity, container-capped detectPrivateHtmlBlockStart); all 117 Vitest tests and privacy formal model pass	holds
+2026-12-24T23:49:51Z	sync-system-model	sync	2eb8958	fe0b2d1d75f8369e	Reviewed 58A1-1..5 fixes in src/privacy/frontmatter-gate.ts; sync system model invariants and liveness hold with 0 failures	holds
+2026-12-24T23:57:57Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-24T23:57:57Z	privacy-secret-gate	run	2eb8958	728c74e4e35201d0	exit 0, 0.2 s	holds
+2026-12-24T23:57:58Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-24T23:57:58Z	sync-system-model	run	2eb8958	e0cc926363ff4345	exit 0, 0.2 s	holds
+2026-12-24T23:57:58Z	privacy-secret-gate	sync	2eb8958	728c74e4e35201d0	Reviewed 59A1-1..6 fixes in src/privacy/frontmatter-gate.ts (private HTML container indent, indented-code table exit, multi-frame listFrames with 5-space marker+1 rule, blank-quote pop preservation, same-line close container indent, quote-overflow HTML fail-closed); all 117 Vitest tests and privacy formal model pass	holds
+2026-12-24T23:57:58Z	sync-system-model	sync	2eb8958	e0cc926363ff4345	Reviewed 59A1-1..6 fixes in src/privacy/frontmatter-gate.ts; sync system model invariants and liveness hold with 0 failures	holds
+2026-12-25T00:05:08Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T00:05:08Z	privacy-secret-gate	run	2eb8958	59394314700efa5a	exit 0, 0.2 s	holds
+2026-12-25T00:05:08Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-25T00:05:09Z	sync-system-model	run	2eb8958	2c4d6089674b9057	exit 0, 0.2 s	holds
+2026-12-25T00:05:09Z	privacy-secret-gate	sync	2eb8958	59394314700efa5a	Reviewed 60A1-1..4 fixes in src/privacy/frontmatter-gate.ts (outer list/quote-overflow indented code, outer/private non-para footnote leaves, stored activePrivateHtmlBlockListFrames multi-container exit); all 117 Vitest tests and privacy formal model pass	holds
+2026-12-25T00:05:09Z	sync-system-model	sync	2eb8958	2c4d6089674b9057	Reviewed 60A1-1..4 fixes in src/privacy/frontmatter-gate.ts; sync system model invariants and liveness hold with 0 failures	holds
+2026-12-25T00:13:23Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T00:13:23Z	privacy-secret-gate	run	2eb8958	f6e6764d7c50ff1c	exit 0, 0.2 s	holds
+2026-12-25T00:13:23Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-25T00:13:23Z	sync-system-model	run	2eb8958	82400af40b7bfb41	exit 0, 0.2 s	holds
+2026-12-25T00:13:24Z	privacy-secret-gate	sync	2eb8958	f6e6764d7c50ff1c	Stage A Round 61A1 fixes (footnote container indent/HTML blocks/empty container leaf)	holds
+2026-12-25T00:13:24Z	sync-system-model	sync	2eb8958	82400af40b7bfb41	Stage A Round 61A1 fixes (footnote container indent/HTML blocks/empty container leaf)	holds
+2026-12-25T00:30:05Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T00:30:06Z	privacy-secret-gate	run	2eb8958	c6709a43c3a334d0	exit 0, 0.2 s	holds
+2026-12-25T00:30:06Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-25T00:30:06Z	sync-system-model	run	2eb8958	edf49835e9eae187	exit 0, 0.2 s	holds
+2026-12-25T00:30:06Z	privacy-secret-gate	sync	2eb8958	c6709a43c3a334d0	Stage A Round 62A1 fixes (17 findings + GFM table multi-line HTML tag ambiguity probe)	holds
+2026-12-25T00:30:07Z	sync-system-model	sync	2eb8958	edf49835e9eae187	Stage A Round 62A1 fixes (frontmatter-gate O(N) & block-state parity)	holds
+2026-12-25T00:45:31Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T00:45:31Z	privacy-secret-gate	run	2eb8958	e0bb9cfb9e0e1a12	exit 0, 0.2 s	holds
+2026-12-25T00:45:31Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-25T00:45:31Z	sync-system-model	run	2eb8958	9c7db3c990798b1e	exit 0, 0.2 s	holds
+2026-12-25T00:45:32Z	privacy-secret-gate	sync	2eb8958	e0bb9cfb9e0e1a12	Stage A Round 63A1 fixes (10 findings + container Type 7 defense-in-depth)	holds
+2026-12-25T00:45:32Z	sync-system-model	sync	2eb8958	9c7db3c990798b1e	Stage A Round 63A1 fixes (frontmatter-gate parity)	holds
+2026-12-25T01:01:20Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T01:01:20Z	privacy-secret-gate	run	2eb8958	2610b5275cb522d0	exit 0, 0.2 s	holds
+2026-12-25T01:01:20Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T01:01:21Z	sync-system-model	run	2eb8958	963ea5dbf2dc5e28	exit 0, 0.2 s	holds
+2026-12-25T01:01:21Z	privacy-secret-gate	sync	2eb8958	2610b5275cb522d0	Stage A Round 64A1 fixes (8 findings: quoted compact publish, unclosed key token starts, flow JSON-node colon, hyphen key lookahead, enclosing quote-list interruption, continuation table header, quote-only blank pop, fence footnote exit + pendingOuterType67Desync)	holds
+2026-12-25T01:01:21Z	sync-system-model	sync	2eb8958	963ea5dbf2dc5e28	Stage A Round 64A1 fixes (frontmatter-gate parity)	holds
+2026-12-25T01:13:09Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T01:13:09Z	privacy-secret-gate	run	2eb8958	7b03c5574ec719ab	exit 0, 0.2 s	holds
+2026-12-25T01:13:09Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T01:13:09Z	sync-system-model	run	2eb8958	49f448eae815d67b	exit 0, 0.1 s	holds
+2026-12-25T01:13:10Z	privacy-secret-gate	sync	2eb8958	7b03c5574ec719ab	Stage A Round 65A1 fixes (8 findings: NBSP publish, bare root scalar, unclosed tag/anchor/? gate key, unbalanced publish quote, cross-line flow JSON node, over-indented lazy > interruption, EOL-opener privateParaStartLineIdx, private-start outerParaLines append)	holds
+2026-12-25T01:13:10Z	sync-system-model	sync	2eb8958	49f448eae815d67b	Stage A Round 65A1 fixes (frontmatter-gate parity)	holds
+2026-12-25T01:28:32Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T01:28:32Z	privacy-secret-gate	run	2eb8958	8f86e64ea0f2bcf6	exit 0, 0.1 s	holds
+2026-12-25T01:28:33Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T01:28:33Z	sync-system-model	run	2eb8958	3cbe251db4815029	exit 0, 0.1 s	holds
+2026-12-25T01:28:33Z	privacy-secret-gate	sync	2eb8958	8f86e64ea0f2bcf6	Stage A Round 66A1 fixes (13 items: edge/JSON publish whitespace, root sequence/compact scalar/flow sequence, O(N) unclosed scanner, depth-filtered peekActiveListIndent, relative quote overflow, pseudo-fence flag preservation, early-return paraIndex)	holds
+2026-12-25T01:28:33Z	sync-system-model	sync	2eb8958	3cbe251db4815029	Stage A Round 66A1 fixes (frontmatter-gate parity)	holds
+2026-12-25T01:44:39Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T01:44:39Z	privacy-secret-gate	run	2eb8958	e5d90a5dba35951e	exit 0, 0.2 s	holds
+2026-12-25T01:44:39Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T01:44:39Z	sync-system-model	run	2eb8958	a90ccc65ad049843	exit 0, 0.2 s	holds
+2026-12-25T01:44:40Z	privacy-secret-gate	sync	2eb8958	e5d90a5dba35951e	Stage A Round 67A1 fixes (9 items: root seq flow items, noCloseGt O(N), NBSP unclosed keys, Unicode length-changing prefix match, comment trailing NBSP, split explicit ?, relative quote overflow in scopeEnd & private footnote, pseudo-fence stop on blank/interrupt)	holds
+2026-12-25T01:44:40Z	sync-system-model	sync	2eb8958	a90ccc65ad049843	Stage A Round 67A1 fixes (frontmatter-gate parity)	holds
+2026-12-25T02:07:56Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T02:07:57Z	privacy-secret-gate	run	2eb8958	bd38efb6e08a2f71	exit 0, 0.2 s	holds
+2026-12-25T02:07:57Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T02:07:57Z	sync-system-model	run	2eb8958	3270bc04523a4c9e	exit 0, 0.2 s	holds
+2026-12-25T02:08:38Z	privacy-secret-gate	sync	2eb8958	bd38efb6e08a2f71	Reviewed Round 68A1 frontmatter-gate fixes; privacy.check.mjs and 117 Vitest tests pass	holds
+2026-12-25T02:08:38Z	sync-system-model	sync	2eb8958	3270bc04523a4c9e	Reviewed Round 68A1 frontmatter-gate fixes; system.check.mjs and 117 Vitest tests pass	holds
+2026-12-25T02:22:40Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.4 s	holds
+2026-12-25T02:22:40Z	privacy-secret-gate	run	2eb8958	593f0bd09bfc27d8	exit 0, 0.3 s	holds
+2026-12-25T02:22:40Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.3 s	holds
+2026-12-25T02:22:41Z	sync-system-model	run	2eb8958	18c51ec12711324d	exit 0, 0.3 s	holds
+2026-12-25T02:22:41Z	privacy-secret-gate	sync	2eb8958	593f0bd09bfc27d8	Reviewed Round 69A1 frontmatter-gate fixes; privacy.check.mjs and 117 Vitest tests pass	holds
+2026-12-25T02:22:42Z	sync-system-model	sync	2eb8958	18c51ec12711324d	Reviewed Round 69A1 frontmatter-gate fixes; system.check.mjs and 117 Vitest tests pass	holds
+2026-12-25T02:34:47Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T02:34:47Z	privacy-secret-gate	run	2eb8958	2af5bf9922a7df6d	exit 0, 0.2 s	holds
+2026-12-25T02:34:47Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T02:34:47Z	sync-system-model	run	2eb8958	e99305393f9d49a4	exit 0, 0.2 s	holds
+2026-12-25T02:34:47Z	privacy-secret-gate	sync	2eb8958	2af5bf9922a7df6d	Reviewed Round 70A1 frontmatter-gate fixes; privacy.check.mjs and 117 Vitest tests pass	holds
+2026-12-25T02:34:48Z	sync-system-model	sync	2eb8958	e99305393f9d49a4	Reviewed Round 70A1 frontmatter-gate fixes; system.check.mjs and 117 Vitest tests pass	holds
+2026-12-25T02:44:09Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T02:44:09Z	privacy-secret-gate	run	2eb8958	bf18f6a3ebb3d299	exit 0, 0.2 s	holds
+2026-12-25T02:44:09Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T02:44:09Z	sync-system-model	run	2eb8958	a0c3993347f9e45d	exit 0, 0.1 s	holds
+2026-12-25T02:44:09Z	privacy-secret-gate	sync	2eb8958	bf18f6a3ebb3d299	Reviewed Round 71A1 frontmatter-gate fixes; privacy.check.mjs and 117 Vitest tests pass	holds
+2026-12-25T02:44:10Z	sync-system-model	sync	2eb8958	a0c3993347f9e45d	Reviewed Round 71A1 frontmatter-gate fixes; system.check.mjs and 117 Vitest tests pass	holds
+2026-12-25T02:57:09Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T02:57:09Z	privacy-secret-gate	run	2eb8958	02408e00a171d66b	exit 0, 0.2 s	holds
+2026-12-25T02:57:09Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-25T02:57:09Z	sync-system-model	run	2eb8958	c142c3e15610effb	exit 0, 0.2 s	holds
+2026-12-25T02:57:10Z	privacy-secret-gate	sync	2eb8958	02408e00a171d66b	Reviewed Round 72A1 frontmatter-gate fixes; privacy.check.mjs and 117 Vitest tests pass	holds
+2026-12-25T02:57:10Z	sync-system-model	sync	2eb8958	c142c3e15610effb	Reviewed Round 72A1 frontmatter-gate fixes; system.check.mjs and 117 Vitest tests pass	holds
+2026-12-25T03:22:53Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T03:22:54Z	privacy-secret-gate	run	2eb8958	e11326649086c8b7	exit 0, 0.3 s	holds
+2026-12-25T03:22:54Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-25T03:22:54Z	sync-system-model	run	2eb8958	87a19446990cccd6	exit 0, 0.2 s	holds
+2026-12-25T03:22:55Z	privacy-secret-gate	sync	2eb8958	e11326649086c8b7	Reviewed Round 73A1 frontmatter-gate fixes; privacy.check.mjs and all Vitest tests pass	holds
+2026-12-25T03:22:55Z	sync-system-model	sync	2eb8958	87a19446990cccd6	Reviewed Round 73A1 frontmatter-gate fixes; system.check.mjs and all Vitest tests pass	holds
+2026-12-25T03:42:30Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T03:42:30Z	privacy-secret-gate	run	2eb8958	217cf761c5c6be8a	exit 0, 0.2 s	holds
+2026-12-25T03:42:30Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T03:42:31Z	sync-system-model	run	2eb8958	d330eef704b95fc6	exit 0, 0.2 s	holds
+2026-12-25T03:42:31Z	privacy-secret-gate	sync	2eb8958	217cf761c5c6be8a	Reviewed Round 74A1 frontmatter-gate fixes; privacy.check.mjs and all Vitest tests pass	holds
+2026-12-25T03:42:31Z	sync-system-model	sync	2eb8958	d330eef704b95fc6	Reviewed Round 74A1 frontmatter-gate fixes; system.check.mjs and all Vitest tests pass	holds
+2026-12-25T04:07:32Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T04:07:32Z	privacy-secret-gate	run	2eb8958	d8e9bba4cfd281c9	exit 0, 0.2 s	holds
+2026-12-25T04:07:32Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T04:07:32Z	sync-system-model	run	2eb8958	0654b4d56905e6a7	exit 0, 0.2 s	holds
+2026-12-25T04:07:33Z	privacy-secret-gate	sync	2eb8958	d8e9bba4cfd281c9	Reviewed Round 75A1 frontmatter-gate fixes; privacy.check.mjs and all Vitest tests pass	holds
+2026-12-25T04:07:33Z	sync-system-model	sync	2eb8958	0654b4d56905e6a7	Reviewed Round 75A1 frontmatter-gate fixes; system.check.mjs and all Vitest tests pass	holds
+2026-12-25T04:20:30Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T04:20:30Z	privacy-secret-gate	run	2eb8958	a1e8d3bd64816b5d	exit 0, 0.2 s	holds
+2026-12-25T04:20:30Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T04:20:30Z	sync-system-model	run	2eb8958	57cf5b0ce7ef7205	exit 0, 0.1 s	holds
+2026-12-25T04:20:31Z	privacy-secret-gate	sync	2eb8958	a1e8d3bd64816b5d	Reviewed Round 76A1 frontmatter-gate fixes; privacy.check.mjs and all Vitest tests pass	holds
+2026-12-25T04:20:31Z	sync-system-model	sync	2eb8958	57cf5b0ce7ef7205	Reviewed Round 76A1 frontmatter-gate fixes; system.check.mjs and all Vitest tests pass	holds
+2026-12-25T04:36:44Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.3 s	holds
+2026-12-25T04:36:45Z	privacy-secret-gate	run	2eb8958	dcc516476d0583d6	exit 0, 0.3 s	holds
+2026-12-25T04:36:45Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-25T04:36:45Z	sync-system-model	run	2eb8958	d10e881a8f3b0fd9	exit 0, 0.3 s	holds
+2026-12-25T04:39:31Z	privacy-secret-gate	sync	2eb8958	dcc516476d0583d6	Synced after Round 77A1 frontmatter alias/flow, multiline HTML private marker fail-closed, HTML block container frame exit, and case-insensitive exclude fixes; all 4 exhaustive models and 117 Vitest tests pass	holds
+2026-12-25T04:39:31Z	sync-system-model	sync	2eb8958	d10e881a8f3b0fd9	Synced after Round 77A1 frontmatter-gate hardening; end-to-end system model and 117 Vitest tests pass	holds
+2026-12-25T04:56:22Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T04:56:22Z	privacy-secret-gate	run	2eb8958	a958dd5b5c64e3e9	exit 0, 0.2 s	holds
+2026-12-25T04:56:23Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T04:56:23Z	sync-system-model	run	2eb8958	e2d13bb6a14ddf43	exit 0, 0.2 s	holds
+2026-12-25T04:56:23Z	privacy-secret-gate	sync	2eb8958	a958dd5b5c64e3e9	Synced after Round 78A1 nested flow-collection key, bottom-up list-stack pruning, GFM table/fence/look-ahead shallow container frame exit, ended type 1-5 HTML block transfer, and exclude reason fixes; all 4 exhaustive models and 117 Vitest tests pass	holds
+2026-12-25T04:56:23Z	sync-system-model	sync	2eb8958	e2d13bb6a14ddf43	Synced after Round 78A1 frontmatter-gate hardening; end-to-end system model and 117 Vitest tests pass	holds
+2026-12-25T05:10:43Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T05:10:43Z	privacy-secret-gate	run	2eb8958	93f93e4b635e679a	exit 0, 0.2 s	holds
+2026-12-25T05:10:43Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T05:10:44Z	sync-system-model	run	2eb8958	eff5563bb5ebf2e9	exit 0, 0.1 s	holds
+2026-12-25T05:10:44Z	privacy-secret-gate	sync	2eb8958	93f93e4b635e679a	Synced after Round 79A1 advanceYamlFlowOrQuoteLine allowTailAfterClose, nested property-only same-column sequence, cross-depth footnote-list container exit symmetry, HTML-block look-ahead early return, and outerFenceContinues frame checks; all 4 exhaustive models and 117 Vitest tests pass	holds
+2026-12-25T05:10:44Z	sync-system-model	sync	2eb8958	eff5563bb5ebf2e9	Synced after Round 79A1 frontmatter-gate hardening; end-to-end system model and 117 Vitest tests pass	holds
+2026-12-25T05:28:29Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T05:28:30Z	privacy-secret-gate	run	2eb8958	fd5676e873c77680	exit 0, 0.2 s	holds
+2026-12-25T05:28:30Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T05:28:30Z	sync-system-model	run	2eb8958	a7a2d1db488b0e8a	exit 0, 0.1 s	holds
+2026-12-25T05:28:30Z	privacy-secret-gate	sync	2eb8958	fd5676e873c77680	Synced after Round 80A1 nested explicit map awaitingExplicitValue, root dash plain continuation, root scanner cleanup, canLineOpenFenceInContext enclosing container indent, curSourceBase wide-list fix, nested footnote fail-closed, and private paragraph pre-prune interruption fixes; all 4 exhaustive models and 117 Vitest tests pass	holds
+2026-12-25T05:28:30Z	sync-system-model	sync	2eb8958	a7a2d1db488b0e8a	Synced after Round 80A1 frontmatter-gate hardening; end-to-end system model and 117 Vitest tests pass	holds
+2026-12-25T05:31:30Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T05:31:31Z	privacy-secret-gate	run	2eb8958	f341d9eaacb9b041	exit 0, 0.2 s	holds
+2026-12-25T05:31:31Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T05:31:31Z	sync-system-model	run	2eb8958	6d94731c691f0398	exit 0, 0.2 s	holds
+2026-12-25T05:31:31Z	privacy-secret-gate	sync	2eb8958	f341d9eaacb9b041	Synced after preserving awaitingExplicitValue across nested explicit collection keys (? - a / ? k: 1); all 4 exhaustive models and 117 Vitest tests pass	holds
+2026-12-25T05:31:32Z	sync-system-model	sync	2eb8958	6d94731c691f0398	Synced after awaitingExplicitValue explicit collection key refinement; system model and 117 Vitest tests pass	holds
+2026-12-25T05:40:05Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T05:40:05Z	privacy-secret-gate	run	2eb8958	a96e83dc70d5e28a	exit 0, 0.2 s	holds
+2026-12-25T05:40:05Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T05:40:05Z	sync-system-model	run	2eb8958	5d90ff629a85a5eb	exit 0, 0.2 s	holds
+2026-12-25T05:40:06Z	privacy-secret-gate	sync	2eb8958	a96e83dc70d5e28a	Synced after Round 81A1 YAML column-0 document marker rejection, \U max codepoint check, canLineOpenFenceInContext relative quote overflow before !inParagraph, context-relative isQuoteOverflowInCtx, and same-line nested footnote fail-closed fixes; all 4 exhaustive models and 117 Vitest tests pass	holds
+2026-12-25T05:40:06Z	sync-system-model	sync	2eb8958	5d90ff629a85a5eb	Synced after Round 81A1 frontmatter-gate hardening; end-to-end system model and 117 Vitest tests pass	holds
+2026-12-25T06:01:18Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T06:01:18Z	privacy-secret-gate	run	2eb8958	e8e4af1015bab86d	exit 0, 0.2 s	holds
+2026-12-25T06:01:18Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T06:01:18Z	sync-system-model	run	2eb8958	854fedcab1d41ba0	exit 0, 0.2 s	holds
+2026-12-25T06:01:19Z	privacy-secret-gate	sync	2eb8958	e8e4af1015bab86d	Round 82A1: track inline container overflow after same-line list markers and guard measureFenceContainerPrefix depth in hasRelativeQuoteIndentOverflow	holds
+2026-12-25T06:01:19Z	sync-system-model	sync	2eb8958	854fedcab1d41ba0	Round 82A1: preserve privacy-gate fail-closed and strip invariants across inline list+quote container prefixes	holds
+2026-12-25T06:17:37Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T06:17:37Z	privacy-secret-gate	run	2eb8958	89bccd170a8df98c	exit 0, 0.2 s	holds
+2026-12-25T06:17:38Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T06:17:38Z	sync-system-model	run	2eb8958	71c08d046594b647	exit 0, 0.1 s	holds
+2026-12-25T06:17:38Z	privacy-secret-gate	sync	2eb8958	89bccd170a8df98c	Round 83A1: fix YAML 1.2 post-space tab scalars, inline-overflow paragraph interruption, empty-blockquote list items, footnote pre-overflow frame loops, and quote-overflow non-paragraph/non-HTML guards	holds
+2026-12-25T06:17:38Z	sync-system-model	sync	2eb8958	71c08d046594b647	Round 83A1: preserve privacy-gate strip and fail-closed invariants across empty-blockquote list items and quote-overflow lines	holds
+2026-12-25T06:34:34Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T06:34:34Z	privacy-secret-gate	run	2eb8958	ca1842907963da2f	exit 0, 0.2 s	holds
+2026-12-25T06:34:34Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T06:34:34Z	sync-system-model	run	2eb8958	50da1d912a366899	exit 0, 0.1 s	holds
+2026-12-25T06:34:34Z	privacy-secret-gate	sync	2eb8958	ca1842907963da2f	Round 84A1: unify leading quote overflow pruning via computeFirstLeadingQuoteOverflowDepth, guard over-indented list fences, setext/table/HTML overflow exits, and footnote indented-code leaves	holds
+2026-12-25T06:34:35Z	sync-system-model	sync	2eb8958	50da1d912a366899	Round 84A1: preserve privacy-gate strip and fail-closed invariants across quote-overflow exits and footnote indented-code leaves	holds
+2026-12-25T06:46:09Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T06:46:09Z	privacy-secret-gate	run	2eb8958	9b0e9e18ed0a43be	exit 0, 0.2 s	holds
+2026-12-25T06:46:09Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T06:46:09Z	sync-system-model	run	2eb8958	a0dc3569cd7254a9	exit 0, 0.1 s	holds
+2026-12-25T06:46:10Z	privacy-secret-gate	sync	2eb8958	9b0e9e18ed0a43be	Round 85A1: make computeFirstLeadingQuoteOverflowDepth single-pass O(L+|stack|), sort footnote frame in snapshotHtmlBlockContainerFrames, add footnote preCols cutoff, gate lineActiveListIndent on enclosing indent, and handle lone dash after link-ref-def-only paragraphs	holds
+2026-12-25T06:46:10Z	sync-system-model	sync	2eb8958	a0dc3569cd7254a9	Round 85A1: preserve privacy-gate invariants with linear quote-overflow scan and consistent container base checks	holds
+2026-12-25T06:55:24Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.3 s	holds
+2026-12-25T06:55:24Z	privacy-secret-gate	run	2eb8958	aa5d28ab518d142b	exit 0, 0.2 s	holds
+2026-12-25T06:55:24Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-25T06:55:25Z	sync-system-model	run	2eb8958	d7df8ec4cdd7301b	exit 0, 0.2 s	holds
+2026-12-25T06:55:25Z	privacy-secret-gate	sync	2eb8958	aa5d28ab518d142b	Round 86A1: hoist srcLineQuoteOverflow, remove dead synHtml indent guard, and fail closed on renderer-disagreed lone dash after link-ref-def-only paragraphs	holds
+2026-12-25T06:55:25Z	sync-system-model	sync	2eb8958	d7df8ec4cdd7301b	Round 86A1: preserve privacy-gate fail-closed behavior across cmark and markdown-it for lone dash after link-ref-def-only paragraphs	holds
+2026-12-25T07:01:16Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T07:01:16Z	privacy-secret-gate	run	2eb8958	c282147f6e6beb1a	exit 0, 0.2 s	holds
+2026-12-25T07:01:16Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T07:01:16Z	sync-system-model	run	2eb8958	2f1cb2f53db7197e	exit 0, 0.1 s	holds
+2026-12-25T07:01:17Z	privacy-secret-gate	sync	2eb8958	c282147f6e6beb1a	Round 87A1: guard refdef-only thematic-break dash lines against cmark vs markdown-it divergence	holds
+2026-12-25T07:01:17Z	sync-system-model	sync	2eb8958	2f1cb2f53db7197e	Round 87A1: preserve fail-closed privacy gate parity on refdef-only thematic-break dash lines	holds
+2026-12-25T07:10:53Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T07:10:53Z	privacy-secret-gate	run	2eb8958	a271c58501eadeb1	exit 0, 0.2 s	holds
+2026-12-25T07:10:54Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T07:10:54Z	sync-system-model	run	2eb8958	9e11925e2c921e98	exit 0, 0.1 s	holds
+2026-12-25T07:10:54Z	privacy-secret-gate	sync	2eb8958	a271c58501eadeb1	R88A1-1 short setext taint after link-ref-def-only paragraphs verified	holds
+2026-12-25T07:10:54Z	sync-system-model	sync	2eb8958	9e11925e2c921e98	v0.1.1 Stage A R88A1-1 verified	holds
+2026-12-25T07:42:03Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.3 s	holds
+2026-12-25T07:42:03Z	privacy-secret-gate	run	2eb8958	a271c58501eadeb1	exit 0, 0.2 s	holds
+2026-12-25T07:42:04Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-25T07:42:04Z	sync-system-model	run	2eb8958	9e11925e2c921e98	exit 0, 0.2 s	holds
+2026-12-25T07:54:47Z	reconciler-safety	run	2eb8958	02c9fd44c92731ea	exit 0, 0.2 s	holds
+2026-12-25T07:54:47Z	privacy-secret-gate	run	2eb8958	a271c58501eadeb1	exit 0, 0.2 s	holds
+2026-12-25T07:54:48Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.1 s	holds
+2026-12-25T07:54:48Z	sync-system-model	run	2eb8958	9e11925e2c921e98	exit 0, 0.2 s	holds
+2026-12-25T08:43:47Z	reconciler-safety	run	2eb8958	54a7d82e17bce2f3	exit 0, 0.3 s	holds
+2026-12-25T08:43:47Z	privacy-secret-gate	run	2eb8958	39fe8409c1b1fc92	exit 0, 0.3 s	holds
+2026-12-25T08:43:48Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-25T08:43:48Z	sync-system-model	run	2eb8958	55db3635b8814663	exit 0, 0.3 s	holds
+2026-12-25T08:43:49Z	reconciler-safety	sync	2eb8958	54a7d82e17bce2f3	Stage A R2 non-UTF8 secretScanText guard preserves reconciler invariants	holds
+2026-12-25T08:43:49Z	privacy-secret-gate	sync	2eb8958	39fe8409c1b1fc92	Stage A R2 bounded O(N) secret-scanner windowing and new token rules	holds
+2026-12-25T08:43:49Z	sync-system-model	sync	2eb8958	55db3635b8814663	Stage A R2 system model re-verified after reconciler and secret-scanner edits	holds
+2026-12-25T09:31:29Z	reconciler-safety	run	2eb8958	54a7d82e17bce2f3	exit 0, 0.3 s	holds
+2026-12-25T09:31:30Z	privacy-secret-gate	run	2eb8958	125955a7905673d5	exit 0, 0.3 s	holds
+2026-12-25T09:31:30Z	journal-recovery	run	2eb8958	6261242af5c241f4	exit 0, 0.2 s	holds
+2026-12-25T09:31:30Z	sync-system-model	run	2eb8958	82888d076d8e7330	exit 0, 0.2 s	holds
+2026-12-25T09:31:46Z	privacy-secret-gate	sync	2eb8958	125955a7905673d5	secret-scanner.ts: a match cut off by the end of a non-final scan window and starting in the overlap is skipped, because the next window sees it whole. Regression test b1c-2 covers every start offset around the window edge.	holds
+2026-12-25T09:31:47Z	sync-system-model	sync	2eb8958	82888d076d8e7330	secret-scanner.ts: a match cut off by the end of a non-final scan window and starting in the overlap is skipped, because the next window sees it whole. Regression test b1c-2 covers every start offset around the window edge.	holds

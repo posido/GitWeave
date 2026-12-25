@@ -54,6 +54,26 @@ const SECRET_RULES: readonly SecretRule[] = [
 		regex: /\bxox[baprs]-[A-Za-z0-9-]{16,}\b/g,
 	},
 	{
+		id: 'npm-token',
+		label: 'npm access token',
+		regex: /\bnpm_[A-Za-z0-9]{36}\b/g,
+	},
+	{
+		id: 'huggingface-token',
+		label: 'Hugging Face access token',
+		regex: /\bhf_[A-Za-z0-9]{34,}\b/g,
+	},
+	{
+		id: 'sendgrid-key',
+		label: 'SendGrid API key',
+		regex: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{30,}\b/g,
+	},
+	{
+		id: 'jwt-token',
+		label: 'JSON Web Token',
+		regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{16,}\b/g,
+	},
+	{
 		id: 'private-key-pem',
 		label: 'Private key header',
 		regex: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----/g,
@@ -61,23 +81,13 @@ const SECRET_RULES: readonly SecretRule[] = [
 	{
 		id: 'generic-secret-assignment',
 		label: 'Inline credential assignment',
-		regex: /(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9_.-]*?(?:api[_-]?key|secret[_-]?key|access[_-]?token|private[_-]?key|client[_-]?secret|auth[_-]?token|db[_-]?password|secret[_-]?access[_-]?key))["']?\s*[:=]\s*["']?([A-Za-z0-9_/+=-]{20,})["']?/gi,
+		regex: /(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9_.-]{0,48}?(?:api[_-]?key|secret[_-]?key|access[_-]?token|private[_-]?key|client[_-]?secret|auth[_-]?token|db[_-]?password|password|passwd|secret[_-]?access[_-]?key))["']?\s*[:=]\s*["']?([A-Za-z0-9_/+=-]{20,})["']?/gi,
 		checkValueEntropy: true,
 	},
 ];
 
-const PLACEHOLDER_EXACT = new Set([
-	'example',
-	'placeholder',
-	'your_api_key',
-	'your-api-key',
-	'replace_me',
-	'replace-me',
-	'changeme',
-	'dummy',
-	'sample',
-	'redacted',
-]);
+const MAX_SCAN_WINDOW = 16_384;
+const SCAN_WINDOW_OVERLAP = 512;
 
 const PLACEHOLDER_DELIMITED_WORDS = new Set([
 	'example',
@@ -106,10 +116,7 @@ function shannonEntropy(input: string): number {
 
 function isPlaceholderValue(value: string): boolean {
 	const lower = value.toLowerCase();
-	if (PLACEHOLDER_EXACT.has(lower)) {
-		return true;
-	}
-	if (/^(?:x+|0+|\*+|\.+)$/.test(lower)) {
+	if (/^(?:x+|0+)$/.test(lower)) {
 		return true;
 	}
 	// Match whole delimited segments (e.g. YOUR_API_KEY_EXAMPLE_PLACEHOLDER_123) without skipping real secrets containing substrings.
@@ -155,34 +162,48 @@ export function scanForSecrets(
 		}
 
 		const matchedCandidatesOnLine = new Set<string>();
+		const step = MAX_SCAN_WINDOW - SCAN_WINDOW_OVERLAP;
 
-		for (const rule of SECRET_RULES) {
-			if (allowed.has(rule.id)) {
-				continue;
-			}
-			const matcher = new RegExp(rule.regex.source, rule.regex.flags);
-			let match = matcher.exec(line);
-			while (match !== null) {
-				const rawCandidate = (match[1] ?? match[0]).trim();
-				if (rule.checkValueEntropy) {
+		for (let offset = 0; offset < line.length; offset += step) {
+			const windowText = line.length > MAX_SCAN_WINDOW ? line.slice(offset, offset + MAX_SCAN_WINDOW) : line;
+			for (const rule of SECRET_RULES) {
+				if (allowed.has(rule.id)) {
+					continue;
+				}
+				const matcher = new RegExp(rule.regex.source, rule.regex.flags);
+				let match = matcher.exec(windowText);
+				while (match !== null) {
+					// A match cut off by the window end that starts in the overlap is seen whole by the next window.
 					if (
-						isPlaceholderValue(rawCandidate) ||
-						shannonEntropy(rawCandidate) < 3.3 ||
-						matchedCandidatesOnLine.has(rawCandidate)
+						offset + MAX_SCAN_WINDOW < line.length &&
+						match.index >= step &&
+						match.index + match[0].length === windowText.length
 					) {
-						match = matcher.exec(line);
+						match = matcher.exec(windowText);
 						continue;
 					}
+					const rawCandidate = (match[1] ?? match[0]).trim();
+					if (rule.checkValueEntropy) {
+						if (isPlaceholderValue(rawCandidate) || shannonEntropy(rawCandidate) < 3.3) {
+							match = matcher.exec(windowText);
+							continue;
+						}
+					}
+					if (!matchedCandidatesOnLine.has(rawCandidate)) {
+						matchedCandidatesOnLine.add(rawCandidate);
+						findings.push({
+							path,
+							line: lineIdx + 1,
+							ruleId: rule.id,
+							ruleLabel: rule.label,
+							redactedPreview: redactSecret(rawCandidate),
+						});
+					}
+					match = matcher.exec(windowText);
 				}
-				matchedCandidatesOnLine.add(rawCandidate);
-				findings.push({
-					path,
-					line: lineIdx + 1,
-					ruleId: rule.id,
-					ruleLabel: rule.label,
-					redactedPreview: redactSecret(rawCandidate),
-				});
-				match = matcher.exec(line);
+			}
+			if (offset + MAX_SCAN_WINDOW >= line.length) {
+				break;
 			}
 		}
 	}

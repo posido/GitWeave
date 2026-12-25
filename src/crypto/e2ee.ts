@@ -29,6 +29,19 @@ export function generateSaltBase64(): string {
 	return bytesToBase64(salt);
 }
 
+function decodeEnvelopeSalt(saltBase64: string): Uint8Array | null {
+	try {
+		const decoded = base64ToBytes(saltBase64);
+		return decoded.byteLength === SALT_LENGTH ? decoded : null;
+	} catch {
+		return null;
+	}
+}
+
+export function isValidSaltBase64(saltBase64: string): boolean {
+	return decodeEnvelopeSalt(saltBase64) !== null;
+}
+
 function validateIterations(iterations: number): number {
 	if (!Number.isInteger(iterations) || iterations < MIN_ITERATIONS || iterations > MAX_ITERATIONS) {
 		throw new Error(`Invalid PBKDF2 iteration count: ${iterations}.`);
@@ -180,20 +193,11 @@ export async function encryptWithPassphrase(
 	iterations: number = DEFAULT_ITERATIONS,
 ): Promise<Uint8Array> {
 	const safeIterations = validateIterations(iterations);
-	let salt: Uint8Array | null = null;
-	if (saltBase64) {
-		try {
-			const decoded = base64ToBytes(saltBase64);
-			if (decoded.byteLength === SALT_LENGTH) {
-				salt = decoded;
-			}
-		} catch {
-			salt = null;
-		}
-	}
+	const salt = saltBase64 ? decodeEnvelopeSalt(saltBase64) : crypto.getRandomValues(new Uint8Array(SALT_LENGTH));
 	if (!salt) {
-		salt = new Uint8Array(SALT_LENGTH);
-		crypto.getRandomValues(salt);
+		throw new Error(
+			'Invalid configured encryption salt. Open the folder mapping and save it again to generate a new one.',
+		);
 	}
 	const key = await deriveKeyFromSaltBytes(passphrase, salt, safeIterations);
 

@@ -27,6 +27,7 @@ import {
 	type AtomicCommitRequest,
 	type AtomicCommitResult,
 	type BranchCommitDetail,
+	type CommitComparisonResult,
 	type ConnectionTestResult,
 	type CreateIssueParams,
 	type CreateRepositoryParams,
@@ -129,7 +130,11 @@ class TestVault implements VaultStorageAdapter {
 	ensureFolder(folderPath: string): Promise<void> {
 		const clean = normalizePosixPath(folderPath);
 		if (clean) {
-			this.folders.add(clean);
+			let dir = '';
+			for (const seg of clean.split('/')) {
+				dir = dir ? `${dir}/${seg}` : seg;
+				this.folders.add(dir);
+			}
 		}
 		return Promise.resolve();
 	}
@@ -154,6 +159,7 @@ class MockFeatureProvider implements GitForgeProvider {
 	readonly kind = 'github' as const;
 	isPrivate = true;
 	recentCommits: BranchCommitDetail[] = [];
+	compareResult?: CommitComparisonResult;
 	issues = new Map<number, RemoteIssue>();
 	updatedIssueCalls: Array<{ number: number; state: 'open' | 'closed' }> = [];
 	readonly remoteFiles = new Map<string, { sha: string; bytes: Uint8Array }>();
@@ -252,6 +258,18 @@ class MockFeatureProvider implements GitForgeProvider {
 
 	listRecentBranchCommits(): Promise<BranchCommitDetail[]> {
 		return Promise.resolve(this.recentCommits);
+	}
+
+	compareCommits(_o: string, _r: string, baseSha: string, headSha: string): Promise<CommitComparisonResult> {
+		if (this.compareResult) {
+			return Promise.resolve(this.compareResult);
+		}
+		if (baseSha === headSha) {
+			return Promise.resolve({ status: 'identical', commits: [], truncated: false });
+		}
+		const baseIdx = this.recentCommits.findIndex((c) => c.sha === baseSha);
+		const commits = baseIdx >= 0 ? this.recentCommits.slice(0, baseIdx) : [...this.recentCommits];
+		return Promise.resolve({ status: 'ahead', commits, truncated: false });
 	}
 
 	upsertNoteShare(params: UpsertNoteShareParams): Promise<NoteShareResult> {
@@ -684,6 +702,7 @@ describe('Feature 4: Commit signature verification and trusted author pull guard
 			...provider.recentCommits[0],
 			authorName: 'Posido',
 			authorUsername: 'posido',
+			committerUsername: 'posido',
 		};
 		const okResult = await engine.executeSync(authorMapping, target);
 		expect(okResult.status).toBe('synced');
@@ -737,7 +756,7 @@ describe('Feature 5: API-native Vault Changelog generator', () => {
 			now: new Date('2026-12-24T09:30:00.000Z'),
 		});
 		expect(result.commitCount).toBe(1);
-		expect(result.filePath).toBe(`${CHANGELOG_FOLDER}/changelog-2026-12-24-vault-notes.md`);
+		expect(result.filePath).toBe(`${CHANGELOG_FOLDER}/changelog-2026-12-24-vault-notes-${target.id}.md`);
 		expect(vault.fileExists(result.filePath)).toBe(true);
 	});
 });
@@ -782,6 +801,7 @@ describe('Feature 6: Bidirectional Forge Issues to Vault Notes', () => {
 
 	it('imports remote issues, parses frontmatter, and pushes local issue_state=closed back without spurious reopens', async () => {
 		const vault = new TestVault();
+		await vault.ensureFolder('Notes');
 		const provider = new MockFeatureProvider();
 		provider.issues.set(42, {
 			number: 42,
@@ -1088,6 +1108,7 @@ describe('Independent review regression fixes (OPUS-1..29 & OR-1..9)', () => {
 				message: 'Good head',
 				authorName: 'Posido',
 				authorUsername: 'posido',
+				committerUsername: 'posido',
 				dateIso: '2026-12-24T09:05:00Z',
 				url: 'https://github.com/posido/vault/commit/head-2',
 				verified: true,
@@ -1226,7 +1247,7 @@ describe('Independent review regression fixes (OPUS-1..29 & OR-1..9)', () => {
 		expect(clean).toContain('`\\$= dv.current()`');
 		expect(clean).toContain('&lt;% tp.file.title');
 		expect(clean).not.toContain('![tracker](');
-		expect(clean).toContain('[Image: tracker](https://evil.example/pixel.png)');
+		expect(clean).toContain('Image: [tracker](https://evil.example/pixel.png)');
 
 		const realSecret = 'api_key = "mySampleProdKey9f8a7b6c5d4e3f2a1b"';
 		expect(scanForSecrets('config.md', realSecret)).toHaveLength(1);

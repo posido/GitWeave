@@ -23,13 +23,14 @@ export function translate(
 ): string {
 	const locale = resolveActiveLocale(preference);
 	const dict = locale === 'de' ? de : en;
-	let text: string = dict[key];
-	if (vars) {
-		for (const [varName, value] of Object.entries(vars)) {
-			text = text.split(`{{${varName}}}`).join(String(value));
-		}
+	const text: string = dict[key];
+	if (!vars) {
+		return text;
 	}
-	return text;
+	// Single pass, so a value that itself contains `{{name}}` is never substituted again.
+	return text.replace(/\{\{(\w+)\}\}/g, (placeholder, varName: string) =>
+		Object.prototype.hasOwnProperty.call(vars, varName) ? String(vars[varName]) : placeholder,
+	);
 }
 
 export function getOperationBadgeLabel(locale: LocalePreference, kind: PlannedOperationKind): string {

@@ -3,6 +3,9 @@ const WINDOWS_RESERVED_NAMES = new Set([
 	'prn',
 	'aux',
 	'nul',
+	'conin$',
+	'conout$',
+	'com0',
 	'com1',
 	'com2',
 	'com3',
@@ -12,6 +15,10 @@ const WINDOWS_RESERVED_NAMES = new Set([
 	'com7',
 	'com8',
 	'com9',
+	'com\u00b9',
+	'com\u00b2',
+	'com\u00b3',
+	'lpt0',
 	'lpt1',
 	'lpt2',
 	'lpt3',
@@ -21,10 +28,17 @@ const WINDOWS_RESERVED_NAMES = new Set([
 	'lpt7',
 	'lpt8',
 	'lpt9',
+	'lpt\u00b9',
+	'lpt\u00b2',
+	'lpt\u00b3',
 ]);
 
+/**
+ * Normalizes separators and `.` segments. Leading and trailing spaces are legal in file names,
+ * so they are kept; trim user-entered settings before calling this.
+ */
 export function normalizePosixPath(input: string): string {
-	const replaced = input.replace(/\\/g, '/').trim();
+	const replaced = input.replace(/\\/g, '/');
 	const strippedLeading = replaced.replace(/^\/+/, '');
 	const strippedTrailing = strippedLeading.replace(/\/+$/, '');
 	const segments = strippedTrailing.split('/').filter((segment) => segment.length > 0 && segment !== '.');
@@ -60,7 +74,7 @@ export function isSafeRelativePath(input: string): boolean {
 		if (segment.endsWith(' ') || segment.endsWith('.')) {
 			return false;
 		}
-		const baseName = (segment.split('.')[0] ?? segment).toLowerCase();
+		const baseName = (segment.split('.')[0] ?? segment).trimEnd().toLowerCase();
 		if (WINDOWS_RESERVED_NAMES.has(baseName)) {
 			return false;
 		}
@@ -190,6 +204,9 @@ export function matchesGlob(filePath: string, rawPattern: string): boolean {
 			result = true;
 		} else if (pPos === patternSegments.length) {
 			result = false;
+		} else if (patternSegments[pPos] === '**' && pPos > 0 && pPos === patternSegments.length - 1) {
+			// A trailing `/**` matches what is inside the folder, never a file with the folder's own name.
+			result = sPos < pathSegments.length;
 		} else if (patternSegments[pPos] === '**') {
 			result = walk(pPos + 1, sPos) || (sPos < pathSegments.length && walk(pPos, sPos + 1));
 		} else if (sPos < pathSegments.length) {
@@ -266,7 +283,8 @@ export function isPathExcludedByLayers(
 }
 
 export function parseIgnoreFile(content: string): string[] {
-	return content
+	const withoutBom = content.startsWith('\uFEFF') ? content.slice(1) : content;
+	return withoutBom
 		.split(/\r?\n/)
 		.map((line) => line.trim())
 		.filter((line) => line.length > 0 && !line.startsWith('#'));

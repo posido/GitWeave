@@ -1,5 +1,5 @@
 import type { PullRequestResult } from '../types';
-import { bytesToBase64 } from '../util/encoding';
+import { bytesToBase64, gitBlobSha1Hex } from '../util/encoding';
 import {
 	ForgeHttpClient,
 	getHeaderCaseInsensitive,
@@ -7,10 +7,12 @@ import {
 	type HttpClientOptions,
 } from './http';
 import {
+	clampLimit,
 	validateRepositoryName,
 	type AtomicCommitRequest,
 	type AtomicCommitResult,
 	type BranchCommitDetail,
+	type CommitComparisonResult,
 	type CommitFileChange,
 	type ConnectionTestResult,
 	type CreateIssueParams,
@@ -41,6 +43,7 @@ interface GitLabProjectResponse {
 	path_with_namespace: string;
 	default_branch: string | null;
 	visibility: string;
+	empty_repo?: boolean;
 	namespace: { full_path: string };
 }
 
@@ -53,6 +56,7 @@ interface GitLabTreeItem {
 	id: string;
 	path: string;
 	type: string;
+	mode?: string;
 }
 
 interface GitLabCommitResponse {
@@ -63,6 +67,13 @@ interface GitLabCommitResponse {
 	committed_date?: string;
 	web_url?: string;
 	signature_type?: string | null;
+	parent_ids?: string[];
+}
+
+interface GitLabCompareResponse {
+	commits?: GitLabCommitResponse[];
+	compare_timeout?: boolean;
+	compare_same_ref?: boolean;
 }
 
 interface GitLabCommitDiffItem {
@@ -78,6 +89,8 @@ interface GitLabMergeRequestResponse {
 	web_url: string;
 	title: string;
 	source_branch: string;
+	source_project_id?: number;
+	target_project_id?: number;
 }
 
 interface GitLabSnippetResponse {
@@ -102,6 +115,55 @@ interface GitLabCommitSignatureResponse {
 }
 
 const MAX_GITLAB_TREE_PAGES = 200;
+const MAX_GITLAB_DIFF_PAGES = 20;
+const MAX_GITLAB_PICKER_PAGES = 10;
+const MAX_GITLAB_MR_PAGES = 10;
+
+function resolveGitLabNextPage(
+	headers: Record<string, string>,
+	currentPage: number,
+	itemCount: number,
+	pageSize: number,
+	maxPages: number,
+	contextLabel: string,
+	failOnCap: boolean,
+): number | null {
+	const rawHeader = getHeaderCaseInsensitive(headers, 'x-next-page');
+	if (rawHeader !== null) {
+		const trimmed = rawHeader.trim();
+		if (trimmed === '') {
+			return null;
+		}
+		const parsed = Number.parseInt(trimmed, 10);
+		if (!Number.isFinite(parsed) || String(parsed) !== trimmed || parsed <= currentPage) {
+			throw new Error(
+				`Invalid GitLab x-next-page header "${rawHeader}" while paginating ${contextLabel}; aborting for safety.`,
+			);
+		}
+		if (parsed > maxPages) {
+			if (failOnCap) {
+				throw new Error(
+					`GitLab ${contextLabel} exceeded ${maxPages * pageSize} items; aborting to prevent incomplete results.`,
+				);
+			}
+			return null;
+		}
+		return parsed;
+	}
+	if (itemCount < pageSize) {
+		return null;
+	}
+	const nextPage = currentPage + 1;
+	if (nextPage > maxPages) {
+		if (failOnCap) {
+			throw new Error(
+				`GitLab ${contextLabel} exceeded ${maxPages * pageSize} items; aborting to prevent incomplete results.`,
+			);
+		}
+		return null;
+	}
+	return nextPage;
+}
 
 function encodeProjectId(owner: string, repo: string): string {
 	return encodeURIComponent(`${owner}/${repo}`);
@@ -166,18 +228,42 @@ export class GitLabProvider implements GitForgeProvider {
 	}
 
 	async listRepositories(): Promise<RemoteRepository[]> {
-		const res = await this.http.request<GitLabProjectResponse[]>({
-			method: 'GET',
-			path: '/projects?membership=true&min_access_level=30&per_page=100&order_by=updated_at',
-			headers: this.authHeaders,
-		});
-		return res.json.map((proj) => ({
-			owner: proj.namespace.full_path,
-			name: proj.path,
-			fullName: proj.path_with_namespace,
-			defaultBranch: proj.default_branch ?? 'main',
-			isPrivate: proj.visibility === 'private',
-		}));
+		const repos: RemoteRepository[] = [];
+		const seen = new Set<string>();
+		let page = 1;
+		while (page <= MAX_GITLAB_PICKER_PAGES) {
+			const res = await this.http.request<GitLabProjectResponse[]>({
+				method: 'GET',
+				path: `/projects?membership=true&min_access_level=30&per_page=100&page=${page}&order_by=updated_at`,
+				headers: this.authHeaders,
+			});
+			const batch = Array.isArray(res.json) ? res.json : [];
+			for (const proj of batch) {
+				if (seen.has(proj.path_with_namespace)) continue;
+				seen.add(proj.path_with_namespace);
+				repos.push({
+					owner: proj.namespace.full_path,
+					name: proj.path,
+					fullName: proj.path_with_namespace,
+					defaultBranch: proj.default_branch ?? 'main',
+					isPrivate: proj.visibility === 'private',
+				});
+			}
+			const nextPage = resolveGitLabNextPage(
+				res.headers,
+				page,
+				batch.length,
+				100,
+				MAX_GITLAB_PICKER_PAGES,
+				'project list',
+				false,
+			);
+			if (nextPage === null) {
+				break;
+			}
+			page = nextPage;
+		}
+		return repos;
 	}
 
 	async getRepositoryInfo(owner: string, repo: string): Promise<RemoteRepository> {
@@ -210,14 +296,29 @@ export class GitLabProvider implements GitForgeProvider {
 			if (trimmedOwner.toLowerCase() !== me.json.username.toLowerCase()) {
 				const nsRes = await this.http.request<GitLabNamespaceResponse[]>({
 					method: 'GET',
-					path: `/namespaces?search=${encodeURIComponent(trimmedOwner)}`,
+					path: `/namespaces?search=${encodeURIComponent(trimmedOwner)}&per_page=100`,
 					headers: this.authHeaders,
 				});
-				const matched = nsRes.json.find(
-					(ns) =>
-						ns.full_path.toLowerCase() === trimmedOwner.toLowerCase() ||
-						ns.path.toLowerCase() === trimmedOwner.toLowerCase(),
-				);
+				if (!Array.isArray(nsRes.json)) {
+					throw new Error(`GitLab returned a malformed namespace list for "${trimmedOwner}".`);
+				}
+				const lowerOwner = trimmedOwner.toLowerCase();
+				const exactFull = nsRes.json.find((ns) => ns.full_path.toLowerCase() === lowerOwner);
+				let matched = exactFull;
+				if (!matched) {
+					if ((getHeaderCaseInsensitive(nsRes.headers, 'x-next-page') ?? '').trim() !== '') {
+						throw new Error(
+							`Too many GitLab namespaces match "${trimmedOwner}"; specify the full group path instead.`,
+						);
+					}
+					const pathMatches = nsRes.json.filter((ns) => ns.path.toLowerCase() === lowerOwner);
+					if (pathMatches.length > 1) {
+						throw new Error(
+							`Ambiguous GitLab namespace "${trimmedOwner}"; specify the full group path instead.`,
+						);
+					}
+					matched = pathMatches[0];
+				}
 				if (!matched) {
 					throw new Error(`GitLab namespace "${trimmedOwner}" not found or inaccessible.`);
 				}
@@ -249,12 +350,36 @@ export class GitLabProvider implements GitForgeProvider {
 
 	async listBranches(owner: string, repo: string): Promise<string[]> {
 		const projectId = encodeProjectId(owner, repo);
-		const res = await this.http.request<GitLabBranchResponse[]>({
-			method: 'GET',
-			path: `/projects/${projectId}/repository/branches?per_page=100`,
-			headers: this.authHeaders,
-		});
-		return res.json.map((b) => b.name);
+		const branches: string[] = [];
+		const seen = new Set<string>();
+		let page = 1;
+		while (page <= MAX_GITLAB_PICKER_PAGES) {
+			const res = await this.http.request<GitLabBranchResponse[]>({
+				method: 'GET',
+				path: `/projects/${projectId}/repository/branches?per_page=100&page=${page}`,
+				headers: this.authHeaders,
+			});
+			const batch = Array.isArray(res.json) ? res.json : [];
+			for (const b of batch) {
+				if (seen.has(b.name)) continue;
+				seen.add(b.name);
+				branches.push(b.name);
+			}
+			const nextPage = resolveGitLabNextPage(
+				res.headers,
+				page,
+				batch.length,
+				100,
+				MAX_GITLAB_PICKER_PAGES,
+				`branches for ${owner}/${repo}`,
+				false,
+			);
+			if (nextPage === null) {
+				break;
+			}
+			page = nextPage;
+		}
+		return branches;
 	}
 
 	async getBranchHeadTree(owner: string, repo: string, branch: string): Promise<RemoteBranchTree> {
@@ -267,16 +392,26 @@ export class GitLabProvider implements GitForgeProvider {
 		});
 
 		if (branchRes.status === 404) {
+			const projectRes = await this.http.request<GitLabProjectResponse>({
+				method: 'GET',
+				path: `/projects/${projectId}`,
+				headers: this.authHeaders,
+			});
 			return {
 				branch,
 				commitSha: null,
 				treeSha: null,
 				entries: [],
-				isEmptyRepo: true,
+				isEmptyRepo: Boolean(projectRes.json?.empty_repo),
 			};
 		}
 
-		const pinnedCommitSha = branchRes.json.commit.id;
+		const pinnedCommitSha = branchRes.json?.commit?.id;
+		if (typeof pinnedCommitSha !== 'string' || pinnedCommitSha.trim().length === 0) {
+			throw new Error(
+				`GitLab returned a malformed commit SHA for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+			);
+		}
 		const entries: RemoteTreeEntry[] = [];
 		let page = 1;
 		while (page <= MAX_GITLAB_TREE_PAGES) {
@@ -285,30 +420,51 @@ export class GitLabProvider implements GitForgeProvider {
 				path: `/projects/${projectId}/repository/tree?ref=${encodeURIComponent(pinnedCommitSha)}&recursive=true&per_page=100&page=${page}`,
 				headers: this.authHeaders,
 			});
-			for (const item of treeRes.json) {
+			if (!Array.isArray(treeRes.json)) {
+				throw new Error(
+					`GitLab returned a non-array repository tree response for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+				);
+			}
+			const items = treeRes.json;
+			for (const item of items) {
+				if (
+					!item ||
+					typeof item.path !== 'string' ||
+					item.path.length === 0 ||
+					typeof item.type !== 'string' ||
+					item.type.length === 0 ||
+					(item.type === 'blob' &&
+						(typeof item.id !== 'string' ||
+							item.id.length === 0 ||
+							(item.mode !== undefined && typeof item.mode !== 'string')))
+				) {
+					throw new Error(
+						`GitLab returned a malformed tree entry for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+					);
+				}
 				if (item.type === 'blob') {
 					entries.push({
 						path: item.path,
 						sha: item.id,
 						size: 0,
 						type: 'blob',
+						...(item.mode ? { mode: item.mode } : {}),
 					});
 				}
 			}
-			const nextPageHeader = getHeaderCaseInsensitive(treeRes.headers, 'x-next-page') ?? '';
-			if (!nextPageHeader) {
+			const nextPage = resolveGitLabNextPage(
+				treeRes.headers,
+				page,
+				items.length,
+				100,
+				MAX_GITLAB_TREE_PAGES,
+				`repository tree for ${owner}/${repo}@${branch}`,
+				true,
+			);
+			if (nextPage === null) {
 				break;
 			}
-			const parsedNext = Number.parseInt(nextPageHeader, 10);
-			if (!Number.isFinite(parsedNext) || parsedNext <= page) {
-				break;
-			}
-			if (parsedNext > MAX_GITLAB_TREE_PAGES) {
-				throw new Error(
-					`GitLab repository tree for ${owner}/${repo}@${branch} exceeded ${MAX_GITLAB_TREE_PAGES * 100} items; aborting to prevent accidental deletions.`,
-				);
-			}
-			page = parsedNext;
+			page = nextPage;
 		}
 
 		return {
@@ -328,7 +484,16 @@ export class GitLabProvider implements GitForgeProvider {
 			headers: this.authHeaders,
 			acceptRaw: true,
 		});
-		return new Uint8Array(res.arrayBuffer);
+		const bytes = new Uint8Array(res.arrayBuffer);
+		if (/^[0-9a-f]{40}$/i.test(blobSha)) {
+			const computedSha = await gitBlobSha1Hex(bytes);
+			if (computedSha !== blobSha.toLowerCase()) {
+				throw new Error(
+					`GitLab blob integrity check failed for ${blobSha.slice(0, 7)} (SHA mismatch); aborting to prevent data loss.`,
+				);
+			}
+		}
+		return bytes;
 	}
 
 	private async fetchCommitVerification(
@@ -351,10 +516,51 @@ export class GitLabProvider implements GitForgeProvider {
 		};
 	}
 
+	private async fetchCommitVerificationsBatched(
+		projectId: string,
+		shas: string[],
+	): Promise<Map<string, { verified: boolean; reason?: string }>> {
+		const results = new Map<string, { verified: boolean; reason?: string }>();
+		const batchSize = 5;
+		for (let i = 0; i < shas.length; i += batchSize) {
+			const chunk = shas.slice(i, i + batchSize);
+			const settled = await Promise.all(
+				chunk.map(async (sha) => ({
+					sha,
+					verification: await this.fetchCommitVerification(projectId, sha),
+				})),
+			);
+			for (const entry of settled) {
+				results.set(entry.sha, entry.verification);
+			}
+		}
+		return results;
+	}
+
 	async commitAtomicBatch(params: AtomicCommitRequest): Promise<AtomicCommitResult> {
 		const projectId = encodeProjectId(params.owner, params.repo);
 		let branchCreated = false;
 		let startBranch: string | undefined;
+
+		const verifyBranchHead = async (branchName: string, expectedSha: string): Promise<void> => {
+			const headCheck = await this.http.request<GitLabBranchResponse>({
+				method: 'GET',
+				path: `/projects/${projectId}/repository/branches/${encodeURIComponent(branchName)}`,
+				headers: this.authHeaders,
+				allowStatuses: [404],
+			});
+			const remoteHeadSha = headCheck.status === 200 ? headCheck.json?.commit?.id : undefined;
+			if (!remoteHeadSha) {
+				throw new Error(
+					`Unable to verify GitLab branch "${branchName}" head before committing; re-run sync to verify remote state.`,
+				);
+			}
+			if (remoteHeadSha !== expectedSha) {
+				throw new Error(
+					`GitLab branch "${branchName}" changed remotely since planning (${expectedSha.slice(0, 7)} -> ${remoteHeadSha.slice(0, 7)}). Re-run sync to merge remote changes cleanly.`,
+				);
+			}
+		};
 
 		if (params.createBranchIfMissing && params.targetBranch !== params.baseBranch) {
 			const check = await this.http.request<GitLabBranchResponse>({
@@ -366,27 +572,33 @@ export class GitLabProvider implements GitForgeProvider {
 			if (check.status === 404) {
 				startBranch = params.baseBranch;
 				branchCreated = true;
-			} else if (params.baseCommitSha && check.json?.commit?.id && check.json.commit.id !== params.baseCommitSha) {
-				throw new Error(
-					`GitLab branch "${params.targetBranch}" changed remotely since planning (${params.baseCommitSha.slice(0, 7)} -> ${check.json.commit.id.slice(0, 7)}). Re-run sync to merge remote changes cleanly.`,
-				);
+				if (params.baseCommitSha) {
+					await verifyBranchHead(params.baseBranch, params.baseCommitSha);
+				}
+			} else if (params.baseCommitSha) {
+				const remoteHeadSha = check.status === 200 ? check.json?.commit?.id : undefined;
+				if (!remoteHeadSha) {
+					throw new Error(
+						`Unable to verify GitLab branch "${params.targetBranch}" head before committing; re-run sync to verify remote state.`,
+					);
+				}
+				if (remoteHeadSha !== params.baseCommitSha) {
+					throw new Error(
+						`GitLab branch "${params.targetBranch}" changed remotely since planning (${params.baseCommitSha.slice(0, 7)} -> ${remoteHeadSha.slice(0, 7)}). Re-run sync to merge remote changes cleanly.`,
+					);
+				}
 			}
-		} else if (!branchCreated && params.baseCommitSha) {
-			const headCheck = await this.http.request<GitLabBranchResponse>({
-				method: 'GET',
-				path: `/projects/${projectId}/repository/branches/${encodeURIComponent(params.targetBranch)}`,
-				headers: this.authHeaders,
-				allowStatuses: [404],
-			});
-			if (headCheck.status === 200 && headCheck.json?.commit?.id && headCheck.json.commit.id !== params.baseCommitSha) {
-				throw new Error(
-					`GitLab branch "${params.targetBranch}" changed remotely since planning (${params.baseCommitSha.slice(0, 7)} -> ${headCheck.json.commit.id.slice(0, 7)}). Re-run sync to merge remote changes cleanly.`,
-				);
-			}
+		} else if (params.baseCommitSha) {
+			await verifyBranchHead(params.targetBranch, params.baseCommitSha);
 		}
 
-		const hasFullBaseSha = Boolean(params.baseCommitSha && /^[0-9a-f]{40}$/i.test(params.baseCommitSha));
+		const hasFullBaseSha = Boolean(
+			params.baseCommitSha && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(params.baseCommitSha),
+		);
 
+		// GitLab's Files::BaseService#file_has_changed? resolves Commit.last_for_path(ref: last_commit_id, path)
+		// and compares it against Commit.last_for_path(ref: @start_branch, path), so sending the full branch
+		// head baseCommitSha works even for files untouched for many commits while still rejecting concurrent edits.
 		const actions = params.changes.map((change) => {
 			if (change.operation === 'delete') {
 				return {
@@ -395,11 +607,13 @@ export class GitLabProvider implements GitForgeProvider {
 					...(hasFullBaseSha ? { last_commit_id: params.baseCommitSha } : {}),
 				};
 			}
+			const executeModeField = change.mode === '100755' ? { execute_filemode: true } : {};
 			if (change.operation === 'rename' && change.previousPath) {
 				return {
 					action: 'move',
 					file_path: change.path,
 					previous_path: change.previousPath,
+					...executeModeField,
 					...(hasFullBaseSha ? { last_commit_id: params.baseCommitSha } : {}),
 					...(change.content ? { content: bytesToBase64(change.content), encoding: 'base64' } : {}),
 				};
@@ -412,6 +626,7 @@ export class GitLabProvider implements GitForgeProvider {
 				file_path: change.path,
 				content: bytesToBase64(change.content),
 				encoding: 'base64',
+				...executeModeField,
 				...(change.operation !== 'create' && hasFullBaseSha ? { last_commit_id: params.baseCommitSha } : {}),
 			};
 		});
@@ -428,8 +643,26 @@ export class GitLabProvider implements GitForgeProvider {
 			},
 		});
 
+		const newCommitId = commitRes.json?.id;
+		if (typeof newCommitId !== 'string' || newCommitId.trim().length === 0) {
+			throw new Error(
+				`GitLab returned a malformed commit response for "${params.targetBranch}"; re-run sync to verify remote state.`,
+			);
+		}
+		if (params.baseCommitSha && commitRes.json.parent_ids !== undefined) {
+			if (
+				!Array.isArray(commitRes.json.parent_ids) ||
+				commitRes.json.parent_ids.length !== 1 ||
+				commitRes.json.parent_ids[0] !== params.baseCommitSha
+			) {
+				throw new Error(
+					`GitLab commit ${newCommitId.slice(0, 7)} parent does not match planned base ${params.baseCommitSha.slice(0, 7)}; re-run sync to verify concurrent remote commits.`,
+				);
+			}
+		}
+
 		return {
-			commitSha: commitRes.json.id,
+			commitSha: newCommitId,
 			branch: params.targetBranch,
 			branchCreated,
 		};
@@ -438,13 +671,43 @@ export class GitLabProvider implements GitForgeProvider {
 	async ensurePullRequest(params: EnsurePullRequestParams): Promise<PullRequestResult> {
 		const projectId = encodeProjectId(params.owner, params.repo);
 		const query = `state=opened&source_branch=${encodeURIComponent(params.headBranch)}&target_branch=${encodeURIComponent(params.baseBranch)}`;
-		const existing = await this.http.request<GitLabMergeRequestResponse[]>({
-			method: 'GET',
-			path: `/projects/${projectId}/merge_requests?${query}`,
-			headers: this.authHeaders,
-		});
-
-		const openMr = existing.json[0];
+		let openMr: GitLabMergeRequestResponse | undefined;
+		let page = 1;
+		while (page <= MAX_GITLAB_MR_PAGES) {
+			const existing = await this.http.request<GitLabMergeRequestResponse[]>({
+				method: 'GET',
+				path: `/projects/${projectId}/merge_requests?${query}&per_page=100&page=${page}`,
+				headers: this.authHeaders,
+			});
+			if (!Array.isArray(existing.json)) {
+				throw new Error(
+					`GitLab returned a malformed merge request list for ${params.owner}/${params.repo}; aborting to avoid duplicate MRs.`,
+				);
+			}
+			const items = existing.json;
+			openMr = items.find(
+				(mr) =>
+					typeof mr.source_project_id === 'number' &&
+					typeof mr.target_project_id === 'number' &&
+					mr.source_project_id === mr.target_project_id,
+			);
+			if (openMr) {
+				break;
+			}
+			const nextPage = resolveGitLabNextPage(
+				existing.headers,
+				page,
+				items.length,
+				100,
+				MAX_GITLAB_MR_PAGES,
+				`open merge requests for ${params.owner}/${params.repo}`,
+				/* failOnCap */ true,
+			);
+			if (nextPage === null) {
+				break;
+			}
+			page = nextPage;
+		}
 		if (openMr) {
 			const updated = await this.http.request<GitLabMergeRequestResponse>({
 				method: 'PUT',
@@ -493,28 +756,39 @@ export class GitLabProvider implements GitForgeProvider {
 		limit = 20,
 	): Promise<FileCommitEntry[]> {
 		const projectId = encodeProjectId(owner, repo);
-		const query = `ref_name=${encodeURIComponent(branch)}&path=${encodeURIComponent(remotePath)}&per_page=${limit}`;
+		const clampedLimit = clampLimit(limit, 100, 20);
+		const query = `ref_name=${encodeURIComponent(branch)}&path=${encodeURIComponent(remotePath)}&per_page=${clampedLimit}`;
 		const res = await this.http.request<GitLabCommitResponse[]>({
 			method: 'GET',
 			path: `/projects/${projectId}/repository/commits?${query}`,
 			headers: this.authHeaders,
 		});
-		const out: FileCommitEntry[] = [];
-		for (const item of res.json) {
-			const verification = await this.fetchCommitVerification(projectId, item.id);
-			out.push(mapGitLabCommit(item, verification));
+		if (!Array.isArray(res.json)) {
+			throw new Error(
+				`GitLab returned a malformed file history response for ${owner}/${repo}:${remotePath}.`,
+			);
 		}
-		return out;
+		const verifications = await this.fetchCommitVerificationsBatched(
+			projectId,
+			res.json.map((item) => item.id),
+		);
+		return res.json.map((item) => mapGitLabCommit(item, verifications.get(item.id)));
 	}
 
 	async listRecentBranchCommits(
 		owner: string,
 		repo: string,
 		branch: string,
-		options: { remotePath?: string; sinceIso?: string; limit?: number; includeFiles?: boolean } = {},
+		options: {
+			remotePath?: string;
+			sinceIso?: string;
+			limit?: number;
+			includeFiles?: boolean;
+			verifySignatures?: boolean;
+		} = {},
 	): Promise<BranchCommitDetail[]> {
 		const projectId = encodeProjectId(owner, repo);
-		const limit = Math.min(50, Math.max(1, options.limit ?? 20));
+		const limit = clampLimit(options.limit, 51, 20);
 		const queryParts = [`ref_name=${encodeURIComponent(branch)}`, `per_page=${limit}`];
 		if (options.remotePath) {
 			queryParts.push(`path=${encodeURIComponent(options.remotePath)}`);
@@ -528,9 +802,20 @@ export class GitLabProvider implements GitForgeProvider {
 			headers: this.authHeaders,
 			allowStatuses: [404],
 		});
-		if (res.status === 404 || !Array.isArray(res.json)) {
+		if (res.status === 404) {
 			return [];
 		}
+		if (!Array.isArray(res.json)) {
+			throw new Error(`GitLab returned a malformed commit list for ${owner}/${repo}.`);
+		}
+
+		const shouldVerify = options.verifySignatures !== false;
+		const verifications = shouldVerify
+			? await this.fetchCommitVerificationsBatched(
+				projectId,
+				res.json.map((item) => item.id),
+			)
+			: new Map<string, { verified: boolean; reason?: string }>();
 
 		const includeFiles = options.includeFiles ?? true;
 		const out: BranchCommitDetail[] = [];
@@ -538,30 +823,111 @@ export class GitLabProvider implements GitForgeProvider {
 		for (let i = 0; i < res.json.length; i += 1) {
 			const item = res.json[i];
 			if (!item) continue;
-			const verification = await this.fetchCommitVerification(projectId, item.id);
-			const base = mapGitLabCommit(item, verification);
+			const base = mapGitLabCommit(item, verifications.get(item.id));
 			let files: CommitFileChange[] = [];
 			if (includeFiles && i < fileLimit) {
-				const diffRes = await this.http.request<GitLabCommitDiffItem[]>({
-					method: 'GET',
-					path: `/projects/${projectId}/repository/commits/${encodeURIComponent(item.id)}/diff`,
-					headers: this.authHeaders,
-				});
-				files = (diffRes.json ?? []).map((d) => ({
-					path: d.new_path,
-					status: d.deleted_file
-						? 'removed'
-						: d.renamed_file
-							? 'renamed'
-							: d.new_file
-								? 'added'
-								: 'modified',
-					previousPath: d.renamed_file ? d.old_path : undefined,
-				}));
+				const collected: CommitFileChange[] = [];
+				let diffPage = 1;
+				while (diffPage <= MAX_GITLAB_DIFF_PAGES) {
+					const diffRes = await this.http.request<GitLabCommitDiffItem[]>({
+						method: 'GET',
+						path: `/projects/${projectId}/repository/commits/${encodeURIComponent(item.id)}/diff?per_page=100&page=${diffPage}`,
+						headers: this.authHeaders,
+					});
+					if (!Array.isArray(diffRes.json)) {
+						throw new Error(
+							`GitLab returned a malformed commit diff for ${item.id.slice(0, 7)}; aborting to prevent incomplete results.`,
+						);
+					}
+					const diffBatch = diffRes.json;
+					for (const d of diffBatch) {
+						collected.push({
+							path: d.new_path,
+							status: d.deleted_file
+								? 'removed'
+								: d.renamed_file
+									? 'renamed'
+									: d.new_file
+										? 'added'
+										: 'modified',
+							previousPath: d.renamed_file ? d.old_path : undefined,
+						});
+					}
+					const nextDiffPage = resolveGitLabNextPage(
+						diffRes.headers,
+						diffPage,
+						diffBatch.length,
+						100,
+						MAX_GITLAB_DIFF_PAGES,
+						`commit diff for ${item.id}`,
+						/* failOnCap */ true,
+					);
+					if (nextDiffPage === null) {
+						break;
+					}
+					diffPage = nextDiffPage;
+				}
+				files = collected;
 			}
-			out.push({ ...base, files });
+			const filesOmitted = includeFiles && i >= fileLimit;
+			out.push({ ...base, files, ...(filesOmitted ? { filesOmitted: true } : {}) });
 		}
 		return out;
+	}
+
+	async compareCommits(
+		owner: string,
+		repo: string,
+		baseSha: string,
+		headSha: string,
+		options: { verifySignatures?: boolean } = {},
+	): Promise<CommitComparisonResult> {
+		if (baseSha === headSha) {
+			return { status: 'identical', commits: [], truncated: false };
+		}
+		const projectId = encodeProjectId(owner, repo);
+		const res = await this.http.request<GitLabCompareResponse>({
+			method: 'GET',
+			path: `/projects/${projectId}/repository/compare?from=${encodeURIComponent(baseSha)}&to=${encodeURIComponent(headSha)}`,
+			headers: this.authHeaders,
+			allowStatuses: [404],
+		});
+		if (res.status === 404 || !res.json) {
+			return { status: 'unknown', commits: [], truncated: true };
+		}
+		if (res.json.compare_same_ref === true) {
+			return { status: 'identical', commits: [], truncated: false };
+		}
+		if (!Array.isArray(res.json.commits) || typeof res.json.compare_timeout !== 'boolean') {
+			return { status: 'unknown', commits: [], truncated: true };
+		}
+		const rawCommits = res.json.commits;
+		const truncated = res.json.compare_timeout;
+		if (rawCommits.length === 0) {
+			return { status: truncated ? 'unknown' : 'behind', commits: [], truncated };
+		}
+		if (!truncated) {
+			const hasParentMetadata = rawCommits.every((c) => Array.isArray(c.parent_ids) && c.parent_ids.length > 0);
+			if (!hasParentMetadata) {
+				return { status: 'unknown', commits: [], truncated: true };
+			}
+			if (!rawCommits.some((c) => c.parent_ids?.includes(baseSha))) {
+				return { status: 'diverged', commits: [], truncated: false };
+			}
+		}
+		const shouldVerify = options.verifySignatures !== false;
+		const verifications = shouldVerify
+			? await this.fetchCommitVerificationsBatched(
+				projectId,
+				rawCommits.map((c) => c.id),
+			)
+			: new Map<string, { verified: boolean; reason?: string }>();
+		const commits = rawCommits.map((item) => mapGitLabCommit(item, verifications.get(item.id)));
+		return {
+			status: truncated ? 'unknown' : 'ahead',
+			commits,
+			truncated,
+		};
 	}
 
 	async readFileAtCommit(
@@ -577,7 +943,17 @@ export class GitLabProvider implements GitForgeProvider {
 			headers: this.authHeaders,
 			acceptRaw: true,
 		});
-		return new Uint8Array(res.arrayBuffer);
+		const bytes = new Uint8Array(res.arrayBuffer);
+		const declaredLen = getHeaderCaseInsensitive(res.headers, 'content-length');
+		if (declaredLen !== null && /^\d+$/.test(declaredLen.trim())) {
+			const expected = Number.parseInt(declaredLen.trim(), 10);
+			if (bytes.byteLength !== expected) {
+				throw new Error(
+					`GitLab returned incomplete content for "${remotePath}" at commit ${commitSha} (expected ${expected} bytes, got ${bytes.byteLength}).`,
+				);
+			}
+		}
+		return bytes;
 	}
 
 	async upsertNoteShare(params: UpsertNoteShareParams): Promise<NoteShareResult> {
@@ -595,7 +971,6 @@ export class GitLabProvider implements GitForgeProvider {
 				headers: this.authHeaders,
 				body: {
 					title: params.description || fileName,
-					visibility,
 					files: [fileAction],
 				},
 			});
@@ -623,14 +998,16 @@ export class GitLabProvider implements GitForgeProvider {
 		};
 	}
 
-	async listIssues(
+	async listIssuesPage(
 		owner: string,
 		repo: string,
 		state: 'open' | 'closed' | 'all' = 'open',
 		limit = 50,
-	): Promise<RemoteIssue[]> {
+	): Promise<{ issues: RemoteIssue[]; truncated: boolean }> {
 		const projectId = encodeProjectId(owner, repo);
-		const queryParts = [`per_page=${Math.min(100, Math.max(1, limit))}`];
+		const targetLimit = clampLimit(limit, 100, 50);
+		const fetchCount = targetLimit < 100 ? targetLimit + 1 : 100;
+		const queryParts = [`per_page=${fetchCount}`];
 		if (state !== 'all') {
 			queryParts.push(`state=${encodeURIComponent(state === 'open' ? 'opened' : 'closed')}`);
 		}
@@ -639,6 +1016,37 @@ export class GitLabProvider implements GitForgeProvider {
 			path: `/projects/${projectId}/issues?${queryParts.join('&')}`,
 			headers: this.authHeaders,
 		});
+		if (!Array.isArray(res.json)) {
+			throw new Error(`GitLab returned a malformed issue list for ${owner}/${repo}.`);
+		}
+		const items = res.json;
+		const nextPage = getHeaderCaseInsensitive(res.headers, 'x-next-page') ?? '';
+		const truncated = items.length > targetLimit || (targetLimit === 100 && nextPage.length > 0);
+		return {
+			issues: items.slice(0, targetLimit).map(mapGitLabIssue),
+			truncated,
+		};
+	}
+
+	async listIssues(
+		owner: string,
+		repo: string,
+		state: 'open' | 'closed' | 'all' = 'open',
+		limit = 50,
+	): Promise<RemoteIssue[]> {
+		const projectId = encodeProjectId(owner, repo);
+		const queryParts = [`per_page=${clampLimit(limit, 100, 50)}`];
+		if (state !== 'all') {
+			queryParts.push(`state=${encodeURIComponent(state === 'open' ? 'opened' : 'closed')}`);
+		}
+		const res = await this.http.request<GitLabIssueResponse[]>({
+			method: 'GET',
+			path: `/projects/${projectId}/issues?${queryParts.join('&')}`,
+			headers: this.authHeaders,
+		});
+		if (!Array.isArray(res.json)) {
+			throw new Error(`GitLab returned a malformed issue list for ${owner}/${repo}.`);
+		}
 		return res.json.map(mapGitLabIssue);
 	}
 

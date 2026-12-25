@@ -128,8 +128,17 @@ check(
 
 // 7. Zero npm audit vulnerabilities
 let auditJson;
+// `npm run` exports a user-level `allow-scripts` setting, and a nested project-scoped npm call rejects it.
+const auditEnv = Object.fromEntries(
+	Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'npm_config_allow_scripts'),
+);
 try {
-	const raw = execSync('npm audit --json', { cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+	const raw = execSync('npm audit --json', {
+		cwd: root,
+		encoding: 'utf8',
+		env: auditEnv,
+		stdio: ['pipe', 'pipe', 'pipe'],
+	});
 	auditJson = JSON.parse(raw);
 } catch (error) {
 	const out = error && typeof error === 'object' && 'stdout' in error ? String(error.stdout) : '{}';

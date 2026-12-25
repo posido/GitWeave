@@ -9,7 +9,7 @@ import type {
 	SyncSchedule,
 	TransformProfile,
 } from '../types';
-import { generateSaltBase64 } from '../crypto/e2ee';
+import { generateSaltBase64, isValidSaltBase64 } from '../crypto/e2ee';
 import { translate } from '../i18n';
 import { createForgeProvider } from '../providers/factory';
 import type { RemoteRepository } from '../providers/provider';
@@ -56,13 +56,22 @@ export class MappingModal extends Modal {
 	private targets: MappingTarget[];
 	private activeTargetIndex = 0;
 	private rawLocalFolder: string;
+	private rawAssetRemoteDir: string;
 	private rawRemotePaths: string[];
 	private trustedAuthorsText: string;
 	private e2eePassphrase = '';
 	private loadedRepos: RemoteRepository[] = [];
 	private loadedBranches: string[] = [];
 	private discoveryStatus = '';
+	private discoveryStatusEl: HTMLElement | null = null;
+	private branchSelectSettingEl: HTMLElement | null = null;
 	private nextTargetCounter = 1;
+	private repoLoadSeq = 0;
+	private branchLoadSeq = 0;
+	private isClosed = false;
+	private saving = false;
+	private lastRenderedTargetId: string | null = null;
+	private skipFocusedValueRestore = false;
 
 	constructor(opts: MappingModalOptions) {
 		super(opts.app);
@@ -88,7 +97,7 @@ export class MappingModal extends Modal {
 			}
 			: {
 				id,
-				label: 'Vault notes',
+				label: translate(opts.locale, 'mappingDefaultLabel'),
 				enabled: true,
 				localFolder: '',
 				targets: this.targets,
@@ -108,6 +117,7 @@ export class MappingModal extends Modal {
 			};
 
 		this.rawLocalFolder = this.draft.localFolder;
+		this.rawAssetRemoteDir = this.draft.assetRemoteDir;
 		this.rawRemotePaths = this.targets.map((t) => t.remotePath);
 		this.trustedAuthorsText = this.draft.trustedCommitAuthors.join(', ');
 	}
@@ -138,10 +148,50 @@ export class MappingModal extends Modal {
 		return createForgeProvider(account, token);
 	}
 
+	private clearDiscoveryStatusInPlace(): void {
+		this.discoveryStatus = '';
+		if (this.discoveryStatusEl) {
+			this.discoveryStatusEl.remove();
+			this.discoveryStatusEl = null;
+		}
+	}
+
+	private clearLoadedBranchesInPlace(): void {
+		this.loadedBranches = [];
+		if (this.branchSelectSettingEl) {
+			this.branchSelectSettingEl.remove();
+			this.branchSelectSettingEl = null;
+		}
+	}
+
 	onOpen(): void {
+		this.isClosed = false;
+		const prevRenderedTargetId = this.lastRenderedTargetId;
+		const skipValueRestore = this.skipFocusedValueRestore;
+		this.skipFocusedValueRestore = false;
+		this.discoveryStatusEl = null;
+		this.branchSelectSettingEl = null;
 		const { contentEl } = this;
+		const activeEl = contentEl.ownerDocument.activeElement;
+		const focusedControl =
+			activeEl && ['INPUT', 'SELECT', 'BUTTON'].includes(activeEl.tagName) && contentEl.contains(activeEl)
+				? activeEl
+				: null;
+		const focusedInput =
+			focusedControl?.tagName === 'INPUT' ? (focusedControl as HTMLInputElement) : null;
+		const focusedItem = focusedControl?.closest('.setting-item') ?? null;
+		const focusedSettingName = focusedItem?.querySelector('.setting-item-name')?.textContent ?? null;
+		// Buttons share a row with other controls, so remember which one of its kind had focus.
+		const focusedControlIndex =
+			focusedControl && focusedItem
+				? Array.from(focusedItem.querySelectorAll(focusedControl.tagName)).indexOf(focusedControl)
+				: -1;
+		const focusedRawValue = focusedInput ? focusedInput.value : null;
+		const focusedSelStart = focusedInput ? focusedInput.selectionStart : null;
+		const focusedSelEnd = focusedInput ? focusedInput.selectionEnd : null;
 		const { locale, accounts, existing } = this.opts;
 		const target = this.activeTarget();
+		this.lastRenderedTargetId = target.id;
 		contentEl.empty();
 		contentEl.addClass('gitweave-modal');
 
@@ -188,6 +238,8 @@ export class MappingModal extends Modal {
 					const parsed = Number.parseInt(val, 10);
 					if (Number.isFinite(parsed) && parsed >= 0 && parsed < this.targets.length) {
 						this.activeTargetIndex = parsed;
+						this.repoLoadSeq += 1;
+						this.branchLoadSeq += 1;
 						this.loadedRepos = [];
 						this.loadedBranches = [];
 						this.discoveryStatus = '';
@@ -201,6 +253,8 @@ export class MappingModal extends Modal {
 					this.targets.push(createEmptyTarget(nextAccount, this.nextTargetCounter++));
 					this.rawRemotePaths.push('');
 					this.activeTargetIndex = this.targets.length - 1;
+					this.repoLoadSeq += 1;
+					this.branchLoadSeq += 1;
 					this.loadedRepos = [];
 					this.loadedBranches = [];
 					this.discoveryStatus = '';
@@ -217,6 +271,8 @@ export class MappingModal extends Modal {
 					this.targets.splice(this.activeTargetIndex, 1);
 					this.rawRemotePaths.splice(this.activeTargetIndex, 1);
 					this.activeTargetIndex = Math.max(0, this.activeTargetIndex - 1);
+					this.repoLoadSeq += 1;
+					this.branchLoadSeq += 1;
 					this.loadedRepos = [];
 					this.loadedBranches = [];
 					this.discoveryStatus = '';
@@ -233,12 +289,17 @@ export class MappingModal extends Modal {
 				}
 				dd.setValue(target.accountId).onChange((val) => {
 					target.accountId = val;
+					this.repoLoadSeq += 1;
+					this.branchLoadSeq += 1;
 					this.loadedRepos = [];
 					this.loadedBranches = [];
+					this.discoveryStatus = '';
+					this.onOpen();
 				});
 			})
 			.addButton((btn) => {
 				btn.setButtonText(translate(locale, 'mappingLoadRepos')).onClick(() => {
+					const reqId = ++this.repoLoadSeq;
 					this.discoveryStatus = translate(locale, 'mappingLoadingRepos');
 					this.onOpen();
 					try {
@@ -246,11 +307,17 @@ export class MappingModal extends Modal {
 						void provider
 							.listRepositories()
 							.then((repos) => {
+								if (this.isClosed || reqId !== this.repoLoadSeq) {
+									return;
+								}
 								this.loadedRepos = repos;
 								this.discoveryStatus = translate(locale, 'mappingReposLoaded', { count: repos.length });
 								this.onOpen();
 							})
 							.catch((error: unknown) => {
+								if (this.isClosed || reqId !== this.repoLoadSeq) {
+									return;
+								}
 								this.discoveryStatus = error instanceof Error ? error.message : String(error);
 								this.onOpen();
 							});
@@ -264,23 +331,43 @@ export class MappingModal extends Modal {
 				btn.setButtonText(translate(locale, 'mappingCreateRepo')).onClick(() => {
 					try {
 						const provider = this.createSelectedProvider(target);
+						const origTargetId = target.id;
+						const origAccountId = target.accountId;
+						const origOwner = target.owner;
+						const origRepo = target.repo;
+						const origBranch = target.branch;
 						new CreateRepoModal({
 							app: this.app,
 							locale,
 							defaultOwner: target.owner || undefined,
 							onCreate: (params) => provider.createRepository(params),
 							onCreated: (created) => {
-								target.owner = created.owner;
-								target.repo = created.name;
-								target.branch = created.defaultBranch || 'main';
+								const currentTarget = this.activeTarget();
+								if (
+									this.isClosed ||
+									currentTarget.id !== origTargetId ||
+									currentTarget.accountId !== origAccountId ||
+									currentTarget.owner !== origOwner ||
+									currentTarget.repo !== origRepo ||
+									currentTarget.branch !== origBranch
+								) {
+									return;
+								}
+								currentTarget.owner = created.owner;
+								currentTarget.repo = created.name;
+								currentTarget.branch = created.defaultBranch || 'main';
 								if (!created.isPrivate && this.draft.requirePrivateRepo) {
 									new Notice(translate(locale, 'mappingPublicLockStillOn'));
 								}
+								this.repoLoadSeq += 1;
+								this.branchLoadSeq += 1;
+								this.discoveryStatus = '';
 								this.loadedRepos = [
 									created,
 									...this.loadedRepos.filter((r) => r.fullName !== created.fullName),
 								];
 								this.loadedBranches = [];
+								this.skipFocusedValueRestore = true;
 								this.onOpen();
 							},
 						}).open();
@@ -305,7 +392,13 @@ export class MappingModal extends Modal {
 						target.owner = found.owner;
 						target.repo = found.name;
 						target.branch = found.defaultBranch || target.branch;
+						if (!found.isPrivate && this.draft.requirePrivateRepo) {
+							new Notice(translate(locale, 'mappingPublicLockStillOn'));
+						}
+						this.branchLoadSeq += 1;
 						this.loadedBranches = [];
+						this.discoveryStatus = '';
+						this.skipFocusedValueRestore = true;
 						this.onOpen();
 					}
 				});
@@ -313,14 +406,20 @@ export class MappingModal extends Modal {
 		}
 
 		new Setting(contentEl).setName(translate(locale, 'mappingOwner')).addText((text) => {
-			text.setPlaceholder('posido').setValue(target.owner).onChange((val) => {
+			text.setPlaceholder('your-username').setValue(target.owner).onChange((val) => {
 				target.owner = val.trim();
+				this.branchLoadSeq += 1;
+				this.clearLoadedBranchesInPlace();
+				this.clearDiscoveryStatusInPlace();
 			});
 		});
 
 		new Setting(contentEl).setName(translate(locale, 'mappingRepo')).addText((text) => {
 			text.setPlaceholder('my-vault').setValue(target.repo).onChange((val) => {
 				target.repo = val.trim();
+				this.branchLoadSeq += 1;
+				this.clearLoadedBranchesInPlace();
+				this.clearDiscoveryStatusInPlace();
 			});
 		});
 
@@ -337,6 +436,7 @@ export class MappingModal extends Modal {
 						new Notice(translate(locale, 'mappingValidationAccountRepo'));
 						return;
 					}
+					const reqId = ++this.branchLoadSeq;
 					this.discoveryStatus = translate(locale, 'mappingLoadingBranches');
 					this.onOpen();
 					try {
@@ -344,11 +444,17 @@ export class MappingModal extends Modal {
 						void provider
 							.listBranches(target.owner, target.repo)
 							.then((branches) => {
+								if (this.isClosed || reqId !== this.branchLoadSeq) {
+									return;
+								}
 								this.loadedBranches = branches;
 								this.discoveryStatus = translate(locale, 'mappingBranchesLoaded', { count: branches.length });
 								this.onOpen();
 							})
 							.catch((error: unknown) => {
+								if (this.isClosed || reqId !== this.branchLoadSeq) {
+									return;
+								}
 								this.discoveryStatus = error instanceof Error ? error.message : String(error);
 								this.onOpen();
 							});
@@ -360,19 +466,23 @@ export class MappingModal extends Modal {
 			});
 
 		if (this.loadedBranches.length > 0) {
-			new Setting(contentEl).setName(translate(locale, 'mappingSelectBranch')).addDropdown((dd) => {
-				for (const branch of this.loadedBranches) {
-					dd.addOption(branch, branch);
-				}
-				dd.setValue(target.branch).onChange((val) => {
-					target.branch = val;
-					this.onOpen();
+			const branchSelectSetting = new Setting(contentEl)
+				.setName(translate(locale, 'mappingSelectBranch'))
+				.addDropdown((dd) => {
+					for (const branch of this.loadedBranches) {
+						dd.addOption(branch, branch);
+					}
+					dd.setValue(target.branch).onChange((val) => {
+						target.branch = val;
+						this.skipFocusedValueRestore = true;
+						this.onOpen();
+					});
 				});
-			});
+			this.branchSelectSettingEl = branchSelectSetting.settingEl;
 		}
 
 		if (this.discoveryStatus) {
-			contentEl.createDiv({ cls: 'gitweave-muted', text: this.discoveryStatus });
+			this.discoveryStatusEl = contentEl.createDiv({ cls: 'gitweave-muted', text: this.discoveryStatus });
 		}
 
 		new Setting(contentEl).setName(translate(locale, 'mappingRemotePath')).addText((text) => {
@@ -434,11 +544,14 @@ export class MappingModal extends Modal {
 			});
 		});
 
-		new Setting(contentEl).setName(translate(locale, 'mappingAssetDir')).addText((text) => {
-			text.setValue(this.draft.assetRemoteDir).onChange((val) => {
-				this.draft.assetRemoteDir = normalizePosixPath(val) || 'assets';
+		new Setting(contentEl)
+			.setName(translate(locale, 'mappingAssetDir'))
+			.setDesc(translate(locale, 'mappingAssetDirDesc'))
+			.addText((text) => {
+				text.setValue(this.rawAssetRemoteDir).onChange((val) => {
+					this.rawAssetRemoteDir = val;
+				});
 			});
-		});
 
 		// Feature 1: Public-repository safety lock (default enabled).
 		new Setting(contentEl)
@@ -464,7 +577,7 @@ export class MappingModal extends Modal {
 			.setName(translate(locale, 'mappingTrustedAuthors'))
 			.setDesc(translate(locale, 'mappingTrustedAuthorsDesc'))
 			.addText((text) => {
-				text.setPlaceholder('posido, teammate').setValue(this.trustedAuthorsText).onChange((val) => {
+				text.setPlaceholder('alice, bob').setValue(this.trustedAuthorsText).onChange((val) => {
 					this.trustedAuthorsText = val;
 				});
 			});
@@ -489,7 +602,7 @@ export class MappingModal extends Modal {
 
 		new Setting(contentEl).setName(translate(locale, 'mappingExcludeKey')).addText((text) => {
 			text.setPlaceholder('sync').setValue(this.draft.privacyGate.excludeFrontmatterKey).onChange((val) => {
-				this.draft.privacyGate.excludeFrontmatterKey = val.trim() || 'sync';
+				this.draft.privacyGate.excludeFrontmatterKey = val.trim().replace(/[\s:]+$/, '') || 'sync';
 			});
 		});
 
@@ -527,19 +640,37 @@ export class MappingModal extends Modal {
 			cls: 'mod-cta',
 			text: translate(locale, 'mappingSave'),
 		});
+		saveBtn.disabled = this.saving;
 		saveBtn.addEventListener('click', () => {
-			const localCheck = validateOptionalRelativePath(this.rawLocalFolder);
+			if (this.saving) {
+				return;
+			}
+			// Keep an unchanged folder as stored: Obsidian allows names that start with a space.
+			const localCheck =
+				this.opts.existing && this.rawLocalFolder === this.opts.existing.localFolder
+					? { ok: true, normalized: this.rawLocalFolder }
+					: validateOptionalRelativePath(this.rawLocalFolder);
 			if (!localCheck.ok) {
 				new Notice(translate(locale, 'mappingValidationInvalidPath'));
 				return;
 			}
+			const assetCheck = validateOptionalRelativePath(this.rawAssetRemoteDir);
+			if (!assetCheck.ok) {
+				new Notice(translate(locale, 'mappingValidationInvalidPath'));
+				return;
+			}
 
+			const existingMapping = this.opts.existing;
+			const localFolderChanged = Boolean(
+				existingMapping && localCheck.normalized !== normalizePosixPath(existingMapping.localFolder),
+			);
+			const usedTargetIds = new Set<string>(existingMapping ? existingMapping.targets.map((t) => t.id) : []);
 			const normalizedTargets: MappingTarget[] = [];
 			const seenTuples = new Set<string>();
 			for (let i = 0; i < this.targets.length; i += 1) {
 				const item = this.targets[i];
 				if (!item) continue;
-				if (!item.accountId || !item.owner || !item.repo) {
+				if (!item.owner || !item.repo || !this.opts.accounts.some((a) => a.id === item.accountId)) {
 					new Notice(translate(locale, 'mappingValidationAccountRepo'));
 					return;
 				}
@@ -548,10 +679,33 @@ export class MappingModal extends Modal {
 					new Notice(translate(locale, 'mappingValidationInvalidPath'));
 					return;
 				}
+				const normalizedBranch = item.branch.trim() || 'main';
+				const normalizedRemotePath = remoteCheck.normalized;
+				const prevTarget = existingMapping?.targets.find((t) => t.id === item.id);
+				const targetRetargeted = Boolean(
+					prevTarget &&
+						(localFolderChanged ||
+							item.accountId !== prevTarget.accountId ||
+							item.owner.trim().toLowerCase() !== prevTarget.owner.trim().toLowerCase() ||
+							item.repo.trim().toLowerCase() !== prevTarget.repo.trim().toLowerCase() ||
+							normalizedBranch !== (prevTarget.branch.trim() || 'main') ||
+							normalizedRemotePath !== normalizePosixPath(prevTarget.remotePath)),
+				);
+				const duplicateId = normalizedTargets.some((t) => t.id === item.id);
+				let targetId = item.id;
+				if (targetRetargeted || duplicateId) {
+					let nextId = `tgt-${Date.now().toString(36)}-${this.nextTargetCounter++}`;
+					while (usedTargetIds.has(nextId)) {
+						nextId = `tgt-${Date.now().toString(36)}-${this.nextTargetCounter++}`;
+					}
+					targetId = nextId;
+				}
+				usedTargetIds.add(targetId);
 				const normalizedTarget: MappingTarget = {
 					...item,
-					branch: item.branch.trim() || 'main',
-					remotePath: remoteCheck.normalized,
+					id: targetId,
+					branch: normalizedBranch,
+					remotePath: normalizedRemotePath,
 				};
 				const dedupeKey = `${normalizedTarget.accountId}:${normalizedTarget.owner.toLowerCase()}/${normalizedTarget.repo.toLowerCase()}@${normalizedTarget.branch}:${normalizedTarget.remotePath}`;
 				if (seenTuples.has(dedupeKey)) {
@@ -579,22 +733,100 @@ export class MappingModal extends Modal {
 				),
 			);
 
+			if (trustedCommitAuthors.length > 0) {
+				const hasGitLabTarget = normalizedTargets.some((t) => {
+					const acct = this.opts.accounts.find((a) => a.id === t.accountId);
+					return acct?.kind === 'gitlab';
+				});
+				if (hasGitLabTarget) {
+					new Notice(translate(locale, 'mappingValidationTrustedAuthorsGitLab'));
+					return;
+				}
+			}
+
 			const updated: FolderMapping = {
 				...this.draft,
 				localFolder: localCheck.normalized,
+				assetRemoteDir: assetCheck.normalized || 'assets',
+				privacyGate: {
+					...this.draft.privacyGate,
+					excludeFrontmatterKey:
+						this.draft.privacyGate.excludeFrontmatterKey.trim().replace(/[\s:]+$/, '') || 'sync',
+				},
 				trustedCommitAuthors,
+				encryption:
+					this.draft.encryption.enabled && !isValidSaltBase64(this.draft.encryption.saltBase64)
+						? { ...this.draft.encryption, saltBase64: generateSaltBase64() }
+						: this.draft.encryption,
 				targets: normalizedTargets,
 			};
+			this.saving = true;
+			saveBtn.disabled = true;
 			void this.opts
 				.onSave(updated, this.e2eePassphrase)
-				.then(() => this.close())
+				.then(() => {
+					this.saving = false;
+					if (!this.isClosed) {
+						this.close();
+					}
+				})
 				.catch((error: unknown) => {
+					this.saving = false;
 					new Notice(error instanceof Error ? error.message : String(error));
+					if (!this.isClosed) {
+						this.onOpen();
+					}
 				});
 		});
+
+		if (focusedSettingName) {
+			const sameTarget = prevRenderedTargetId === target.id;
+			const programmaticNames = [
+				translate(locale, 'mappingOwner'),
+				translate(locale, 'mappingRepo'),
+				translate(locale, 'mappingBranch'),
+			];
+			const skipThisField = skipValueRestore && programmaticNames.includes(focusedSettingName);
+			const items = contentEl.querySelectorAll('.setting-item');
+			for (const itemEl of Array.from(items)) {
+				if (itemEl.querySelector('.setting-item-name')?.textContent === focusedSettingName) {
+					if (focusedControl && !focusedInput) {
+						const controlEl = itemEl.querySelectorAll<HTMLSelectElement | HTMLButtonElement>(
+							focusedControl.tagName,
+						)[focusedControlIndex];
+						if (controlEl && !controlEl.disabled) {
+							controlEl.focus({ preventScroll: true });
+						}
+						break;
+					}
+					const inputEl = itemEl.querySelector('input');
+					if (inputEl && !inputEl.disabled) {
+						if (sameTarget && !skipThisField && focusedRawValue !== null && inputEl.type !== 'checkbox') {
+							inputEl.value = focusedRawValue;
+						}
+						inputEl.focus({ preventScroll: true });
+						if (focusedSelStart !== null && focusedSelEnd !== null && inputEl.type !== 'checkbox') {
+							const maxPos = inputEl.value.length;
+							inputEl.setSelectionRange(
+								Math.min(focusedSelStart, maxPos),
+								Math.min(focusedSelEnd, maxPos),
+							);
+						}
+					}
+					break;
+				}
+			}
+		}
 	}
 
 	onClose(): void {
+		this.isClosed = true;
+		this.lastRenderedTargetId = null;
+		this.skipFocusedValueRestore = false;
+		this.discoveryStatusEl = null;
+		this.branchSelectSettingEl = null;
+		this.repoLoadSeq += 1;
+		this.branchLoadSeq += 1;
 		this.contentEl.empty();
 	}
 }

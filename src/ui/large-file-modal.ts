@@ -9,10 +9,13 @@ export interface LargeFileModalOptions {
 	file: OversizedFileEntry;
 	maxFileSizeMb: number;
 	onAddIgnoreRule: (pattern: string) => Promise<{ filePath: string; added: boolean }>;
+	onModalClose?: () => void;
 }
 
 export class LargeFileModal extends Modal {
 	private readonly opts: LargeFileModalOptions;
+	private busy = false;
+	private isClosed = false;
 
 	constructor(opts: LargeFileModalOptions) {
 		super(opts.app);
@@ -20,6 +23,7 @@ export class LargeFileModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.isClosed = false;
 		const { contentEl } = this;
 		const { locale, file, maxFileSizeMb } = this.opts;
 		contentEl.empty();
@@ -40,7 +44,15 @@ export class LargeFileModal extends Modal {
 			}),
 		});
 
+		const buttons: HTMLButtonElement[] = [];
 		const applyPattern = (pattern: string): void => {
+			if (this.busy) {
+				return;
+			}
+			this.busy = true;
+			for (const btn of buttons) {
+				btn.disabled = true;
+			}
 			void this.opts
 				.onAddIgnoreRule(pattern)
 				.then((res) => {
@@ -50,22 +62,26 @@ export class LargeFileModal extends Modal {
 							file: res.filePath,
 						}),
 					);
-					this.close();
+					if (!this.isClosed) {
+						this.close();
+					}
 				})
 				.catch((error: unknown) => {
+					this.busy = false;
+					for (const btn of buttons) {
+						btn.disabled = false;
+					}
 					new Notice(error instanceof Error ? error.message : String(error));
 				});
 		};
 
-		const escapeLeadingSpecial = (pattern: string): string =>
-			pattern.startsWith('#') || pattern.startsWith('!') ? `\\${pattern}` : pattern;
-
 		const actions = contentEl.createDiv({ cls: 'gitweave-op-list' });
-		const exactPattern = escapeLeadingSpecial(file.path);
+		const exactPattern = `/${file.path}`;
 		const exactBtn = actions.createEl('button', {
 			cls: 'mod-cta',
 			text: `${translate(locale, 'largeFileIgnoreExact')} (${file.path})`,
 		});
+		buttons.push(exactBtn);
 		exactBtn.addEventListener('click', () => applyPattern(exactPattern));
 
 		if (file.extension) {
@@ -73,15 +89,17 @@ export class LargeFileModal extends Modal {
 			const extBtn = actions.createEl('button', {
 				text: translate(locale, 'largeFileIgnoreExt', { ext: file.extension }),
 			});
+			buttons.push(extBtn);
 			extBtn.addEventListener('click', () => applyPattern(extPattern));
 		}
 
 		const parentDir = getParentDirectory(file.path);
 		if (parentDir) {
-			const dirPattern = escapeLeadingSpecial(`${parentDir}/**`);
+			const dirPattern = `/${parentDir}/**`;
 			const dirBtn = actions.createEl('button', {
 				text: translate(locale, 'largeFileIgnoreFolder', { folder: parentDir }),
 			});
+			buttons.push(dirBtn);
 			dirBtn.addEventListener('click', () => applyPattern(dirPattern));
 		}
 
@@ -91,6 +109,8 @@ export class LargeFileModal extends Modal {
 	}
 
 	onClose(): void {
+		this.isClosed = true;
 		this.contentEl.empty();
+		this.opts.onModalClose?.();
 	}
 }

@@ -66,7 +66,7 @@ GitWeave displays a **Verified** badge in note history when the Git host verifie
 
 Enable **Require verified commit signatures on pull** per mapping to block pulls when any newly pulled commit lacks a verified signature (`UNVERIFIED_COMMIT`).
 
-Optionally list **Trusted commit authors** per mapping. GitWeave matches only verified host usernames and aborts pulls (`UNTRUSTED_COMMIT_AUTHOR`) for unlisted or unverified authors. Combine both options for strongest protection against spoofed Git author emails.
+Optionally list **Trusted commit authors** per mapping. GitWeave checks every commit in the remote comparison range and requires a cryptographically verified commit signature. Both the author login and the committer login must match the allowlist, and GitWeave also accepts the host `web-flow` committer. Unverified, unlisted, diverged, or truncated histories abort the pull (`UNTRUSTED_COMMIT_AUTHOR`). This allowlist applies to GitHub and Forgejo or Gitea targets because GitLab's commit API does not expose verified account usernames.
 
 ## Draft branch and pull or merge request workflow
 
@@ -88,9 +88,9 @@ Running the command again on the same account updates the existing share in plac
 
 Run **GitWeave: Generate vault changelog from remote history** to summarize remote activity without a `.git` directory. Choose a 7-day, 30-day, or 90-day window.
 
-GitWeave writes a structured Markdown report under `_gitweave-changelogs/` with grouped created, updated, renamed, and deleted notes linked via Obsidian `[[wikilinks]]`.
+GitWeave writes one structured Markdown report per target and day under `_gitweave-changelogs/`, in your interface language, with grouped created, updated, renamed, and deleted notes linked via Obsidian `[[wikilinks]]`.
 
-The commit timeline includes short SHAs, dates, authors, and `[Verified]` markers.
+The commit timeline includes short SHAs, dates, authors, and `[Verified]` markers. A report covers the 25 newest commits and says so when older ones may be missing.
 
 ## Bidirectional forge issues and vault notes
 
@@ -128,7 +128,9 @@ Keep native Obsidian wikilinks, embeds, and callouts locally while transforming 
 
 - None keeps raw files unchanged.
 - GitHub CommonMark rewrites wikilinks and callouts for clean rendering on GitHub, GitLab, and Forgejo.
-- Static site publishing rewrites links and routes embedded assets for Quartz and Astro workflows.
+- Static site publishing rewrites links and embeds for Quartz and Astro workflows.
+
+Both active transform profiles point bare attachment links and embeds to your configured asset folder. Keep bare attachments in that folder.
 
 ## Bilingual interface and Scorecard compliance
 

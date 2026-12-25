@@ -15,6 +15,7 @@ export class ChangelogModal extends Modal {
 	private targetId: string;
 	private windowDays = 7;
 	private busy = false;
+	private isClosed = false;
 
 	constructor(opts: ChangelogModalOptions) {
 		super(opts.app);
@@ -25,6 +26,7 @@ export class ChangelogModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.isClosed = false;
 		const { contentEl } = this;
 		const { locale, mappings } = this.opts;
 		contentEl.empty();
@@ -49,6 +51,7 @@ export class ChangelogModal extends Modal {
 			for (const mapping of mappings) {
 				dd.addOption(mapping.id, mapping.label);
 			}
+			dd.setDisabled(this.busy);
 			dd.setValue(this.mappingId).onChange((val) => {
 				this.mappingId = val;
 				const next = mappings.find((m) => m.id === val);
@@ -62,6 +65,7 @@ export class ChangelogModal extends Modal {
 				for (const target of selectedMapping.targets) {
 					dd.addOption(target.id, `${target.owner}/${target.repo}@${target.branch}`);
 				}
+				dd.setDisabled(this.busy);
 				dd.setValue(this.targetId).onChange((val) => {
 					this.targetId = val;
 				});
@@ -72,6 +76,7 @@ export class ChangelogModal extends Modal {
 			dd.addOption('7', translate(locale, 'changelogDays7'));
 			dd.addOption('30', translate(locale, 'changelogDays30'));
 			dd.addOption('90', translate(locale, 'changelogDays90'));
+			dd.setDisabled(this.busy);
 			dd.setValue(String(this.windowDays)).onChange((val) => {
 				const parsed = Number.parseInt(val, 10);
 				if (Number.isFinite(parsed) && parsed > 0) {
@@ -94,27 +99,33 @@ export class ChangelogModal extends Modal {
 				return;
 			}
 			this.busy = true;
-			runBtn.disabled = true;
+			this.onOpen();
 			void this.opts
 				.onGenerate(this.mappingId, this.targetId, this.windowDays)
 				.then((res) => {
+					this.busy = false;
 					new Notice(
 						translate(locale, 'changelogDone', {
 							count: res.commitCount,
 							path: res.filePath,
 						}),
 					);
-					this.close();
+					if (!this.isClosed) {
+						this.close();
+					}
 				})
 				.catch((error: unknown) => {
 					this.busy = false;
-					runBtn.disabled = false;
 					new Notice(error instanceof Error ? error.message : String(error));
+					if (!this.isClosed) {
+						this.onOpen();
+					}
 				});
 		});
 	}
 
 	onClose(): void {
+		this.isClosed = true;
 		this.contentEl.empty();
 	}
 }

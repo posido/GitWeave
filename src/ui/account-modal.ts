@@ -19,6 +19,9 @@ export class AccountModal extends Modal {
 	private apiBaseUrl: string;
 	private allowInsecureLocalhost: boolean;
 	private tokenInput = '';
+	private saving = false;
+	private testReqSeq = 0;
+	private isClosed = false;
 
 	constructor(opts: AccountModalOptions) {
 		super(opts.app);
@@ -30,8 +33,12 @@ export class AccountModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.isClosed = false;
 		const { contentEl } = this;
 		const { locale, existing } = this.opts;
+		const activeEl = contentEl.ownerDocument.activeElement;
+		const prevFocusKey =
+			activeEl && contentEl.contains(activeEl) ? activeEl.getAttribute('data-focus-key') : null;
 		contentEl.empty();
 		contentEl.addClass('gitweave-modal');
 
@@ -43,10 +50,12 @@ export class AccountModal extends Modal {
 		new Setting(contentEl)
 			.setName(translate(locale, 'accountProvider'))
 			.addDropdown((dd) => {
+				dd.selectEl.setAttribute('data-focus-key', 'kind');
 				dd.addOption('github', 'GitHub');
 				dd.addOption('gitlab', 'GitLab');
 				dd.addOption('forgejo', 'Forgejo / Gitea');
 				dd.setValue(this.kind);
+				dd.setDisabled(this.saving);
 				dd.onChange((val) => {
 					const nextKind = val as ProviderKind;
 					this.kind = nextKind;
@@ -61,6 +70,7 @@ export class AccountModal extends Modal {
 		new Setting(contentEl)
 			.setName(translate(locale, 'accountLabel'))
 			.addText((text) => {
+				text.setDisabled(this.saving);
 				text.setValue(this.label).onChange((val) => {
 					this.label = val.trim();
 				});
@@ -69,6 +79,7 @@ export class AccountModal extends Modal {
 		new Setting(contentEl)
 			.setName(translate(locale, 'accountApiBaseUrl'))
 			.addText((text) => {
+				text.setDisabled(this.saving);
 				text.setValue(this.apiBaseUrl).onChange((val) => {
 					this.apiBaseUrl = val.trim();
 				});
@@ -79,6 +90,7 @@ export class AccountModal extends Modal {
 			.setDesc(translate(locale, 'accountTokenDesc'))
 			.addText((text) => {
 				text.inputEl.type = 'password';
+				text.setDisabled(this.saving);
 				text.setPlaceholder(
 					translate(locale, existing ? 'accountTokenPlaceholderKeep' : 'accountTokenPlaceholderNew'),
 				);
@@ -90,6 +102,7 @@ export class AccountModal extends Modal {
 		new Setting(contentEl)
 			.setName(translate(locale, 'accountAllowLocalhost'))
 			.addToggle((toggle) => {
+				toggle.setDisabled(this.saving);
 				toggle.setValue(this.allowInsecureLocalhost).onChange((val) => {
 					this.allowInsecureLocalhost = val;
 				});
@@ -99,19 +112,36 @@ export class AccountModal extends Modal {
 		const footer = contentEl.createDiv({ cls: 'gitweave-modal-footer' });
 
 		const testBtn = footer.createEl('button', { text: translate(locale, 'accountTest') });
+		testBtn.disabled = this.saving;
 		testBtn.addEventListener('click', () => {
-			const candidateToken =
-				this.tokenInput || (existing ? (this.app.secretStorage.getSecret(existing.secretKeyId) ?? '') : '');
-			if (!candidateToken) {
-				statusEl.setText(translate(locale, 'accountTokenMissing'));
+			if (this.saving) {
 				return;
 			}
-			statusEl.setText(translate(locale, 'accountTesting'));
+			const reqSeq = ++this.testReqSeq;
 			try {
 				const normalizedUrl = validateApiBaseUrl(
 					this.apiBaseUrl || getDefaultApiBaseUrl(this.kind),
 					this.allowInsecureLocalhost,
 				);
+				// Send the stored token only to the host and provider it was saved for.
+				const matchesStored =
+					existing !== undefined &&
+					existing.kind === this.kind &&
+					existing.apiBaseUrl.trim().replace(/\/+$/, '') === normalizedUrl;
+				const storedToken = matchesStored
+					? (this.app.secretStorage.getSecret(existing.secretKeyId) ?? '')
+					: '';
+				const candidateToken = this.tokenInput || storedToken;
+				if (!candidateToken) {
+					statusEl.setText(
+						translate(
+							locale,
+							existing && !matchesStored ? 'accountTokenRequiredOnRetarget' : 'accountTokenMissing',
+						),
+					);
+					return;
+				}
+				statusEl.setText(translate(locale, 'accountTesting'));
 				const tempAccount: ProviderAccount = {
 					id: existing?.id ?? 'temp',
 					kind: this.kind,
@@ -124,13 +154,19 @@ export class AccountModal extends Modal {
 				void provider
 					.testConnection()
 					.then((res) => {
-						statusEl.setText(translate(locale, 'accountConnected', { user: res.username }));
+						if (!this.isClosed && reqSeq === this.testReqSeq) {
+							statusEl.setText(translate(locale, 'accountConnected', { user: res.username }));
+						}
 					})
 					.catch((error: unknown) => {
-						statusEl.setText(error instanceof Error ? error.message : String(error));
+						if (!this.isClosed && reqSeq === this.testReqSeq) {
+							statusEl.setText(error instanceof Error ? error.message : String(error));
+						}
 					});
 			} catch (error: unknown) {
-				statusEl.setText(error instanceof Error ? error.message : String(error));
+				if (reqSeq === this.testReqSeq) {
+					statusEl.setText(error instanceof Error ? error.message : String(error));
+				}
 			}
 		});
 
@@ -138,7 +174,11 @@ export class AccountModal extends Modal {
 			cls: 'mod-cta',
 			text: translate(locale, 'accountSave'),
 		});
+		saveBtn.disabled = this.saving;
 		saveBtn.addEventListener('click', () => {
+			if (this.saving) {
+				return;
+			}
 			let normalizedUrl: string;
 			try {
 				normalizedUrl = validateApiBaseUrl(
@@ -161,18 +201,39 @@ export class AccountModal extends Modal {
 				secretKeyId,
 				allowInsecureLocalhost: this.allowInsecureLocalhost,
 			};
+			this.saving = true;
+			this.testReqSeq += 1;
+			this.onOpen();
 			void this.opts
 				.onSave(account, this.tokenInput)
 				.then(() => {
-					this.close();
+					this.saving = false;
+					if (!this.isClosed) {
+						this.close();
+					}
 				})
 				.catch((error: unknown) => {
+					this.saving = false;
 					new Notice(error instanceof Error ? error.message : String(error));
+					if (!this.isClosed) {
+						this.onOpen();
+					}
 				});
 		});
+
+		if (prevFocusKey) {
+			const el = Array.from(contentEl.querySelectorAll<HTMLElement>('[data-focus-key]')).find(
+				(item) => item.getAttribute('data-focus-key') === prevFocusKey,
+			);
+			if (el && !el.hasAttribute('disabled')) {
+				el.focus({ preventScroll: true });
+			}
+		}
 	}
 
 	onClose(): void {
+		this.isClosed = true;
+		this.testReqSeq += 1;
 		this.contentEl.empty();
 	}
 }

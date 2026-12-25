@@ -207,6 +207,9 @@ describe('GitLab provider', () => {
 			if (method === 'GET' && param.url.includes('/repository/branches/gitweave%2Fdraft')) {
 				return jsonResponse(404, { message: '404 Branch Not Found' });
 			}
+			if (method === 'GET' && param.url.includes('/repository/branches/main')) {
+				return jsonResponse(200, { name: 'main', commit: { id: 'base-1' } });
+			}
 			if (method === 'POST' && param.url.endsWith('/repository/commits')) {
 				capturedCommitBody = typeof param.body === 'string' ? param.body : '';
 				return jsonResponse(201, { id: 'gl-commit-1' });
@@ -273,8 +276,11 @@ describe('GitLab provider', () => {
 describe('Forgejo / Gitea provider', () => {
 	it('uses 1.18+ atomic batch contents endpoint and falls back on older servers', async () => {
 		const transportBatch = async (param: RequestUrlParam): Promise<RequestUrlResponse> => {
+			if (param.method === 'GET' && param.url.includes('/branches/main')) {
+				return jsonResponse(200, { name: 'main', commit: { id: 'old' } });
+			}
 			if (param.method === 'POST' && param.url.endsWith('/contents')) {
-				return jsonResponse(201, { commit: { sha: 'fj-batch-sha' } });
+				return jsonResponse(201, { commit: { sha: 'fj-batch-sha', parents: [{ sha: 'old' }] } });
 			}
 			return jsonResponse(404, {});
 		};
@@ -300,11 +306,14 @@ describe('Forgejo / Gitea provider', () => {
 
 		// Fallback server returns 405 on POST /contents
 		const transportLegacy = async (param: RequestUrlParam): Promise<RequestUrlResponse> => {
+			if (param.method === 'GET' && param.url.includes('/branches/main')) {
+				return jsonResponse(200, { name: 'main', commit: { id: 'old' } });
+			}
 			if (param.method === 'POST' && param.url.endsWith('/contents')) {
 				return jsonResponse(405, { message: 'Method Not Allowed' });
 			}
 			if (param.method === 'POST' && param.url.endsWith('/contents/hello.md')) {
-				return jsonResponse(201, { commit: { sha: 'fj-legacy-sha' } });
+				return jsonResponse(201, { commit: { sha: 'fj-legacy-sha', parents: [{ sha: 'old' }] } });
 			}
 			return jsonResponse(404, {});
 		};

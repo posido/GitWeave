@@ -21,6 +21,7 @@ export interface LineDiffResult {
 	additions: number;
 	deletions: number;
 	identical: boolean;
+	isBinary?: boolean;
 }
 
 const MAX_MYERS_COMBINED_LINES = 4000;
@@ -33,14 +34,7 @@ function splitLines(text: string): string[] {
 	return text.replace(/\r\n/g, '\n').split('\n');
 }
 
-/**
- * Computes a deterministic line-level diff using Myers' shortest edit script
- * bounded by MAX_MYERS_EDIT_DISTANCE so large divergent files never exhaust mobile RAM.
- */
-export function computeLineDiff(beforeText: string, afterText: string, contextLines = 3): LineDiffResult {
-	const a = splitLines(beforeText);
-	const b = splitLines(afterText);
-
+function computeDiffFromArrays(a: readonly string[], b: readonly string[], contextLines: number): LineDiffResult {
 	const rawLines =
 		a.length + b.length > MAX_MYERS_COMBINED_LINES
 			? fallbackLineDiff(a, b)
@@ -64,6 +58,31 @@ export function computeLineDiff(beforeText: string, afterText: string, contextLi
 		deletions,
 		identical: additions === 0 && deletions === 0,
 	};
+}
+
+/**
+ * Computes a raw line diff where trailing newlines yield a final empty element
+ * so 3-way merge span indexing preserves trailing newline transitions faithfully.
+ */
+export function computeRawLineDiff(beforeText: string, afterText: string, contextLines = 0): LineDiffResult {
+	return computeDiffFromArrays(splitLines(beforeText), splitLines(afterText), contextLines);
+}
+
+/**
+ * Computes a deterministic line-level diff using Myers' shortest edit script
+ * bounded by MAX_MYERS_EDIT_DISTANCE so large divergent files never exhaust mobile RAM.
+ */
+export function computeLineDiff(beforeText: string, afterText: string, contextLines = 3): LineDiffResult {
+	const normBefore = beforeText.replace(/\r\n/g, '\n');
+	const normAfter = afterText.replace(/\r\n/g, '\n');
+	const bothTerminatedOrEmpty =
+		(normBefore.length === 0 || normBefore.endsWith('\n')) &&
+		(normAfter.length === 0 || normAfter.endsWith('\n'));
+	const splitTerminated = (norm: string): string[] =>
+		norm.length === 0 ? [] : norm.slice(0, -1).split('\n');
+	const a = bothTerminatedOrEmpty ? splitTerminated(normBefore) : splitLines(normBefore);
+	const b = bothTerminatedOrEmpty ? splitTerminated(normAfter) : splitLines(normAfter);
+	return computeDiffFromArrays(a, b, contextLines);
 }
 
 function myersLineDiffBounded(a: readonly string[], b: readonly string[]): DiffLine[] | null {
@@ -212,8 +231,8 @@ function groupIntoHunks(lines: readonly DiffLine[], contextLines: number): DiffH
 
 	return ranges.map((range) => {
 		const slice = lines.slice(range.start, range.end + 1);
-		let oldStart = 1;
-		let newStart = 1;
+		let oldStart = 0;
+		let newStart = 0;
 		let oldCount = 0;
 		let newCount = 0;
 		let foundOld = false;
@@ -233,6 +252,25 @@ function groupIntoHunks(lines: readonly DiffLine[], contextLines: number): DiffH
 					foundNew = true;
 				}
 				newCount += 1;
+			}
+		}
+
+		if (!foundOld) {
+			for (let p = range.start - 1; p >= 0; p -= 1) {
+				const prevOld = lines[p]?.oldLineNumber;
+				if (prevOld !== null && prevOld !== undefined) {
+					oldStart = prevOld;
+					break;
+				}
+			}
+		}
+		if (!foundNew) {
+			for (let p = range.start - 1; p >= 0; p -= 1) {
+				const prevNew = lines[p]?.newLineNumber;
+				if (prevNew !== null && prevNew !== undefined) {
+					newStart = prevNew;
+					break;
+				}
 			}
 		}
 

@@ -1,6 +1,6 @@
 {
   "name": "gitweave",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Sync vault folders or your entire vault with GitHub, GitLab, and Forgejo repositories using atomic commits, secret scanning, visual diffs, and note history.",
   "main": "main.js",
   "type": "module",

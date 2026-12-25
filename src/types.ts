@@ -79,6 +79,9 @@ export interface TrackedFileState {
 export interface DraftBranchFileState {
 	localPlainSha: string;
 	remoteBlobSha: string;
+	deleted?: boolean;
+	resolvedBaseRemoteSha?: string;
+	baseRemoteSha?: string;
 }
 
 export interface TargetSyncState {
@@ -89,6 +92,7 @@ export interface TargetSyncState {
 	files: Record<string, TrackedFileState>;
 	ownCommitShas?: string[];
 	draftBranches?: Record<string, Record<string, DraftBranchFileState>>;
+	pendingPrBranches?: string[];
 }
 
 export type JournalPhase =
@@ -124,6 +128,7 @@ export interface SecretFinding {
 	ruleId: string;
 	ruleLabel: string;
 	redactedPreview: string;
+	fingerprint?: string;
 }
 
 export interface OversizedFileEntry {
@@ -190,7 +195,10 @@ export interface GitWeavePersistedData {
 export interface ReconcileAbort {
 	code:
 		| 'MISSING_LOCAL_FOLDER'
+		| 'REMOTE_BRANCH_MISSING'
+		| 'REMOTE_PATH_IS_SYMLINK'
 		| 'INVALID_PATH'
+		| 'INVALID_IGNORE_FILE'
 		| 'TARGET_DISABLED'
 		| 'PUBLIC_REPO_BLOCKED'
 		| 'UNVERIFIED_COMMIT'

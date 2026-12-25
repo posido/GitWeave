@@ -1,9 +1,9 @@
 import type { FolderMapping, MappingTarget } from '../types';
 import type { GitForgeProvider, RemoteIssue } from '../providers/provider';
-import { createPreApplySnapshot, type VaultStorageAdapter } from '../sync/snapshots';
-import { bytesToUtf8, utf8ToBytes } from '../util/encoding';
+import { createPreApplySnapshot, recordSnapshotWrittenFile, type VaultStorageAdapter } from '../sync/snapshots';
+import { bytesToHex, bytesToUtf8, gitBlobSha1Hex, tryDecodeStrictUtf8Text, utf8ToBytes } from '../util/encoding';
 import { escapeInlineMarkdownText, sanitizeUntrustedRemoteMarkdown } from '../util/markdown-sanitize';
-import { joinPosixPath, stripPrefix } from '../util/paths';
+import { joinPosixPath, normalizePosixPath, stripPrefix } from '../util/paths';
 
 export const ISSUES_SUBFOLDER = 'Issues';
 const ISSUE_START_MARKER = '<!-- gitweave:issue-start -->';
@@ -33,6 +33,7 @@ export interface IssueSyncSummary {
 	imported: number;
 	updatedLocal: number;
 	pushedStates: number;
+	skipped: number;
 	truncated: boolean;
 	folderPath: string;
 }
@@ -47,8 +48,30 @@ function slugifySegment(raw: string, maxLen: number, fallback: string): string {
 	);
 }
 
+function encodeRepoSegment(raw: string, fallback: string): string {
+	const trimmed = raw.trim().toLowerCase();
+	if (!trimmed) {
+		return fallback;
+	}
+	const encoded = trimmed
+		.replace(/[^a-z0-9.-]/g, (ch) => {
+			if (ch === '_') {
+				return '_u';
+			}
+			return `_x${ch.codePointAt(0)?.toString(16) ?? '0'}z`;
+		})
+		.slice(0, 80);
+	if (encoded === '.' || encoded === '..') {
+		return encoded.replace(/\./g, '_x2ez');
+	}
+	if (encoded.endsWith('.')) {
+		return `${encoded.slice(0, -1)}_x2ez`;
+	}
+	return encoded || fallback;
+}
+
 export function buildIssueRepoFolder(localFolder: string, owner: string, repo: string): string {
-	const repoDir = `${slugifySegment(owner, 40, 'owner')}__${slugifySegment(repo, 40, 'repo')}`;
+	const repoDir = `${encodeRepoSegment(owner, 'owner')}__${encodeRepoSegment(repo, 'repo')}`;
 	return joinPosixPath(localFolder, `${ISSUES_SUBFOLDER}/${repoDir}`);
 }
 
@@ -56,19 +79,27 @@ export function buildIssueFileName(issue: Pick<RemoteIssue, 'number' | 'title'>)
 	return `issue-${issue.number}-${slugifySegment(issue.title, 48, 'issue')}.md`;
 }
 
-function buildManagedFrontmatterLines(issue: RemoteIssue, targetLabel: string): string[] {
+function sanitizeYamlScalar(val: string): string {
+	return JSON.stringify(val.replace(/<%/g, '&lt;%').replace(/%>/g, '%&gt;'));
+}
+
+function buildManagedFrontmatterLines(
+	issue: RemoteIssue,
+	targetLabel: string,
+	overrideLocalState?: 'open' | 'closed',
+): string[] {
 	const labelsYaml =
 		issue.labels.length > 0
-			? `\n${issue.labels.map((label) => `  - ${JSON.stringify(label)}`).join('\n')}`
+			? `\n${issue.labels.map((label) => `  - ${sanitizeYamlScalar(label)}`).join('\n')}`
 			: ' []';
 	return [
 		`gitweave_issue: ${issue.number}`,
-		`issue_state: ${issue.state}`,
+		`issue_state: ${overrideLocalState ?? issue.state}`,
 		`issue_remote_state: ${issue.state}`,
-		`issue_repo: ${JSON.stringify(targetLabel)}`,
-		`issue_url: ${JSON.stringify(issue.url)}`,
-		`issue_author: ${JSON.stringify(issue.author)}`,
-		`issue_updated: ${JSON.stringify(issue.updatedAt)}`,
+		`issue_repo: ${sanitizeYamlScalar(targetLabel)}`,
+		`issue_url: ${sanitizeYamlScalar(issue.url)}`,
+		`issue_author: ${sanitizeYamlScalar(issue.author)}`,
+		`issue_updated: ${sanitizeYamlScalar(issue.updatedAt)}`,
 		`issue_labels:${labelsYaml}`,
 	];
 }
@@ -105,16 +136,15 @@ export function mergeIssueNotePreservingUserContent(
 	existingMarkdown: string,
 	issue: RemoteIssue,
 	targetLabel: string,
+	overrideLocalState?: 'open' | 'closed',
 ): string {
+	const bom = existingMarkdown.startsWith('\uFEFF') ? '\uFEFF' : '';
 	const hasCrlf = existingMarkdown.includes('\r\n');
-	const normalized = (existingMarkdown.startsWith('\uFEFF') ? existingMarkdown.slice(1) : existingMarkdown).replace(
-		/\r\n/g,
-		'\n',
-	);
+	const normalized = (bom ? existingMarkdown.slice(1) : existingMarkdown).replace(/\r\n/g, '\n');
 
-	let preservedFmLines: string[] = [];
+	const preservedFmLines: string[] = [];
 	let body = normalized;
-	const fmMatch = /^---[ \t]*\n([\s\S]*?)\n(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(normalized);
+	const fmMatch = /^---[ \t]*\n(?:([\s\S]*?)\n)??(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(normalized);
 	if (fmMatch) {
 		const rawFm = fmMatch[1] ?? '';
 		body = normalized.slice(fmMatch[0].length);
@@ -128,48 +158,56 @@ export function mergeIssueNotePreservingUserContent(
 				}
 				continue;
 			}
-			const kv = /^([A-Za-z0-9_-]+)\s*:/.exec(line);
-			const key = kv?.[1]?.toLowerCase() ?? '';
+			if (skippingManagedBlock && /^-(?:[ \t]+|$)/.test(line)) {
+				continue;
+			}
+			const kv = /^(?:([A-Za-z0-9_-]+)|"([^"]+)"|'([^']+)')\s*:/.exec(line);
+			const key = (kv?.[1] ?? kv?.[2] ?? kv?.[3] ?? '').trim().toLowerCase();
 			if (key && MANAGED_FRONTMATTER_KEYS.has(key)) {
 				skippingManagedBlock = true;
 				continue;
 			}
 			skippingManagedBlock = false;
-			if (line.trim().length > 0) {
-				preservedFmLines.push(line);
-			}
+			preservedFmLines.push(line);
+		}
+		while (preservedFmLines.length > 0 && preservedFmLines[0]?.trim().length === 0) {
+			preservedFmLines.shift();
+		}
+		while (preservedFmLines.length > 0 && preservedFmLines[preservedFmLines.length - 1]?.trim().length === 0) {
+			preservedFmLines.pop();
 		}
 	}
 
 	const managedBlock = buildManagedBodyBlock(issue);
-	const startIdx = body.indexOf(ISSUE_START_MARKER);
-	const endIdx = startIdx !== -1 ? body.indexOf(ISSUE_END_MARKER, startIdx + ISSUE_START_MARKER.length) : -1;
+	const endIdx = body.indexOf(ISSUE_END_MARKER);
+	const startIdx = endIdx !== -1 ? body.lastIndexOf(ISSUE_START_MARKER, endIdx) : -1;
 
 	let nextBody: string;
 	if (startIdx !== -1 && endIdx !== -1) {
-		const before = body.slice(0, startIdx);
+		const before = body.slice(0, startIdx).split(ISSUE_START_MARKER).join('&lt;!-- gitweave:issue-start --&gt;');
 		const after = body.slice(endIdx + ISSUE_END_MARKER.length);
 		nextBody = `${before}${managedBlock}${after}`;
 	} else {
-		const trimmedBody = body.trim();
-		nextBody = trimmedBody ? `${trimmedBody}\n\n${managedBlock}\n` : `${managedBlock}\n`;
+		const safeBody = body.split(ISSUE_START_MARKER).join('&lt;!-- gitweave:issue-start --&gt;').trim();
+		nextBody = safeBody ? `${safeBody}\n\n${managedBlock}\n` : `${managedBlock}\n`;
 	}
 
 	const nextFrontmatter = [
 		'---',
-		...buildManagedFrontmatterLines(issue, targetLabel),
+		...buildManagedFrontmatterLines(issue, targetLabel, overrideLocalState),
 		...preservedFmLines,
 		'---',
 	].join('\n');
 
 	const combined = `${nextFrontmatter}\n\n${nextBody.replace(/^\n+/, '')}`;
 	const ensuredNewline = combined.endsWith('\n') ? combined : `${combined}\n`;
-	return hasCrlf ? ensuredNewline.replace(/\n/g, '\r\n') : ensuredNewline;
+	const formatted = hasCrlf ? ensuredNewline.replace(/\n/g, '\r\n') : ensuredNewline;
+	return `${bom}${formatted}`;
 }
 
 export function parseIssueFrontmatter(markdown: string): ParsedIssueFrontmatter | null {
 	const clean = markdown.startsWith('\uFEFF') ? markdown.slice(1) : markdown;
-	const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(clean);
+	const match = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)??(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(clean);
 	if (!match) {
 		return null;
 	}
@@ -212,46 +250,177 @@ export function parseIssueFrontmatter(markdown: string): ParsedIssueFrontmatter 
 	return { issueNumber, state, remoteState, repo, updatedAt };
 }
 
+function decodeNonUtf8FrontmatterPreview(rawBytes: Uint8Array): string {
+	if (rawBytes.byteLength >= 2) {
+		const b0 = rawBytes[0];
+		const b1 = rawBytes[1];
+		if (b0 === 0xff && b1 === 0xfe) {
+			return new TextDecoder('utf-16le', { fatal: false }).decode(rawBytes);
+		}
+		if (b0 === 0xfe && b1 === 0xff) {
+			return new TextDecoder('utf-16be', { fatal: false }).decode(rawBytes);
+		}
+	}
+	if (
+		rawBytes.byteLength >= 6 &&
+		rawBytes[0] === 0x2d &&
+		rawBytes[1] === 0x00 &&
+		rawBytes[2] === 0x2d &&
+		rawBytes[3] === 0x00 &&
+		rawBytes[4] === 0x2d &&
+		rawBytes[5] === 0x00
+	) {
+		return new TextDecoder('utf-16le', { fatal: false }).decode(rawBytes);
+	}
+	if (
+		rawBytes.byteLength >= 6 &&
+		rawBytes[0] === 0x00 &&
+		rawBytes[1] === 0x2d &&
+		rawBytes[2] === 0x00 &&
+		rawBytes[3] === 0x2d &&
+		rawBytes[4] === 0x00 &&
+		rawBytes[5] === 0x2d
+	) {
+		return new TextDecoder('utf-16be', { fatal: false }).decode(rawBytes);
+	}
+	return bytesToUtf8(rawBytes);
+}
+
 export async function syncRepositoryIssues(params: {
 	vault: VaultStorageAdapter;
 	provider: GitForgeProvider;
 	mapping: FolderMapping;
 	target: MappingTarget;
 	includeClosed?: boolean;
+	isDisposed?: () => boolean;
+	hasFolderMoved?: () => boolean;
 	now?: Date;
 }): Promise<IssueSyncSummary> {
-	const folderPath = buildIssueRepoFolder(params.mapping.localFolder, params.target.owner, params.target.repo);
+	const ensureNotDisposed = (): void => {
+		if (params.isDisposed?.()) {
+			throw new Error('GitWeave issue sync aborted because the plugin instance was unloaded.');
+		}
+	};
+	ensureNotDisposed();
+	const cleanLocalFolder = normalizePosixPath(params.mapping.localFolder);
+	const folderPath = buildIssueRepoFolder(cleanLocalFolder, params.target.owner, params.target.repo);
+	const isFolderGone = (): boolean =>
+		Boolean(params.hasFolderMoved?.()) ||
+		!params.vault.folderExists(folderPath) ||
+		Boolean(cleanLocalFolder && !params.vault.folderExists(cleanLocalFolder));
+	if (params.hasFolderMoved?.()) {
+		throw new Error('Mapped folder changed before issue sync started; retry issue sync.');
+	}
+	if (cleanLocalFolder && !params.vault.folderExists(cleanLocalFolder)) {
+		throw new Error(
+			`Mapped folder "${cleanLocalFolder}" does not exist. Restore it or run a sync before importing issues.`,
+		);
+	}
 	await params.vault.ensureFolder(folderPath);
+	ensureNotDisposed();
+	if (params.hasFolderMoved?.()) {
+		throw new Error('Mapped folder changed while preparing the issue folder; retry issue sync.');
+	}
 	const targetLabel = `${params.target.owner}/${params.target.repo}`;
 	const nowIso = (params.now ?? new Date()).toISOString();
 
-	// Scan existing local issue notes strictly matching this repository's exact `issue_repo`.
+	// Scan existing local issue notes strictly matching this repository's exact `issue_repo`
+	// and reserve every existing file path case-insensitively so new notes never collide on Windows/macOS.
 	const existingByNumber = new Map<number, { path: string; parsed: ParsedIssueFrontmatter; content: string }>();
-	for (const entry of params.vault.listFilesUnder(folderPath)) {
+	const unreadableByNumber = new Map<number, string>();
+	const reservedPaths = new Set<string>();
+	const folderEntries = [...params.vault.listFilesUnder(folderPath)].sort((a, b) => a.path.localeCompare(b.path));
+	for (const entry of folderEntries) {
+		reservedPaths.add(entry.path.toLowerCase());
 		if (!entry.path.toLowerCase().endsWith('.md')) {
 			continue;
 		}
-		const text = bytesToUtf8(await params.vault.readBinary(entry.path));
+		const rawBytes = await params.vault.readBinary(entry.path);
+		ensureNotDisposed();
+		const text = tryDecodeStrictUtf8Text(rawBytes);
+		if (text === null) {
+			// Reserve the issue number from readable ASCII/UTF-16 frontmatter without overwriting non-UTF-8 bytes.
+			const fallbackParsed = parseIssueFrontmatter(decodeNonUtf8FrontmatterPreview(rawBytes));
+			if (
+				fallbackParsed &&
+				fallbackParsed.repo !== null &&
+				fallbackParsed.repo.toLowerCase() === targetLabel.toLowerCase()
+			) {
+				const duplicatePath =
+					existingByNumber.get(fallbackParsed.issueNumber)?.path ??
+					unreadableByNumber.get(fallbackParsed.issueNumber);
+				if (duplicatePath) {
+					throw new Error(
+						`Duplicate local notes found for issue #${fallbackParsed.issueNumber} in ${targetLabel}: "${duplicatePath}" and "${entry.path}". Remove or renumber one copy before syncing issues.`,
+					);
+				}
+				unreadableByNumber.set(fallbackParsed.issueNumber, entry.path);
+			}
+			continue;
+		}
 		const parsed = parseIssueFrontmatter(text);
 		if (parsed && parsed.repo !== null && parsed.repo.toLowerCase() === targetLabel.toLowerCase()) {
+			const duplicatePath =
+				existingByNumber.get(parsed.issueNumber)?.path ?? unreadableByNumber.get(parsed.issueNumber);
+			if (duplicatePath) {
+				throw new Error(
+					`Duplicate local notes found for issue #${parsed.issueNumber} in ${targetLabel}: "${duplicatePath}" and "${entry.path}". Remove or renumber one copy before syncing issues.`,
+				);
+			}
 			existingByNumber.set(parsed.issueNumber, { path: entry.path, parsed, content: text });
 		}
 	}
 
-	const remoteIssues = await params.provider.listIssues(
-		params.target.owner,
-		params.target.repo,
-		params.includeClosed ? 'all' : 'open',
-		MAX_ISSUES_PER_SYNC,
-	);
-	const truncated = remoteIssues.length >= MAX_ISSUES_PER_SYNC;
+	const issuePage = params.provider.listIssuesPage
+		? await params.provider.listIssuesPage(
+			params.target.owner,
+			params.target.repo,
+			params.includeClosed ? 'all' : 'open',
+			MAX_ISSUES_PER_SYNC,
+		)
+		: await (async () => {
+			const fetched = await params.provider.listIssues(
+				params.target.owner,
+				params.target.repo,
+				params.includeClosed ? 'all' : 'open',
+				MAX_ISSUES_PER_SYNC + 1,
+			);
+			return {
+				issues: fetched.slice(0, MAX_ISSUES_PER_SYNC),
+				truncated: fetched.length > MAX_ISSUES_PER_SYNC,
+			};
+		})();
+	ensureNotDisposed();
+	const remoteIssues = issuePage.issues;
+	const truncated = issuePage.truncated;
 
-	const pendingWrites: Array<{ path: string; content: string; isNew: boolean }> = [];
+	const pendingWrites: Array<
+		| { path: string; content: string; isNew: true }
+		| { path: string; content: string; originalContent: string; issue: RemoteIssue; isNew: false }
+	> = [];
+	const pickUniqueNewIssuePath = (issue: Pick<RemoteIssue, 'number' | 'title'>): string => {
+		const baseFileName = buildIssueFileName(issue);
+		const stem = baseFileName.endsWith('.md') ? baseFileName.slice(0, -3) : baseFileName;
+		let candidate = joinPosixPath(folderPath, baseFileName);
+		let suffix = 2;
+		while (params.vault.fileExists(candidate) || reservedPaths.has(candidate.toLowerCase())) {
+			candidate = joinPosixPath(folderPath, `${stem}-${suffix}.md`);
+			suffix += 1;
+		}
+		reservedPaths.add(candidate.toLowerCase());
+		return candidate;
+	};
 	let pushedStates = 0;
+	let preSkipped = 0;
 	const remoteNumbers = new Set<number>();
 
 	for (const issue of remoteIssues) {
 		remoteNumbers.add(issue.number);
+		if (unreadableByNumber.has(issue.number)) {
+			// Skip updating or duplicating local issue notes saved in non-UTF-8 encoding.
+			preSkipped += 1;
+			continue;
+		}
 		const local = existingByNumber.get(issue.number);
 		let effectiveIssue = issue;
 
@@ -264,26 +433,45 @@ export async function syncRepositoryIssues(params: {
 				: true);
 
 		if (hasLocalStateChange && local?.parsed.state) {
-			effectiveIssue = await params.provider.updateIssueState(
-				params.target.owner,
-				params.target.repo,
-				issue.number,
-				local.parsed.state,
-			);
-			pushedStates += 1;
+			ensureNotDisposed();
+			if (isFolderGone()) {
+				preSkipped += 1;
+				continue;
+			}
+			try {
+				effectiveIssue = await params.provider.updateIssueState(
+					params.target.owner,
+					params.target.repo,
+					issue.number,
+					local.parsed.state,
+				);
+				ensureNotDisposed();
+				pushedStates += 1;
+			} catch (error) {
+				if (params.isDisposed?.()) {
+					throw error;
+				}
+				preSkipped += 1;
+				continue;
+			}
 		}
 
-		const filePath = local?.path ?? joinPosixPath(folderPath, buildIssueFileName(effectiveIssue));
 		if (!local) {
 			pendingWrites.push({
-				path: filePath,
+				path: pickUniqueNewIssuePath(effectiveIssue),
 				content: formatIssueNoteMarkdown(effectiveIssue, targetLabel),
 				isNew: true,
 			});
 		} else {
 			const merged = mergeIssueNotePreservingUserContent(local.content, effectiveIssue, targetLabel);
 			if (merged !== local.content) {
-				pendingWrites.push({ path: filePath, content: merged, isNew: false });
+				pendingWrites.push({
+					path: local.path,
+					content: merged,
+					originalContent: local.content,
+					issue: effectiveIssue,
+					isNew: false,
+				});
 			}
 		}
 	}
@@ -298,47 +486,212 @@ export async function syncRepositoryIssues(params: {
 			local.parsed.remoteState !== null &&
 			local.parsed.state !== local.parsed.remoteState
 		) {
-			const updated = await params.provider.updateIssueState(
-				params.target.owner,
-				params.target.repo,
-				issueNumber,
-				local.parsed.state,
-			);
-			const merged = mergeIssueNotePreservingUserContent(local.content, updated, targetLabel);
-			pendingWrites.push({ path: local.path, content: merged, isNew: false });
-			pushedStates += 1;
+			ensureNotDisposed();
+			if (isFolderGone()) {
+				preSkipped += 1;
+				continue;
+			}
+			try {
+				const updated = await params.provider.updateIssueState(
+					params.target.owner,
+					params.target.repo,
+					issueNumber,
+					local.parsed.state,
+				);
+				ensureNotDisposed();
+				const merged = mergeIssueNotePreservingUserContent(local.content, updated, targetLabel);
+				pendingWrites.push({
+					path: local.path,
+					content: merged,
+					originalContent: local.content,
+					issue: updated,
+					isNew: false,
+				});
+				pushedStates += 1;
+			} catch (error) {
+				if (params.isDisposed?.()) {
+					throw error;
+				}
+				preSkipped += 1;
+				continue;
+			}
 		}
 	}
 
-	// Snapshot existing issue notes before overwriting them.
-	const existingToModify = pendingWrites
-		.filter((w) => !w.isNew)
-		.map((w) => stripPrefix(w.path, params.mapping.localFolder) ?? w.path);
-	if (existingToModify.length > 0) {
-		await createPreApplySnapshot(
+	// Snapshot all issue notes planned for creation or update before mutating disk so restore works cleanly.
+	const relsToSnapshot = pendingWrites
+		.map((w) => stripPrefix(w.path, cleanLocalFolder))
+		.filter((rel): rel is string => rel !== null && rel.length > 0);
+	let snapshotDir: string | null = null;
+	if (relsToSnapshot.length > 0 && !isFolderGone()) {
+		ensureNotDisposed();
+		const rand = new Uint8Array(4);
+		crypto.getRandomValues(rand);
+		snapshotDir = await createPreApplySnapshot(
 			params.vault,
-			`issues-${Date.now().toString(36)}`,
-			params.mapping.localFolder,
-			existingToModify,
+			`issues-${Date.now().toString(36)}-${bytesToHex(rand)}`,
+			cleanLocalFolder,
+			relsToSnapshot,
 			nowIso,
+			params.isDisposed,
 		);
+		ensureNotDisposed();
 	}
 
 	let imported = 0;
 	let updatedLocal = 0;
+	let skipped = preSkipped;
+	// Re-scan existing files in lowercase right before writing so mid-sync case-only collisions are avoided.
+	const liveExistingLower = new Set(
+		params.vault.listFilesUnder(folderPath).map((entry) => entry.path.toLowerCase()),
+	);
 	for (const write of pendingWrites) {
-		await params.vault.writeBinary(write.path, utf8ToBytes(write.content));
-		if (write.isNew) {
-			imported += 1;
-		} else {
-			updatedLocal += 1;
+		ensureNotDisposed();
+		if (isFolderGone()) {
+			// Skip writing if the mapped or issue folder was renamed or deleted while API calls were in flight.
+			skipped += 1;
+			continue;
 		}
+		if (write.isNew) {
+			let targetPath = write.path;
+			if (params.vault.fileExists(targetPath) || liveExistingLower.has(targetPath.toLowerCase())) {
+				const stem = targetPath.endsWith('.md') ? targetPath.slice(0, -3) : targetPath;
+				let suffix = 2;
+				while (
+					params.vault.fileExists(targetPath) ||
+					liveExistingLower.has(targetPath.toLowerCase()) ||
+					reservedPaths.has(targetPath.toLowerCase())
+				) {
+					targetPath = `${stem}-${suffix}.md`;
+					suffix += 1;
+				}
+				reservedPaths.add(targetPath.toLowerCase());
+			}
+			liveExistingLower.add(targetPath.toLowerCase());
+			ensureNotDisposed();
+			if (isFolderGone()) {
+				skipped += 1;
+				continue;
+			}
+			const writtenBytes = utf8ToBytes(write.content);
+			await params.vault.writeBinary(targetPath, writtenBytes);
+			ensureNotDisposed();
+			const targetRel = stripPrefix(targetPath, cleanLocalFolder);
+			if (snapshotDir && targetRel) {
+				await recordSnapshotWrittenFile(
+					params.vault,
+					snapshotDir,
+					targetRel,
+					await gitBlobSha1Hex(writtenBytes),
+					params.isDisposed,
+					true,
+				);
+			}
+			imported += 1;
+			continue;
+		}
+
+		const writeRel = stripPrefix(write.path, cleanLocalFolder);
+		if (!writeRel || !params.vault.fileExists(write.path)) {
+			// Skip writing if the local note was removed or moved while remote API calls were in flight.
+			skipped += 1;
+			continue;
+		}
+		const mergeIfSafe = (freshText: string): { next: string; status: 'write' | 'skip' | 'unchanged' } => {
+			if (freshText === write.originalContent) {
+				return { next: write.content, status: 'write' };
+			}
+			const originalParsed = parseIssueFrontmatter(write.originalContent);
+			const freshParsed = parseIssueFrontmatter(freshText);
+			if (
+				!freshParsed ||
+				freshParsed.issueNumber !== write.issue.number ||
+				freshParsed.repo === null ||
+				freshParsed.repo.toLowerCase() !== targetLabel.toLowerCase()
+			) {
+				return { next: freshText, status: 'skip' };
+			}
+			let overrideLocalState: 'open' | 'closed' | undefined;
+			if (freshParsed.state !== originalParsed?.state) {
+				if (freshParsed.state === null) {
+					return { next: freshText, status: 'skip' };
+				}
+				overrideLocalState = freshParsed.state;
+			}
+			const merged = mergeIssueNotePreservingUserContent(
+				freshText,
+				write.issue,
+				targetLabel,
+				overrideLocalState,
+			);
+			return merged === freshText ? { next: freshText, status: 'unchanged' } : { next: merged, status: 'write' };
+		};
+		const freshText = tryDecodeStrictUtf8Text(await params.vault.readBinary(write.path));
+		ensureNotDisposed();
+		if (freshText === null) {
+			// Skip overwriting a local issue note that became non-UTF-8 while API calls were in flight.
+			skipped += 1;
+			continue;
+		}
+		const preCheck = mergeIfSafe(freshText);
+		if (preCheck.status === 'skip') {
+			skipped += 1;
+			continue;
+		}
+		if (preCheck.status === 'unchanged') {
+			continue;
+		}
+		ensureNotDisposed();
+		if (isFolderGone() || !params.vault.fileExists(write.path)) {
+			skipped += 1;
+			continue;
+		}
+		const liveWrite: { content: string | null; status: 'write' | 'skip' | 'unchanged' } = {
+			content: null,
+			status: 'write',
+		};
+		if (params.vault.processText) {
+			await params.vault.processText(write.path, (current) => {
+				if (params.isDisposed?.() || isFolderGone()) {
+					liveWrite.status = 'skip';
+					return current;
+				}
+				const liveDecision = mergeIfSafe(current);
+				liveWrite.status = liveDecision.status;
+				if (liveDecision.status === 'write') {
+					liveWrite.content = liveDecision.next;
+				}
+				return liveDecision.next;
+			});
+		} else {
+			liveWrite.content = preCheck.next;
+			await params.vault.writeBinary(write.path, utf8ToBytes(preCheck.next));
+		}
+		ensureNotDisposed();
+		if (liveWrite.status === 'skip') {
+			skipped += 1;
+			continue;
+		}
+		if (liveWrite.status === 'unchanged') {
+			continue;
+		}
+		if (snapshotDir && liveWrite.content !== null) {
+			await recordSnapshotWrittenFile(
+				params.vault,
+				snapshotDir,
+				writeRel,
+				await gitBlobSha1Hex(utf8ToBytes(liveWrite.content)),
+				params.isDisposed,
+			);
+		}
+		updatedLocal += 1;
 	}
 
 	return {
 		imported,
 		updatedLocal,
 		pushedStates,
+		skipped,
 		truncated,
 		folderPath,
 	};

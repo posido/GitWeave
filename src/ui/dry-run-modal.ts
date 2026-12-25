@@ -1,4 +1,4 @@
-import { Modal, type App } from 'obsidian';
+import { Modal, Notice, type App } from 'obsidian';
 import type { DryRunPlan, LocalePreference, OversizedFileEntry, PlannedOperation } from '../types';
 import { getOperationBadgeLabel, translate } from '../i18n';
 import type { LineDiffResult } from '../merge/diff';
@@ -7,13 +7,26 @@ export interface DryRunModalOptions {
 	app: App;
 	locale: LocalePreference;
 	plan: DryRunPlan;
+	hasPendingDraftWork?: boolean;
+	mappingEnabled?: boolean;
+	additionalPullCount?: number;
 	loadDiff: (op: PlannedOperation) => Promise<LineDiffResult>;
 	onExecute: () => Promise<void>;
 	onIgnoreLargeFile?: (file: OversizedFileEntry) => void;
+	onModalClose?: () => void;
 }
 
-function renderDiffBox(container: HTMLElement, diff: LineDiffResult, emptyText: string): void {
+function renderDiffBox(
+	container: HTMLElement,
+	diff: LineDiffResult,
+	emptyText: string,
+	binaryText: string,
+): void {
 	container.empty();
+	if (diff.isBinary) {
+		container.createDiv({ cls: 'gitweave-muted', text: binaryText });
+		return;
+	}
 	if (diff.identical || diff.hunks.length === 0) {
 		container.createDiv({ cls: 'gitweave-muted', text: emptyText });
 		return;
@@ -102,6 +115,14 @@ export class DryRunModal extends Modal {
 			}),
 		});
 
+		const extraPulls = this.opts.additionalPullCount ?? 0;
+		if (extraPulls > 0) {
+			contentEl.createDiv({
+				cls: 'gitweave-alert is-warning',
+				text: translate(locale, 'dryRunSingleFilePullNotice', { count: extraPulls }),
+			});
+		}
+
 		const visibleOps = plan.operations.filter((op) => op.kind !== 'unchanged');
 		const excludedWithRemote = visibleOps.filter((op) => op.kind === 'excluded-by-gate' && Boolean(op.remoteSha));
 		if (excludedWithRemote.length > 0) {
@@ -142,7 +163,12 @@ export class DryRunModal extends Modal {
 							void this.opts
 								.loadDiff(op)
 								.then((diff) => {
-									renderDiffBox(diffContainer, diff, translate(locale, 'dryRunDiffIdentical'));
+									renderDiffBox(
+										diffContainer,
+										diff,
+										translate(locale, 'dryRunDiffIdentical'),
+										translate(locale, 'dryRunDiffBinary'),
+									);
 								})
 								.catch((error: unknown) => {
 									loaded = false;
@@ -193,19 +219,28 @@ export class DryRunModal extends Modal {
 		const actionableOps = visibleOps.filter(
 			(op) => op.kind !== 'excluded-by-gate' && op.kind !== 'unstaged-skip' && op.kind !== 'blocked-by-secret',
 		);
-		const canExecute = actionableOps.length > 0 && plan.summary.blockedBySecret === 0;
+		const canExecute =
+			this.opts.mappingEnabled !== false &&
+			(actionableOps.length > 0 || Boolean(this.opts.hasPendingDraftWork)) &&
+			plan.summary.blockedBySecret === 0;
 		const execBtn = footer.createEl('button', {
 			cls: 'mod-cta',
 			text: translate(locale, 'dryRunExecute'),
 		});
 		execBtn.disabled = !canExecute;
 		execBtn.addEventListener('click', () => {
+			if (!canExecute) {
+				return;
+			}
 			this.close();
-			void this.opts.onExecute();
+			void this.opts.onExecute().catch((error: unknown) => {
+				new Notice(error instanceof Error ? error.message : String(error));
+			});
 		});
 	}
 
 	onClose(): void {
 		this.contentEl.empty();
+		this.opts.onModalClose?.();
 	}
 }

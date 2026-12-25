@@ -10,6 +10,7 @@ import type {
 	AtomicCommitRequest,
 	AtomicCommitResult,
 	BranchCommitDetail,
+	CommitComparisonResult,
 	ConnectionTestResult,
 	CreateIssueParams,
 	CreateRepositoryParams,
@@ -26,6 +27,7 @@ import { GitWeaveSyncEngine } from '../src/sync/engine';
 import {
 	BACKUP_ROOT_DIR,
 	createPreApplySnapshot,
+	recordSnapshotWrittenFile,
 	restoreSnapshot,
 	type VaultFileEntry,
 	type VaultStorageAdapter,
@@ -85,7 +87,11 @@ class InMemoryVault implements VaultStorageAdapter {
 	ensureFolder(folderPath: string): Promise<void> {
 		const clean = normalizePosixPath(folderPath);
 		if (clean) {
-			this.folders.add(clean);
+			let dir = '';
+			for (const seg of clean.split('/')) {
+				dir = dir ? `${dir}/${seg}` : seg;
+				this.folders.add(dir);
+			}
 		}
 		return Promise.resolve();
 	}
@@ -260,6 +266,13 @@ class InMemoryForgeProvider implements GitForgeProvider {
 
 	listRecentBranchCommits(): Promise<BranchCommitDetail[]> {
 		return Promise.resolve([]);
+	}
+
+	compareCommits(_o: string, _r: string, baseSha: string, headSha: string): Promise<CommitComparisonResult> {
+		if (baseSha === headSha) {
+			return Promise.resolve({ status: 'identical', commits: [], truncated: false });
+		}
+		return Promise.resolve({ status: 'ahead', commits: [], truncated: false });
 	}
 
 	upsertNoteShare(params: UpsertNoteShareParams): Promise<NoteShareResult> {
@@ -620,8 +633,12 @@ describe('two-device sync engine integration', () => {
 			['same.md', 'new-pull.md'],
 			'2026-12-24T08:00:00Z',
 		);
-		await vault.writeBinary('Notes/same.md', utf8ToBytes('Partially overwritten'));
-		await vault.writeBinary('Notes/new-pull.md', utf8ToBytes('Partially pulled new file'));
+		const overwrittenBytes = utf8ToBytes('Partially overwritten');
+		await vault.writeBinary('Notes/same.md', overwrittenBytes);
+		await recordSnapshotWrittenFile(vault, snapDir, 'same.md', await gitBlobSha1Hex(overwrittenBytes));
+		const newPullBytes = utf8ToBytes('Partially pulled new file');
+		await vault.writeBinary('Notes/new-pull.md', newPullBytes);
+		await recordSnapshotWrittenFile(vault, snapDir, 'new-pull.md', await gitBlobSha1Hex(newPullBytes));
 
 		const restoredCount = await restoreSnapshot(vault, snapDir, 'Notes');
 		expect(restoredCount).toBe(2);
