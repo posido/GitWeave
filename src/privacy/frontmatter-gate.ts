@@ -977,7 +977,9 @@ export function parseFrontmatter(content: string, gateKeys?: ReadonlySet<string>
 					properties[key] = lower === 'true' ? true : lower === 'false' ? false : rawVal.trim();
 				} else if (typeof rawVal === 'number') {
 					properties[key] = String(rawVal);
-				} else if (rawVal !== null && rawVal !== undefined) {
+				} else if (rawVal === null) {
+					properties[key] = '';
+				} else {
 					complexKeys.add(key);
 				}
 			}
@@ -2009,6 +2011,64 @@ export function parseFrontmatter(content: string, gateKeys?: ReadonlySet<string>
 		...(complexKeys.size > 0 ? { complexKeys } : {}),
 		...(duplicateKeys.size > 0 ? { duplicateKeys } : {}),
 	};
+}
+
+const CLEAR_NO_WORDS = new Set(['no', 'off', '0', 'nein']);
+
+function isClearNo(value: string | boolean | undefined): boolean {
+	return value === false || (typeof value === 'string' && CLEAR_NO_WORDS.has(value.toLowerCase()));
+}
+
+/** What editors turn the line "---" into: escaped, indented, another kind of rule, or typographic dashes. */
+function isDelimiterLike(line: string): boolean {
+	const marks = line.replace(/[\s\\\u200B-\u200D\u2060\uFEFF]/g, '');
+	return /^(?:-{2,}|[*_]{3,})$/.test(marks) || (/^[-\u2013\u2014]+$/.test(marks) && /[\u2013\u2014]/.test(marks));
+}
+
+const MAX_DAMAGED_FRONTMATTER_LINES = 50;
+const MAX_FRONTMATTER_LINE_LENGTH = 1000;
+
+/** A single word, optionally followed by a comment or the next key. Anything longer is prose. */
+function looksLikeEntryValue(text: string): boolean {
+	const [value = '', next] = text.trim().split(/\s+/, 2);
+	// "#word" is a tag in prose. It only starts a comment after a value that is clearly a yes or no.
+	const isComment = next === '#' || (next?.startsWith('#') && /^["']?(?:true|false|yes|no|on|off|ja|nein|[01])["']?$/i.test(value));
+	return next === undefined || isComment || /^(?:[},]+|[^\s:]+:)$/.test(next);
+}
+
+/**
+ * True when a note starts with something that was meant as frontmatter but is not, and that has an entry which can
+ * keep the note local. Such a note looks protected to its author, although Obsidian and GitWeave see plain text.
+ */
+function hasDamagedFrontmatter(content: string, excludeKeys: string[]): boolean {
+	const lines = content.split(/\r\n?|[\n\u2028\u2029]/);
+	const openIndex = lines.findIndex((line) => line.replace(/[\s\u200B-\u200D\u2060\uFEFF]/g, '') !== '');
+	if (openIndex < 0 || !isDelimiterLike(lines[openIndex] ?? '')) {
+		return false;
+	}
+	const names = ['private', ...excludeKeys].map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+	const quotes = '["\'*_`]*';
+	const privateLine = new RegExp(`^[\\s{]*${quotes}private${quotes}\\s*:`, 'i');
+	// Elsewhere in a line, or for other keys, only a single word after the colon looks like an entry and not like prose.
+	const key = new RegExp(`(?:^|[\\s"'*_\`{,])(?:${names})${quotes}\\s*:`, 'gi');
+	const hasEntry = (line: string): boolean =>
+		line.length <= MAX_FRONTMATTER_LINE_LENGTH &&
+		Array.from(line.matchAll(key)).some((match) => looksLikeEntryValue(line.slice(match.index + match[0].length)));
+	for (const rawLine of lines.slice(openIndex + 1, openIndex + 1 + MAX_DAMAGED_FRONTMATTER_LINES)) {
+		const line = rawLine.replace(/\\/g, '');
+		if (isDelimiterLike(rawLine)) {
+			return false;
+		}
+		const isListItem = /^\s*[-*+]\s/.test(line);
+		if (!isListItem && (privateLine.test(line) || hasEntry(line))) {
+			return true;
+		}
+		// Blank lines, entries, comments, list items and indented lines can belong to frontmatter. Other text cannot.
+		if (line.trim() !== '' && !isListItem && !line.includes(':') && !/^[\s#]/.test(line)) {
+			return false;
+		}
+	}
+	return false;
 }
 
 interface FenceState {
@@ -9452,6 +9512,14 @@ export function evaluatePrivacyGate(
 		};
 	}
 	const { properties } = parsedFrontmatter;
+	if (parsedFrontmatter.bodyStartIndex === 0 && hasDamagedFrontmatter(content, ['sync', excludeKey])) {
+		return {
+			allowed: false,
+			reason: 'Excluded because the frontmatter at the start of the note is damaged',
+			transformedContent: content,
+			strippedBlockCount: 0,
+		};
+	}
 
 	const hasDuplicatePublish =
 		config.requirePublishFrontmatter && Boolean(parsedFrontmatter.duplicateKeys?.has('publish'));
@@ -9494,7 +9562,7 @@ export function evaluatePrivacyGate(
 	}
 
 	const excludeValue = properties[excludeKey];
-	if (excludeValue === false || (typeof excludeValue === 'string' && excludeValue.toLowerCase() === 'exclude')) {
+	if (isClearNo(excludeValue) || (typeof excludeValue === 'string' && excludeValue.toLowerCase() === 'exclude')) {
 		return {
 			allowed: false,
 			reason: `Excluded by frontmatter "${excludeKey}: ${String(excludeValue)}"`,
@@ -9507,6 +9575,16 @@ export function evaluatePrivacyGate(
 		return {
 			allowed: false,
 			reason: 'Excluded by frontmatter "private: true"',
+			transformedContent: content,
+			strippedBlockCount: 0,
+		};
+	}
+
+	// An empty or unusual value is most likely meant as private, so only a clear no lets the note leave the vault.
+	if (properties.private !== undefined && !isClearNo(properties.private)) {
+		return {
+			allowed: false,
+			reason: `Excluded because frontmatter "${`private: ${properties.private}`.trim()}" is not set to "false"`,
 			transformedContent: content,
 			strippedBlockCount: 0,
 		};

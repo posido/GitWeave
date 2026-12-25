@@ -80,6 +80,8 @@ export interface SyncEngineDependencies {
 	vault: VaultStorageAdapter;
 	getProvider: (accountId: string) => Promise<GitForgeProvider>;
 	getE2eePassphrase: (mapping: FolderMapping) => Promise<string | null>;
+	/** Approval keys of findings that the user allowed for good in this repository. */
+	getApprovedSecretKeys?: (mapping: FolderMapping, target: MappingTarget) => ReadonlySet<string>;
 	getPersistedData: () => GitWeavePersistedData;
 	savePersistedData: (next: GitWeavePersistedData) => Promise<void>;
 	getConfigDir?: () => string;
@@ -283,7 +285,8 @@ export interface ConflictResolutionItem {
 export type ConflictResolutionChoice =
 	| { kind: 'use-local'; expectedLocalRawSha?: string | null; expectedRemoteBlobSha?: string | null }
 	| { kind: 'use-remote'; expectedLocalRawSha?: string | null; expectedRemoteBlobSha?: string | null }
-	| { kind: 'custom-text'; text: string; expectedLocalRawSha?: string | null; expectedRemoteBlobSha?: string | null };
+	/** `fromBoth` marks text that GitWeave put together from both versions, not text the user wrote. */
+	| { kind: 'custom-text'; text: string; fromBoth?: boolean; expectedLocalRawSha?: string | null; expectedRemoteBlobSha?: string | null };
 
 export interface SyncRunOptions {
 	stagedPaths?: ReadonlySet<string> | null;
@@ -299,6 +302,13 @@ export interface SyncRunOptions {
 
 export interface SyncExecutionWithConflicts extends SyncExecutionResult {
 	conflictItems?: ConflictResolutionItem[];
+	/** Paths the user decided on whose conflict or file had changed by then, so the decision had no effect. */
+	unusedResolutions?: string[];
+}
+
+/** Identifies a logged problem. Hosts can name a later time on every attempt, which is still the same problem. */
+function describeProblem(level: string, message: string): string {
+	return `${level}: ${message.replace(/\b\d{1,2}:\d{2}\b/g, '')}`;
 }
 
 function makeRunId(): string {
@@ -382,6 +392,8 @@ export class GitWeaveSyncEngine {
 	private readonly provenPassphrases = new Map<string, string>();
 	/** IVs of encrypted uploads per target until they are committed, so a retry can continue where it stopped. */
 	private readonly uploadIvs = new Map<string, Map<string, Uint8Array>>();
+	/** Warnings and errors that the previous and the current sync of a target logged. */
+	private readonly loggedProblems = new Map<string, { previous: Set<string>; current: Set<string> }>();
 
 	constructor(deps: SyncEngineDependencies) {
 		this.deps = deps;
@@ -454,8 +466,18 @@ export class GitWeaveSyncEngine {
 			return;
 		}
 		const data = this.deps.getPersistedData();
+		// A scheduled sync that waits for the user meets the same problem every time. Keep only its latest entry.
+		const problems = level === 'info' || !targetId ? undefined : this.loggedProblems.get(targetId);
+		const problem = describeProblem(level, message);
+		const repeated = problems?.previous.has(problem)
+			? data.recentLogs
+					.filter((log) => log.targetId === targetId && describeProblem(log.level, log.message) === problem)
+					.at(-1)
+			: undefined;
+		problems?.current.add(problem);
+		const kept = data.recentLogs.filter((log) => log !== repeated);
 		const nextLogs = [
-			...data.recentLogs.slice(-199),
+			...kept.slice(-199),
 			{
 				timestamp: this.now().toISOString(),
 				level,
@@ -1398,6 +1420,7 @@ export class GitWeaveSyncEngine {
 			privacyGate: mapping.privacyGate,
 			allowSecretsOverride: options.allowSecretsOverride,
 			approvedSecretFingerprints: options.approvedSecretFingerprints,
+			approvedSecretKeys: this.deps.getApprovedSecretKeys?.(mapping, target),
 			locale: settings.locale,
 		});
 		const heldOperations: PlannedOperation[] =
@@ -1651,6 +1674,13 @@ export class GitWeaveSyncEngine {
 		let localFolderSeen = false;
 		/** Records confirmed while preparing the upload. They are kept even if the sync fails later. */
 		const refreshedBaselines: Record<string, TrackedFileState> = {};
+		const usedResolutions = new Set<string>();
+		const unusedResolutions = (): string[] =>
+			Object.keys(options.resolvedConflicts ?? {}).filter((path) => !usedResolutions.has(path));
+		this.loggedProblems.set(target.id, {
+			previous: this.loggedProblems.get(target.id)?.current ?? new Set(),
+			current: new Set(),
+		});
 
 		const ensureNotDisposed = (): void => {
 			if (this.deps.isDisposed?.()) {
@@ -1924,6 +1954,7 @@ export class GitWeaveSyncEngine {
 					secretFindings: [],
 					snapshotDir: null,
 					message: this.t('syncUpToDate'),
+					unusedResolutions: unusedResolutions(),
 				};
 			}
 
@@ -1948,7 +1979,12 @@ export class GitWeaveSyncEngine {
 					return { pushBytes: null, pushPlainSha: null };
 				}
 				if (mapping.privacyGate.secretScanEnabled && !options.allowSecretsOverride) {
-					const found = scanForSecrets(relPath, gate.transformedContent, mapping.privacyGate.allowedRuleIds)
+					const found = scanForSecrets(
+						relPath,
+						gate.transformedContent,
+						mapping.privacyGate.allowedRuleIds,
+						this.deps.getApprovedSecretKeys?.(mapping, target),
+					)
 						.map((finding) => ({
 							...finding,
 							fingerprint: computeSecretFindingFingerprint(relPath, finding, gate.transformedContent),
@@ -2060,6 +2096,7 @@ export class GitWeaveSyncEngine {
 					continue;
 				}
 				if (userChoice) {
+					usedResolutions.add(op.path);
 					if (userChoice.kind === 'use-local') {
 						if (!localFile) {
 							resolvedActions.set(op.path, { kind: 'delete-both' });
@@ -3092,6 +3129,7 @@ export class GitWeaveSyncEngine {
 					secretFindings: [],
 					snapshotDir: null,
 					message: upToDateMessage,
+					unusedResolutions: unusedResolutions(),
 				};
 			}
 
@@ -3757,6 +3795,14 @@ export class GitWeaveSyncEngine {
 				secretFindings: [],
 				snapshotDir,
 				message: summaryMsg,
+				unusedResolutions: [
+					...unusedResolutions(),
+					// The file changed while the sync was running. Unless the text went to the host, it is nowhere.
+					...skippedMidSyncConflicts.filter((path) => {
+						const action = resolvedActions.get(path);
+						return usedResolutions.has(path) && action?.kind === 'write-bytes' && action.pushBytes === null;
+					}),
+				],
 			};
 		} catch (error) {
 			const errMsg = error instanceof Error ? error.message : String(error);

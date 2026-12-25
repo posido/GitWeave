@@ -5,6 +5,7 @@ import { buildVaultChangelogMarkdown, generateVaultChangelogNote } from '../src/
 import { decryptWithPassphrase, encryptWithPassphrase, isEncryptedEnvelope } from '../src/crypto/e2ee';
 import { de } from '../src/i18n/de';
 import { en } from '../src/i18n/en';
+import { formatLocalTime } from '../src/i18n';
 import {
 	formatIssueNoteMarkdown,
 	mergeIssueNotePreservingUserContent,
@@ -14,6 +15,7 @@ import {
 import GitWeavePlugin from '../src/main';
 import { computeLineDiff } from '../src/merge/diff';
 import { mergeThreeWay } from '../src/merge/three-way';
+import { approveSecrets, clearApprovedSecrets, readApprovedSecrets } from '../src/privacy/secret-approvals';
 import { scanForSecrets, withOriginalLines } from '../src/privacy/secret-scanner';
 import { ForgejoProvider } from '../src/providers/forgejo';
 import { GitHubProvider } from '../src/providers/github';
@@ -44,6 +46,8 @@ import {
 	transformMarkdownInbound,
 	transformMarkdownOutbound,
 } from '../src/transforms/markdown-pipeline';
+import { ConflictModal } from '../src/ui/conflict-modal';
+import { SecretGuardModal } from '../src/ui/secret-guard-modal';
 import { bytesToUtf8, decodeFallbackSecretScanText, gitBlobSha1Hex, utf8ToBytes } from '../src/util/encoding';
 import {
 	findPathCollisions,
@@ -989,6 +993,8 @@ const makePlugin = (persisted: GitWeavePersistedData, secrets = new Map<string, 
 		targetProblems: new Map(),
 		askedAutomatically: new Map(),
 		activeTargetModals: new Map(),
+		dialogBranchModes: new Map(),
+		conflictDialogsBelow: new WeakMap(),
 		isUnloaded: false,
 		saveData: () => Promise.resolve(),
 		updateStatusBar: () => undefined,
@@ -1775,6 +1781,29 @@ describe('final review, round 3', () => {
 		(plugin.app as unknown as { workspace: { layoutReady: boolean } }).workspace.layoutReady = true;
 		await plugin.scanAllMappedFoldersForSecrets();
 		expect(notices).toEqual([en.secretScanFound.replace('{{count}}', '1')]);
+
+		// It counts as always allowed only once no mapping stops at it any more.
+		const marks: unknown[] = [];
+		const open = vi.spyOn(Modal.prototype, 'open').mockImplementation(function (this: Modal) {
+			const { findings } = (this as unknown as { opts: { findings: { isAlwaysAllowed?: boolean }[] } }).opts;
+			marks.push(...findings.map((finding) => finding.isAlwaysAllowed));
+		});
+		const allow = (targetId: string, path: string) =>
+			approveSecrets(
+				plugin.app.secretStorage,
+				targetId,
+				false,
+				scanForSecrets(path, `token ghp_${'a1B2'.repeat(9)}\n`).flatMap((finding) => finding.approvalKey ?? []),
+			);
+		try {
+			allow('tgt-2', 'Notes/a.md');
+			await plugin.scanAllMappedFoldersForSecrets();
+			allow('tgt-1', 'a.md');
+			await plugin.scanAllMappedFoldersForSecrets();
+		} finally {
+			open.mockRestore();
+		}
+		expect(marks).toEqual([false, true]);
 	});
 
 	it('keeps its baselines when the folder is renamed while a sync looks for changes', async () => {
@@ -2091,7 +2120,7 @@ describe('final review, round 3', () => {
 			expect((await status(jsonResponse(403, { message: 'Resource not accessible' })))?.isRateLimit).toBe(false);
 			const limited = await status(jsonResponse(403, { message: 'slow down' }, { 'retry-after': '90' }));
 			expect(limited?.isRateLimit).toBe(true);
-			expect(limited?.message).toContain('in about 2 minute(s)');
+			expect(limited?.message).toMatch(/Try again after \d\d:\d\d\./);
 		});
 	});
 });
@@ -2516,7 +2545,7 @@ describe('final review, round 4: rules, text and hosts', () => {
 			'x-ratelimit-remaining': '4200', 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 3000),
 		});
 		const github = new GitHubProvider({ apiBaseUrl: 'https://api.github.com', token: 't', sleep: noSleep, transport: () => Promise.resolve(response) });
-		await expect(github.readBlob('o', 'r', 'a'.repeat(40))).rejects.toThrow('in about 1 minute(s)');
+		await expect(github.readBlob('o', 'r', 'a'.repeat(40))).rejects.toThrow('in about a minute');
 	});
 
 	it('treats internal GitHub repositories as not private and lists submodules', async () => {
@@ -3007,5 +3036,682 @@ describe('final review, round 5', () => {
 		});
 		await (plugin as unknown as { applyWaitingPassphrases: () => Promise<void> }).applyWaitingPassphrases();
 		expect(Object.fromEntries(secrets)).toEqual({ k1: 'old', 'k1-next': 'new' });
+	});
+});
+
+describe('live test of 0.1.1 in Obsidian', () => {
+	/** Just enough of Obsidian's element helpers to click through a dialog. */
+	class FakeElement {
+		readonly children: FakeElement[] = [];
+		readonly classes = new Set<string>();
+		readonly listeners = new Map<string, () => void>();
+		readonly attributes = new Map<string, string>();
+		text = '';
+		value = '';
+		disabled = false;
+		readOnly = false;
+		parent: FakeElement | null = null;
+		readonly ownerDocument = { activeElement: null, body: null };
+		constructor(readonly tag = 'div') {}
+		createEl(tag: string, options: { cls?: string; text?: string; attr?: Record<string, string> } = {}): FakeElement {
+			const child = new FakeElement(tag);
+			child.parent = this;
+			child.text = options.text ?? '';
+			Object.entries(options.attr ?? {}).forEach(([name, value]) => child.setAttribute(name, value));
+			if (options.cls) child.addClass(...options.cls.split(' '));
+			this.children.push(child);
+			return child;
+		}
+		createDiv(options?: { cls?: string; text?: string }): FakeElement {
+			return this.createEl('div', options);
+		}
+		createSpan(options?: { cls?: string; text?: string }): FakeElement {
+			return this.createEl('span', options);
+		}
+		addClass(...names: string[]): void {
+			names.forEach((name) => this.classes.add(name));
+		}
+		removeClass(name: string): void {
+			this.classes.delete(name);
+		}
+		toggleClass(name: string, on: boolean): void {
+			if (on) this.classes.add(name);
+			else this.classes.delete(name);
+		}
+		focus(): void {
+			// Focus is checked in the browser harness.
+		}
+		setText(text: string): void {
+			this.text = text;
+		}
+		get textContent(): string {
+			return this.text;
+		}
+		empty(): void {
+			this.children.length = 0;
+		}
+		setAttribute(name: string, value: string): void {
+			this.attributes.set(name, value);
+		}
+		remove(): void {
+			this.parent?.children.splice(this.parent.children.indexOf(this), 1);
+		}
+		insertBefore(child: FakeElement, next: FakeElement): void {
+			this.children.splice(this.children.indexOf(child), 1);
+			this.children.splice(this.children.indexOf(next), 0, child);
+		}
+		scrollIntoView(): void {
+			// Scrolling is checked in the browser harness.
+		}
+		addEventListener(type: string, listener: () => void): void {
+			this.listeners.set(type, listener);
+		}
+		all(): FakeElement[] {
+			return this.children.flatMap((child) => [child, ...child.all()]);
+		}
+	}
+
+	const conflictOn = (path: string, remoteText = 'theirs') =>
+		({
+			path, isBinary: false, localExists: true, remoteExists: true, localText: 'mine', remoteText,
+			baseText: 'base', localRawSha: 'l', remoteBlobSha: remoteText, hunks: [],
+		}) as never;
+	const drive = (modal: Modal) => {
+		const content = modal.contentEl as unknown as FakeElement;
+		const find = (text: string) => content.all().find((el) => el.tag === 'button' && el.text === text);
+		const editor = () => content.all().find((el) => el.tag === 'textarea');
+		return {
+			modal,
+			click: (text: string) => find(text)?.listeners.get('click')?.(),
+			isDisabled: (text: string) => find(text)?.disabled,
+			editor,
+			clickIn: (card: number, text: string) =>
+				content.all().filter((el) => el.tag === 'button' && el.text === text)[card]?.listeners.get('click')?.(),
+			typeInto: (card: number, text: string) => {
+				const target = content.all().filter((el) => el.tag === 'textarea')[card];
+				if (target) target.value = text;
+				target?.listeners.get('input')?.();
+			},
+			type: (text: string) => {
+				const target = editor();
+				if (target) target.value = text;
+				target?.listeners.get('input')?.();
+			},
+			selected: () => content.all().filter((el) => el.classes.has('is-selected')).map((el) => el.text),
+			pressed: () => content.all().filter((el) => el.attributes.get('aria-pressed') === 'true').map((el) => el.text),
+			status: () => content.all().find((el) => el.attributes.get('role') === 'status')?.text,
+			alert: () => content.children.find((el) => el.attributes.get('role') === 'alert')?.text,
+			says: () => content.all().map((el) => el.text).join('\n'),
+			texts: () => content.all().filter((el) => el.tag === 'textarea').map((el) => el.value),
+		};
+	};
+	type Choices = NonNullable<ConstructorParameters<typeof ConflictModal>[0]['earlierChoices']>;
+	const openTextConflict = (earlierChoices?: Choices, item: object = {}) => {
+		const modal = new ConflictModal({
+			app: {} as never,
+			locale: 'en',
+			conflicts: [{ ...(conflictOn('a.md') as object), ...item } as never],
+			earlierChoices,
+			onResolve: () => Promise.resolve(true),
+		});
+		Object.assign(modal, { contentEl: new FakeElement(), modalEl: new FakeElement() });
+		modal.onOpen();
+		return drive(modal);
+	};
+
+	const activeMapping = () => makeMapping({ schedule: 'interval', intervalMinutes: 1 }).mapping;
+	const activePlugin = () => {
+		const base = createDefaultPersistedData();
+		const { plugin } = makePlugin({ ...base, settings: { ...base.settings, mappings: [activeMapping()] } });
+		(plugin.app as unknown as { workspace: { layoutReady: boolean } }).workspace.layoutReady = true;
+		return plugin;
+	};
+
+	it('shows which version of a note the conflict dialog will use', () => {
+		const dialog = openTextConflict();
+		expect(dialog.selected()).toEqual([en.conflictUseLocal]);
+		expect(dialog.pressed()).toEqual([en.conflictUseLocal]);
+		expect(dialog.status()).toBe(en.conflictSelectedLocal);
+		dialog.click(en.conflictUseRemote);
+		expect(dialog.pressed()).toEqual([en.conflictUseRemote]);
+		expect(dialog.selected()).toEqual([en.conflictUseRemote]);
+		expect(dialog.status()).toBe(en.conflictSelectedRemote);
+		dialog.click(en.conflictKeepBoth);
+		expect(dialog.selected()).toEqual([en.conflictKeepBoth]);
+		expect(dialog.status()).toBe(en.conflictSelectedBoth);
+		dialog.type('my own text');
+		expect(dialog.selected()).toEqual([en.conflictUseEntered]);
+		expect(dialog.status()).toBe(en.conflictSelectedEdited);
+		// Typing a version back in is not an edit.
+		dialog.type('theirs');
+		expect(dialog.selected()).toEqual([en.conflictUseRemote]);
+		dialog.type('mine');
+		expect(dialog.selected()).toEqual([en.conflictUseLocal]);
+		expect((dialog.modal as ConflictModal).enteredTexts).toEqual({});
+		// Text put together from both versions can be made again, so it counts as no edit either.
+		dialog.click(en.conflictKeepBoth);
+		expect((dialog.modal as ConflictModal).enteredTexts).toEqual({});
+		// A text field turns CRLF into LF.
+		const windows = openTextConflict(undefined, { localText: 'a\r\nb' });
+		windows.type('other');
+		windows.type('a\nb');
+		expect(windows.selected()).toEqual([en.conflictUseLocal]);
+	});
+
+	it('offers answers from an earlier dialog again when the conflict changed', () => {
+		const mine: Choices = { 'a.md': { kind: 'custom-text', text: 'my merge' } };
+		const dialog = openTextConflict(mine);
+		expect(dialog.editor()?.value).toBe('my merge');
+		expect(dialog.selected()).toEqual([en.conflictUseEntered]);
+		expect(dialog.status()).toBe(en.conflictSelectedKept);
+		// Looking at the new versions does not cost the text.
+		dialog.type('my corrected merge');
+		dialog.click(en.conflictUseRemote);
+		expect(dialog.editor()?.value).toBe('theirs');
+		expect((dialog.modal as ConflictModal).enteredTexts).toEqual({ 'a.md': 'my corrected merge' });
+		expect((dialog.modal as ConflictModal).enteredChoices).toEqual({});
+		dialog.click(en.conflictUseEntered);
+		expect(dialog.editor()?.value).toBe('my corrected merge');
+		expect((dialog.modal as ConflictModal).enteredChoices).toMatchObject({ 'a.md': { text: 'my corrected merge' } });
+
+		expect(openTextConflict({ 'a.md': { kind: 'use-remote' } }).selected()).toEqual([en.conflictUseRemote]);
+		const both = openTextConflict({ 'a.md': { kind: 'custom-text', text: 'old', fromBoth: true } }, { remoteText: 'newer' });
+		expect(both.selected()).toEqual([en.conflictKeepBoth]);
+		expect(both.editor()?.value).toBe('mine\n\nnewer');
+
+		// The host deleted the file meanwhile: the text is still there, but "use remote" would now delete the note.
+		const deleted = { remoteExists: false, remoteText: '' };
+		expect(openTextConflict(mine, deleted).selected()).toEqual([en.conflictUseEntered]);
+		expect(openTextConflict(mine, deleted).texts()).toEqual(['my merge']);
+		const plain = openTextConflict({ 'a.md': { kind: 'use-remote' } }, deleted);
+		expect([plain.selected(), plain.pressed()]).toEqual([[en.conflictUseLocal], [en.conflictUseLocal]]);
+		expect(openTextConflict(mine, { isBinary: true }).texts()).toEqual(['my merge']);
+		expect(openTextConflict(undefined, { isBinary: true }).texts()).toEqual([]);
+	});
+
+	it('still shows text for files that an earlier round settled', () => {
+		const dialog = openTextConflict({ 'b.md': { kind: 'custom-text', text: 'for b' }, 'c.md': { kind: 'use-remote' } });
+		expect(dialog.texts()).toEqual(['mine', 'for b']);
+		expect(Object.keys((dialog.modal as ConflictModal).enteredTexts)).toEqual(['b.md']);
+	});
+
+	/** A plugin whose dialogs really open and close, with the sync results under control. */
+	const withDialogs = async (run: (tools: {
+		sync: (result: Record<string, unknown>, trigger?: 'auto' | 'manual') => Promise<boolean>;
+		next: (result: Record<string, unknown>) => void;
+		opened: ReturnType<typeof drive>[];
+		closed: Modal[];
+		notices: string[];
+		passed: string[];
+		allowed: (isEncrypted?: boolean) => string;
+		viewSync: (mode: 'direct' | 'pull-request') => Promise<boolean>;
+	}) => Promise<void>, mapping: FolderMapping = activeMapping()) => {
+		const base = createDefaultPersistedData();
+		const { plugin, notices } = makePlugin({ ...base, settings: { ...base.settings, locale: 'en', mappings: [mapping] } });
+		const errors: string[] = [];
+		const passed: string[] = [];
+		(plugin.app as unknown as { workspace: { layoutReady: boolean } }).workspace.layoutReady = true;
+		const opened: ReturnType<typeof drive>[] = [];
+		const closed: Modal[] = [];
+		const open = vi.spyOn(Modal.prototype, 'open').mockImplementation(function (this: Modal) {
+			Object.assign(this, { contentEl: new FakeElement(), modalEl: new FakeElement() });
+			void this.onOpen();
+			opened.push(drive(this));
+		});
+		const close = vi.spyOn(Modal.prototype, 'close').mockImplementation(function (this: Modal) {
+			closed.push(this);
+			this.onClose();
+		});
+		let result: Record<string, unknown> = {};
+		const next = (value: Record<string, unknown>) => {
+			result = { conflicts: [], secretFindings: [], message: '', ...value };
+		};
+		Object.assign(plugin, {
+			engine: { executeSync: () => Promise.resolve(result) },
+			notify: (level: string, message: string) => (level === 'error' ? errors : passed).push(message),
+		});
+		type Execute = (m: FolderMapping, t: MappingTarget, options: object, trigger: string) => Promise<boolean>;
+		const execute = (plugin as unknown as { executeTargetWithModals: Execute }).executeTargetWithModals.bind(plugin);
+		try {
+			await run({
+				next, opened, closed, notices, passed,
+				allowed: (isEncrypted = false) => Array.from(readApprovedSecrets(plugin.app.secretStorage, 'tgt-1', isEncrypted)).join(),
+				sync: (value, trigger = 'auto') => {
+					next(value);
+					return plugin.syncMapping(mapping, trigger) as unknown as Promise<boolean>;
+				},
+				viewSync: (mode) => execute(mapping, mapping.targets[0]!, { overrideBranchMode: mode }, 'manual'),
+			});
+		} finally {
+			open.mockRestore();
+			close.mockRestore();
+		}
+		expect(errors).toEqual([]);
+	};
+	const leak = (path: string) => ({
+		status: 'blocked-secret',
+		secretFindings: [{ path, line: 1, ruleId: 'r', ruleLabel: 'Token', redactedPreview: '***', fingerprint: `f-${path}`, approvalKey: `k-${path}` }],
+	});
+	const conflict = (...paths: string[]) => ({
+		status: 'needs-conflict-resolution', conflicts: paths, conflictItems: paths.map((path) => conflictOn(path)),
+	});
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+	it('closes a dialog once a scheduled sync settles its question, and says so', () =>
+		withDialogs(async ({ sync, opened, closed, notices }) => {
+			await sync(conflict('a.md'));
+			await sync(conflict('a.md'));
+			expect([opened.length, closed.length]).toEqual([1, 0]);
+			await sync({ status: 'noop' }, 'manual');
+			expect(closed).toHaveLength(0);
+			await sync({ status: 'noop' });
+			expect(closed).toHaveLength(1);
+			expect(notices).toEqual(['Notes: The open dialog was closed because there is nothing left to decide.']);
+		}));
+
+	it('settles a waiting manual sync when a scheduled sync closes its dialog', () =>
+		withDialogs(async ({ sync, next, viewSync, opened, closed }) => {
+			next(conflict('a.md'));
+			const waiting = viewSync('direct');
+			await settle();
+			expect(opened).toHaveLength(1);
+			await sync({ status: 'noop' });
+			expect(closed).toHaveLength(1);
+			await expect(waiting).resolves.toBe(false);
+		}));
+
+	it('keeps a dialog of the other branch mode open, because the scheduled sync did not answer it', () =>
+		withDialogs(async ({ sync, next, viewSync, opened, closed }) => {
+			next(conflict('a.md'));
+			void viewSync('pull-request');
+			await settle();
+			expect(opened).toHaveLength(1);
+			await sync({ status: 'synced' });
+			await sync({ status: 'noop' });
+			expect(closed).toHaveLength(0);
+		}));
+
+	it('keeps text the user entered when the conflict is gone, and does not pretend to apply it', () =>
+		withDialogs(async ({ sync, opened, closed }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('half a sentence');
+			await sync({ status: 'synced' });
+			expect(closed).toHaveLength(0);
+			expect(opened[0]?.alert()).toContain('did not use the text you entered for a.md');
+			expect(opened[0]?.isDisabled(en.conflictApply)).toBe(true);
+			expect(opened[0]?.isDisabled(en.secretClose)).toBe(false);
+			expect(opened[0]?.editor()).toMatchObject({ value: 'half a sentence', readOnly: true, disabled: false });
+			// A new question must not take the text away either.
+			await sync(conflict('b.md'));
+			expect([opened.length, closed.length]).toEqual([1, 0]);
+		}));
+
+	it('says so when the conflict disappeared right before the text was applied', () =>
+		withDialogs(async ({ next, viewSync, opened, closed, passed }) => {
+			next(conflict('a.md'));
+			const waiting = viewSync('direct');
+			await settle();
+			opened[0]?.type('my merge');
+			next({ status: 'synced', message: 'done', unusedResolutions: ['a.md'] });
+			opened[0]?.click(en.conflictApply);
+			await settle();
+			expect(closed).toHaveLength(0);
+			expect(opened[0]?.alert()).toContain('did not use the text you entered');
+			expect(opened[0]?.isDisabled(en.conflictApply)).toBe(true);
+			// The sync itself went through, so it is reported as done.
+			expect(passed).toEqual(['done']);
+			await expect(waiting).resolves.toBe(true);
+		}));
+
+	it('carries entered text into the next dialog when the host changed again', () =>
+		withDialogs(async ({ sync, next, opened }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('my merge');
+			next({ ...conflict('a.md'), conflictItems: [conflictOn('a.md', 'newer')] });
+			opened[0]?.click(en.conflictApply);
+			await settle();
+			expect(opened).toHaveLength(2);
+			expect(opened[1]?.editor()?.value).toBe('my merge');
+			expect(opened[1]?.status()).toBe(en.conflictSelectedKept);
+		}));
+
+	it('never replaces an open dialog on a scheduled sync, whatever that one would ask', () =>
+		withDialogs(async ({ sync, opened, closed }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.click(en.conflictUseRemote);
+			await sync(conflict('a.md', 'b.md'));
+			await sync(leak('c.md'));
+			expect([opened.length, closed.length]).toEqual([1, 0]);
+			expect(opened[0]?.selected()).toEqual([en.conflictUseRemote]);
+		}));
+
+	it('puts the secret dialog on top of the conflict dialog, so canceling it keeps the entered text', () =>
+		withDialogs(async ({ sync, next, opened, closed }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('text with a token');
+			next(leak('a.md'));
+			opened[0]?.click(en.conflictApply);
+			await settle();
+			expect(opened).toHaveLength(2);
+			expect(closed).toHaveLength(0);
+			await sync(conflict('a.md'));
+			expect(opened).toHaveLength(2);
+			opened[1]?.click(en.secretCancel);
+			await settle();
+			expect(closed).toEqual([opened[1]?.modal]);
+			expect(opened[0]?.editor()?.value).toBe('text with a token');
+			expect(opened[0]?.isDisabled(en.conflictApply)).toBe(false);
+			// The conflict dialog is known again, so nothing opens a second one.
+			await sync(conflict('a.md'));
+			expect(opened).toHaveLength(2);
+
+			next(leak('a.md'));
+			opened[0]?.click(en.conflictApply);
+			await settle();
+			next({ status: 'synced' });
+			opened[2]?.click(en.secretOverride);
+			await settle();
+			expect(closed).toEqual([opened[1]?.modal, opened[2]?.modal, opened[0]?.modal]);
+		}));
+
+	it('keeps typed text while the user looks at another version', () =>
+		withDialogs(async ({ sync, opened, closed }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('half a sentence');
+			opened[0]?.click(en.conflictUseRemote);
+			await sync({ status: 'noop' });
+			expect(closed).toHaveLength(0);
+			expect(opened[0]?.alert()).toContain('a.md');
+			expect(opened[0]?.editor()?.value).toBe('half a sentence');
+			expect(opened[0]?.selected()).toEqual([en.conflictUseEntered]);
+		}));
+
+	it('keeps the conflict dialog known when one secret dialog replaces another', () =>
+		withDialogs(async ({ sync, next, viewSync, opened, closed }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('text with a token');
+			next(leak('a.md'));
+			opened[0]?.click(en.conflictApply);
+			await settle();
+			void viewSync('direct');
+			await settle();
+			expect(closed).toEqual([opened[1]?.modal]);
+			opened[2]?.click(en.secretCancel);
+			await settle();
+			// Closed by the user, so the next scheduled sync does not ask again, and the conflict dialog can be settled.
+			await sync(conflict('a.md'));
+			expect(opened).toHaveLength(3);
+			await sync({ status: 'noop' });
+			expect(opened[0]?.alert()).toContain('a.md');
+		}));
+
+	it('settles the conflict dialog together with the secret dialog on top of it', () =>
+		withDialogs(async ({ sync, next, opened, closed }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('text with a token');
+			next(leak('a.md'));
+			opened[0]?.click(en.conflictApply);
+			await settle();
+			await sync({ status: 'noop' });
+			await settle();
+			expect(closed).toEqual([opened[1]?.modal]);
+			expect(opened[0]?.alert()).toContain('a.md');
+			expect(opened[0]?.isDisabled(en.conflictApply)).toBe(true);
+			// The question is settled, so a new conflict in the same file is asked again.
+			opened[0]?.click(en.secretClose);
+			await sync(conflict('a.md'));
+			expect(opened).toHaveLength(3);
+		}));
+
+	it('shows unused text again when the dialog was closed while its answers were on their way', () =>
+		withDialogs(async ({ sync, next, opened }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('my merge');
+			next({ status: 'synced', unusedResolutions: ['a.md'] });
+			opened[0]?.click(en.conflictApply);
+			opened[0]?.click(en.conflictCancel);
+			await settle();
+			expect(opened).toHaveLength(2);
+			expect(opened[1]?.texts()).toEqual(['my merge']);
+			expect(opened[1]?.alert()).toContain('a.md');
+		}));
+
+	it('switches back to typed text only where the text was meant to be used', () =>
+		withDialogs(async ({ sync, next, opened }) => {
+			await sync(conflict('a.md', 'b.md'));
+			const editors = () => opened[0]?.texts();
+			opened[0]?.type('for a');
+			opened[0]?.typeInto(1, 'for b');
+			opened[0]?.clickIn(1, en.conflictUseRemote);
+			next({ status: 'synced', unusedResolutions: ['a.md'] });
+			opened[0]?.click(en.conflictApply);
+			await settle();
+			expect(editors()).toEqual(['for a', 'theirs']);
+		}));
+
+	it('tells mirrors of a repository apart in the secret dialog', () => {
+		const base = createDefaultPersistedData();
+		const account = (id: string, label: string, apiBaseUrl: string): ProviderAccount => ({
+			id, kind: 'forgejo', label, apiBaseUrl, secretKeyId: id, allowInsecureLocalhost: false,
+		});
+		const describe = (accounts: ProviderAccount[]) => {
+			const { plugin } = makePlugin({ ...base, settings: { ...base.settings, accounts } });
+			const { target } = makeMapping({}, { accountId: 'a' });
+			return (plugin as unknown as { describeTarget: (target: MappingTarget) => string }).describeTarget(target);
+		};
+		const first = account('a', 'Forgejo', 'https://codeberg.org/api/v1');
+		expect(describe([first, account('b', 'Home', 'https://git.home/api/v1')])).toBe('Forgejo: posido/vault@main');
+		expect(describe([first, account('b', 'Forgejo', 'https://git.home/api/v1')])).toBe(
+			'Forgejo (https://codeberg.org/api/v1): posido/vault@main',
+		);
+	});
+
+	it('remembers a permanent approval as a checksum and then pushes', () =>
+		withDialogs(async ({ sync, next, opened, closed, allowed, passed }) => {
+			await sync(leak('a.md'));
+			expect(opened[0]?.modal).toBeInstanceOf(SecretGuardModal);
+			next({ status: 'synced', message: 'pushed' });
+			expect(opened[0]?.says()).toContain('Upload to: posido/vault@main');
+			opened[0]?.click(en.secretAllowAlways);
+			await settle();
+			expect(allowed()).toBe('k-a.md');
+			expect(passed).toEqual(['pushed']);
+			expect(closed).toHaveLength(1);
+			await sync(leak('b.md'));
+			opened[1]?.click(en.secretOverride);
+			await settle();
+			expect(allowed()).toBe('k-a.md');
+		}));
+
+	it('reports decisions that no conflict needed any more', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		await device.write('a.md', 'one');
+		await device.sync();
+		const resolvedConflicts = { 'a.md': { kind: 'custom-text' as const, text: 'late' } };
+		expect(await device.sync({ resolvedConflicts })).toMatchObject({ status: 'noop', unusedResolutions: ['a.md'] });
+		await device.write('b.md', 'two');
+		expect(await device.sync({ resolvedConflicts })).toMatchObject({ status: 'synced', unusedResolutions: ['a.md'] });
+		await device.write('a.md', 'mine');
+		await provider.seedRemoteFile('main', 'a.md', 'theirs');
+		expect(await device.sync({ resolvedConflicts })).toMatchObject({ status: 'synced', unusedResolutions: [] });
+		expect(await device.read('a.md')).toBe('late');
+	});
+
+	it('logs a warning that repeats on every scheduled sync only once', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		await device.write('token.md', `token ghp_${'a1B2c3D4e5F6'.repeat(3)}`);
+		const warnings = () => device.data.recentLogs.filter((log) => log.level === 'warn');
+		expect((await device.sync()).status).toBe('blocked-secret');
+		expect((await device.sync()).status).toBe('blocked-secret');
+		expect(warnings()).toHaveLength(1);
+		// The sync in between has nothing to transfer and logs nothing, but the problem was gone.
+		await device.vault.trashFile('Notes/token.md');
+		expect((await device.sync()).status).toBe('noop');
+		await device.write('token.md', `token ghp_${'a1B2c3D4e5F6'.repeat(3)}`);
+		expect((await device.sync()).status).toBe('blocked-secret');
+		expect(warnings()).toHaveLength(2);
+	});
+
+	it('gives an approval under encryption only for encrypted uploads', () =>
+		withDialogs(
+			async ({ sync, next, opened, allowed }) => {
+				await sync(leak('a.md'));
+				next({ status: 'synced' });
+				opened[0]?.click(en.secretAllowAlways);
+				await settle();
+				expect([allowed(), allowed(true)]).toEqual(['', 'k-a.md']);
+			},
+			{ ...activeMapping(), encryption: encrypted() },
+		));
+
+	it('uploads credentials that were allowed for good until they change', async () => {
+		const secrets = new Map<string, string>();
+		const store = { getSecret: (id: string) => secrets.get(id) ?? null, setSecret: (id: string, value: string) => void secrets.set(id, value) };
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider, {
+			getApprovedSecretKeys: (mapping, target) => readApprovedSecrets(store, target.id, mapping.encryption.enabled),
+		});
+		const token = `ghp_${'a1B2c3D4e5F6'.repeat(3)}`;
+		await device.write('a.md', `key ${token}`);
+		const { secretFindings } = await device.sync();
+		const keys = secretFindings.flatMap((finding) => finding.approvalKey ?? []);
+		approveSecrets(store, 'another-target', false, keys);
+		expect((await device.sync()).status).toBe('blocked-secret');
+		approveSecrets(store, device.pair.target.id, false, keys);
+		expect(Array.from(secrets.values()).join()).toMatch(/^[0-9a-f]{16},[0-9a-f]{16}$/);
+		expect((await device.sync()).status).toBe('synced');
+		await device.write('a.md', `Edited.\n\nThe key is ${token} now.`);
+		expect((await device.sync()).status).toBe('synced');
+		// Merged text is checked separately, and approvals count there as well.
+		await provider.seedRemoteFile('main', 'a.md', `Edited.\n\nThe key is ${token} now.\n\nHost`);
+		await device.write('a.md', `Mine.\n\nThe key is ${token} now.`);
+		const resolvedConflicts = { 'a.md': { kind: 'custom-text' as const, text: `Merged ${token}` } };
+		expect((await device.sync({ resolvedConflicts })).status).toBe('synced');
+		await device.write('b.md', `key ${token}`);
+		expect((await device.sync()).secretFindings.map((finding) => finding.path)).toEqual(['b.md']);
+		clearApprovedSecrets(store, device.pair.target.id);
+		await device.write('a.md', `key ${token}`);
+		expect((await device.sync()).secretFindings.map((finding) => finding.path)).toEqual(['a.md', 'b.md']);
+	});
+
+	it('ends permanent approvals with the repository, the mapping, or the encryption they were given for', async () => {
+		const base = createDefaultPersistedData();
+		const { plugin, secrets } = makePlugin({ ...base, settings: { ...base.settings, mappings: [activeMapping()] } });
+		const store = plugin.app.secretStorage;
+		const read = (id: string, isEncrypted = false) => Array.from(readApprovedSecrets(store, id, isEncrypted));
+		approveSecrets(store, 'tgt-1', false, ['k1', 'k2', 'k1']);
+		approveSecrets(store, 'tgt-1', true, ['k3']);
+		// Given for encrypted uploads, so it does not count for readable ones.
+		expect([read('tgt-1'), read('tgt-1', true)]).toEqual([['k1', 'k2'], ['k1', 'k2', 'k3']]);
+		await plugin.saveMapping({ ...activeMapping(), label: 'Renamed' }, '');
+		expect(read('tgt-1')).toEqual(['k1', 'k2']);
+		const [target] = activeMapping().targets;
+		await plugin.saveMapping({ ...activeMapping(), targets: [{ ...target!, repo: 'other' }] }, '');
+		expect(Array.from(secrets.values()).filter(Boolean)).toEqual([]);
+		const moved = plugin.settings.mappings[0]?.targets[0]?.id ?? '';
+		approveSecrets(store, moved, false, ['k4']);
+		await plugin.deleteMapping('map-1');
+		expect([read(moved), Array.from(secrets.values()).filter(Boolean)]).toEqual([[], []]);
+	});
+
+	it('leaves nothing readable when a mapping moves to a new repository together with encryption', async () => {
+		const [readable, fresh] = [new MockProvider(), new MockProvider()];
+		let provider = readable;
+		const deps = { getProvider: () => Promise.resolve(provider) };
+		const [first, second] = [new Device(makeMapping(), readable, deps), new Device(makeMapping(), readable, deps)];
+		for (const name of ['a.md', 'b.md', 'c.md']) await first.write(name, `text of ${name}`);
+		await first.sync();
+		await second.sync();
+		provider = fresh;
+		for (const device of [first, second]) {
+			const { plugin } = makePlugin(device.data);
+			const { mapping, target } = device.pair;
+			await plugin.saveMapping({ ...mapping, encryption: encrypted(), targets: [{ ...target, repo: 'fresh' }] }, 'correct horse');
+			const saved = plugin.settings.mappings[0]!;
+			expect(saved.targets[0]?.id).not.toBe(target.id);
+			device.data = (plugin as unknown as { persisted: GitWeavePersistedData }).persisted;
+			device.pair = { mapping: saved, target: saved.targets[0]! };
+			expect(['synced', 'noop']).toContain((await device.sync()).status);
+			for (const name of ['a.md', 'b.md', 'c.md']) {
+				expect(await device.read(name)).toBe(`text of ${name}`);
+				expect(isEncryptedEnvelope(fresh.branches.get('main')?.files.get(name)?.bytes ?? new Uint8Array())).toBe(true);
+			}
+		}
+		expect(remotePaths(fresh)).toEqual(['a.md', 'b.md', 'c.md']);
+		expect(remoteText(readable, 'a.md')).toBe('text of a.md');
+	});
+
+	it('returns entered text when the note changed while the sync was running', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping({ direction: 'pull-only' }), provider);
+		await provider.seedRemoteFile('main', 'a.md', 'one');
+		await device.sync();
+		await device.write('a.md', 'mine');
+		await provider.seedRemoteFile('main', 'a.md', 'theirs');
+		const snapshot = device.vault.writeBinary.bind(device.vault);
+		vi.spyOn(device.vault, 'writeBinary').mockImplementation(async (path, bytes) => {
+			await snapshot(path, bytes);
+			if (path.startsWith('_gitweave-backups/')) await snapshot('Notes/a.md', utf8ToBytes('typed meanwhile'));
+		});
+		const resolvedConflicts = { 'a.md': { kind: 'custom-text' as const, text: 'merged' } };
+		expect(await device.sync({ resolvedConflicts })).toMatchObject({ status: 'synced', conflicts: ['a.md'], unusedResolutions: ['a.md'] });
+		expect(await device.read('a.md')).toBe('typed meanwhile');
+	});
+
+	it('treats a limit with a later time as the same problem', async () => {
+		const device = new Device(makeMapping(), new MockProvider());
+		let minute = 10;
+		vi.spyOn(device.provider, 'getBranchHeadTree').mockImplementation(() =>
+			Promise.reject(new Error(`The host's request limit is reached (HTTP 429). Try again after 14:${minute++}.`)),
+		);
+		await device.sync();
+		await device.sync();
+		expect(device.data.recentLogs.map((log) => log.message.slice(-6))).toEqual(['14:11.']);
+	});
+
+	it('names the same time for the whole wait at a request limit', async () => {
+		const start = Date.UTC(2026, 11, 25, 12, 0, 0);
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			const response = jsonResponse(403, { message: 'API rate limit exceeded' }, {
+				'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(start / 1000 + 2500),
+			});
+			const github = new GitHubProvider({ apiBaseUrl: 'https://api.github.com', token: 't', sleep: noSleep, transport: () => Promise.resolve(response) });
+			const message = () => github.readBlob('o', 'r', 'a'.repeat(40)).then(() => '', (error: Error) => error.message);
+			const first = await message();
+			expect(first).toContain(`Try again after ${formatLocalTime(new Date(start + 42 * 60 * 1000), 'en')}.`);
+			now.mockReturnValue(start + 10 * 60 * 1000);
+			expect(await message()).toBe(first);
+		} finally {
+			now.mockRestore();
+		}
+	});
+
+	it('keeps a one-minute interval although timers fire a little early', () => {
+		const plugin = activePlugin();
+		let tick: () => void = () => undefined;
+		vi.stubGlobal('window', { setInterval: (callback: () => void) => ((tick = callback), 1) });
+		const now = vi.spyOn(Date, 'now');
+		const runs: number[] = [];
+		Object.assign(plugin, {
+			lastIntervalRunMs: new Map(),
+			pendingIntervalRuns: new Set(),
+			registerInterval: () => undefined,
+			syncMapping: () => (runs.push(Date.now()), { finally: (done: () => void) => done() }),
+		});
+		const start = 1_000_000;
+		try {
+			(plugin as unknown as { registerScheduler: () => void }).registerScheduler();
+			for (const offset of [0, 29_995, 59_990, 89_985, 119_980]) {
+				now.mockReturnValue(start + offset);
+				tick();
+			}
+		} finally {
+			now.mockRestore();
+			vi.unstubAllGlobals();
+		}
+		expect(runs.map((ms) => ms - start)).toEqual([0, 59_990, 119_980]);
 	});
 });

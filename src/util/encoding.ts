@@ -291,3 +291,17 @@ export async function gitBlobSha1Hex(bytes: Uint8Array): Promise<string> {
 	const digest = await crypto.subtle.digest('SHA-1', combined.buffer);
 	return bytesToHex(new Uint8Array(digest));
 }
+
+/** Fast checksum for comparing texts. It is not a cryptographic hash. */
+export function hashTextDual32Hex(input: string): string {
+	let h1 = 0x811c9dc5;
+	let h2 = 0x9e3779b9;
+	for (let i = 0; i < input.length; i += 1) {
+		const ch = input.charCodeAt(i);
+		h1 ^= ch;
+		h1 = Math.imul(h1, 0x01000193) >>> 0;
+		h2 ^= ch + (i & 0xff);
+		h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+	}
+	return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}

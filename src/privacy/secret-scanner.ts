@@ -1,4 +1,5 @@
 import type { SecretFinding } from '../types';
+import { hashTextDual32Hex } from '../util/encoding';
 
 interface SecretRule {
 	id: string;
@@ -221,10 +222,35 @@ function commonEnds(a: string, b: string): number {
 	return start + end;
 }
 
+const MAX_APPROVED_LENGTH = 4096;
+
+/**
+ * What a permanent approval covers. Rules often match only the first part of a credential, so this takes everything
+ * up to the next space or quote. For private keys they match only the header, which all keys share, so this takes the
+ * key as well. Returns `null` for text without an end, which cannot be approved for good.
+ */
+function approvedText(ruleId: string, lines: readonly string[], lineIdx: number, start: number): string | null {
+	const firstLine = (lines[lineIdx] ?? '').slice(start);
+	if (ruleId !== 'private-key-pem') {
+		const text = /^[^\s"'`]*/.exec(firstLine.slice(0, MAX_APPROVED_LENGTH + 1))?.[0] ?? '';
+		return text.length > MAX_APPROVED_LENGTH ? null : text;
+	}
+	const text = [firstLine];
+	for (let i = lineIdx + 1; !text.at(-1)?.includes('-----END') && i < lines.length; i += 1) {
+		const line = lines[i] ?? '';
+		if (line.includes('-----BEGIN')) {
+			break;
+		}
+		text.push(line);
+	}
+	return text.join('\n');
+}
+
 export function scanForSecrets(
 	path: string,
 	content: string,
 	allowedRuleIds: readonly string[] = [],
+	approvedKeys?: ReadonlySet<string>,
 ): SecretFinding[] {
 	const allowed = new Set(allowedRuleIds);
 	const findings: SecretFinding[] = [];
@@ -236,7 +262,8 @@ export function scanForSecrets(
 			continue;
 		}
 
-		const matchedCandidatesOnLine = new Set<string>();
+		const matchedOnLine = new Set<string>();
+		let hasKeyHeader = false;
 		const step = MAX_SCAN_WINDOW - SCAN_WINDOW_OVERLAP;
 
 		for (let offset = 0; offset < line.length; offset += step) {
@@ -264,15 +291,30 @@ export function scanForSecrets(
 							continue;
 						}
 					}
-					if (!matchedCandidatesOnLine.has(rawCandidate)) {
-						matchedCandidatesOnLine.add(rawCandidate);
-						findings.push({
-							path,
-							line: lineIdx + 1,
-							ruleId: rule.id,
-							ruleLabel: rule.label,
-							redactedPreview: redactSecret(rawCandidate),
-						});
+					if (rule.id === 'private-key-pem') {
+						// The finding for the first header already covers the rest of the line.
+						if (hasKeyHeader) {
+							break;
+						}
+						hasKeyHeader = true;
+					}
+					const start = offset + match.index + match[0].indexOf(rawCandidate);
+					const approved = approvedText(rule.id, lines, lineIdx, start);
+					const credential = approved ?? rawCandidate;
+					if (!matchedOnLine.has(credential)) {
+						matchedOnLine.add(credential);
+						const approvalKey =
+							approved === null ? undefined : hashTextDual32Hex(`${path}\0${rule.id}\0${approved}`);
+						if (approvalKey === undefined || !approvedKeys?.has(approvalKey)) {
+							findings.push({
+								path,
+								line: lineIdx + 1,
+								ruleId: rule.id,
+								ruleLabel: rule.label,
+								redactedPreview: redactSecret(rawCandidate),
+								approvalKey,
+							});
+						}
 					}
 					match = matcher.exec(windowText);
 				}

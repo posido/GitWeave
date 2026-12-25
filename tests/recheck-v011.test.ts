@@ -5230,7 +5230,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 			});
 			expect(customKeyBlocked.allowed).toBe(false);
 
-			// Normal Obsidian frontmatter lists and empty properties remain allowed
+			// Normal Obsidian frontmatter lists and empty properties remain allowed, except an empty "private"
 			const normalObsidian = [
 				'---',
 				'title: Normal Note',
@@ -5240,7 +5240,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 				'aliases:',
 				'- Alias One',
 				'empty_key:',
-				'private:',
+				'sync:',
 				'---',
 				'Public body',
 			].join('\n');
@@ -9009,7 +9009,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 
 			// 64A1P1-3 & 64A1P1-4: adjacent `:` after flow-collection key and hyphen-prefixed key after empty `private:`
 			expect(evaluatePrivacyGate('n.md', '---\nmeta: {[a]:"x, }"}\n---\nbody', gate).allowed).toBe(true);
-			expect(evaluatePrivacyGate('n.md', '---\nprivate:\n-draft: x\n---\nbody', gate).allowed).toBe(true);
+			expect(evaluatePrivacyGate('n.md', '---\nsync:\n-draft: x\n---\nbody', gate).allowed).toBe(true);
 
 			// 64A1P2-1: new blockquote outside list/footnote interrupts paragraph (fails closed); valid lazy quote-list-quote continues
 			const listQuoteTableLeak = [

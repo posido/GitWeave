@@ -649,3 +649,50 @@ ts	id	event	commit	hash	note	result
 2026-12-25T12:00:24Z	reconciler-safety	sync	791f614	0b0be719161ecba4	Only the display line of secret findings changed. Models re-run.	holds
 2026-12-25T12:00:25Z	privacy-secret-gate	sync	791f614	db749c53d7fb0843	Only the display line of secret findings changed. Models re-run.	holds
 2026-12-25T12:00:25Z	sync-system-model	sync	791f614	6d316681edc458b4	Only the display line of secret findings changed. Models re-run.	holds
+2026-12-25T14:31:54Z	reconciler-safety	run	ec180d5	9a42db3dbe34518e	exit 0, 0.4 s	holds
+2026-12-25T14:31:55Z	privacy-secret-gate	run	ec180d5	db749c53d7fb0843	exit 0, 0.4 s	holds
+2026-12-25T14:31:55Z	journal-recovery	run	ec180d5	5866501a1fa98737	exit 0, 0.3 s	holds
+2026-12-25T14:31:55Z	sync-system-model	run	ec180d5	5e553e5775b43894	exit 0, 0.3 s	holds
+2026-12-25T14:31:57Z	reconciler-safety	sync	ec180d5	9a42db3dbe34518e	Only appendLog changed (a repeated warning or error replaces its previous entry). Models re-run.	holds
+2026-12-25T14:31:58Z	journal-recovery	sync	ec180d5	5866501a1fa98737	Only appendLog changed (a repeated warning or error replaces its previous entry). Models re-run.	holds
+2026-12-25T14:31:59Z	sync-system-model	sync	ec180d5	5e553e5775b43894	Only appendLog changed (a repeated warning or error replaces its previous entry). Models re-run.	holds
+2026-12-25T14:48:39Z	reconciler-safety	run	9bf3359	9a42db3dbe34518e	exit 0, 0.2 s	holds
+2026-12-25T14:48:39Z	privacy-secret-gate	run	9bf3359	db749c53d7fb0843	exit 0, 0.2 s	holds
+2026-12-25T14:48:40Z	journal-recovery	run	9bf3359	5866501a1fa98737	exit 0, 0.1 s	holds
+2026-12-25T14:48:40Z	sync-system-model	run	9bf3359	5e553e5775b43894	exit 0, 0.2 s	holds
+2026-12-25T14:48:40Z	reconciler-safety	sync	9bf3359	9a42db3dbe34518e	Log replaces a problem only if the previous sync of the target logged it too; results name unused conflict decisions. Models re-run.	holds
+2026-12-25T14:48:41Z	journal-recovery	sync	9bf3359	5866501a1fa98737	Log replaces a problem only if the previous sync of the target logged it too; results name unused conflict decisions. Models re-run.	holds
+2026-12-25T14:48:42Z	sync-system-model	sync	9bf3359	5e553e5775b43894	Log replaces a problem only if the previous sync of the target logged it too; results name unused conflict decisions. Models re-run.	holds
+2026-12-25T15:12:20Z	privacy-secret-gate	amend	8ad33e1	f0503309edfb1b91	was {"property":"Excluded frontmatter notes, private blocks, and real secrets never leak into outbound content and previews stay redacted","covers":"src/privacy/frontmatter-gate.ts,src/privacy/secret-scanner.ts","command":"node scripts/verify/privacy.check.mjs","level":"exhaustive"} evidence: 0.1.2 lets the user allow one credential for good and keeps notes local when their private entry is unclear (owner decision 2026-12-25)	unchecked
+2026-12-25T15:12:21Z	reconciler-safety	run	8ad33e1	21f0531682218f29	exit 0, 0.4 s	holds
+2026-12-25T15:12:21Z	privacy-secret-gate	run	8ad33e1	f0503309edfb1b91	exit 0, 0.3 s	holds
+2026-12-25T15:12:21Z	journal-recovery	run	8ad33e1	5866501a1fa98737	exit 0, 0.2 s	holds
+2026-12-25T15:12:22Z	sync-system-model	run	8ad33e1	898351a59a3e803b	exit 0, 0.2 s	holds
+2026-12-25T15:12:22Z	reconciler-safety	sync	8ad33e1	21f0531682218f29	Read the 0.1.2 changes: approvals, stricter private entry, dialogs keep entered text. Models re-run.	holds
+2026-12-25T15:12:23Z	journal-recovery	sync	8ad33e1	5866501a1fa98737	Read the 0.1.2 changes: approvals, stricter private entry, dialogs keep entered text. Models re-run.	holds
+2026-12-25T15:12:24Z	sync-system-model	sync	8ad33e1	898351a59a3e803b	Read the 0.1.2 changes: approvals, stricter private entry, dialogs keep entered text. Models re-run.	holds
+2026-12-25T15:12:25Z	privacy-secret-gate	sync	8ad33e1	f0503309edfb1b91	Read the 0.1.2 changes: approvals, stricter private entry, dialogs keep entered text. Models re-run.	holds
+2026-12-25T15:36:25Z	reconciler-safety	run	a5b41dd	af3b501fe2982043	exit 0, 0.2 s	holds
+2026-12-25T15:36:25Z	privacy-secret-gate	run	a5b41dd	0f0723e1b0d6b1f5	exit 0, 0.3 s	holds
+2026-12-25T15:36:26Z	journal-recovery	run	a5b41dd	5866501a1fa98737	exit 0, 0.2 s	holds
+2026-12-25T15:36:26Z	sync-system-model	run	a5b41dd	fc23c2d15df476ee	exit 0, 0.2 s	holds
+2026-12-25T15:36:27Z	reconciler-safety	sync	a5b41dd	af3b501fe2982043	Read the review fixes: approvals per target and upload kind, narrower damaged-frontmatter check. Models re-run.	holds
+2026-12-25T15:36:28Z	journal-recovery	sync	a5b41dd	5866501a1fa98737	Read the review fixes: approvals per target and upload kind, narrower damaged-frontmatter check. Models re-run.	holds
+2026-12-25T15:36:28Z	sync-system-model	sync	a5b41dd	fc23c2d15df476ee	Read the review fixes: approvals per target and upload kind, narrower damaged-frontmatter check. Models re-run.	holds
+2026-12-25T15:36:29Z	privacy-secret-gate	sync	a5b41dd	0f0723e1b0d6b1f5	Read the review fixes: approvals per target and upload kind, narrower damaged-frontmatter check. Models re-run.	holds
+2026-12-25T15:51:26Z	reconciler-safety	run	6a5b49f	af3b501fe2982043	exit 0, 0.3 s	holds
+2026-12-25T15:51:26Z	privacy-secret-gate	run	6a5b49f	d750b8cdf5eb36eb	exit 0, 0.3 s	holds
+2026-12-25T15:51:26Z	journal-recovery	run	6a5b49f	5866501a1fa98737	exit 0, 0.2 s	holds
+2026-12-25T15:51:27Z	sync-system-model	run	6a5b49f	1aa88aa47d3bfc6d	exit 0, 0.3 s	holds
+2026-12-25T15:51:28Z	reconciler-safety	sync	6a5b49f	af3b501fe2982043	Read the last review fixes: entry values in damaged frontmatter, one finding per key header line. Models re-run.	holds
+2026-12-25T15:51:29Z	journal-recovery	sync	6a5b49f	5866501a1fa98737	Read the last review fixes: entry values in damaged frontmatter, one finding per key header line. Models re-run.	holds
+2026-12-25T15:51:30Z	sync-system-model	sync	6a5b49f	1aa88aa47d3bfc6d	Read the last review fixes: entry values in damaged frontmatter, one finding per key header line. Models re-run.	holds
+2026-12-25T15:51:30Z	privacy-secret-gate	sync	6a5b49f	d750b8cdf5eb36eb	Read the last review fixes: entry values in damaged frontmatter, one finding per key header line. Models re-run.	holds
+2026-12-25T16:03:18Z	reconciler-safety	run	4e0a7a0	af3b501fe2982043	exit 0, 0.2 s	holds
+2026-12-25T16:03:19Z	privacy-secret-gate	run	4e0a7a0	54afb1d924773b3b	exit 0, 0.3 s	holds
+2026-12-25T16:03:19Z	journal-recovery	run	4e0a7a0	5866501a1fa98737	exit 0, 0.2 s	holds
+2026-12-25T16:03:19Z	sync-system-model	run	4e0a7a0	c7b787247f992a64	exit 0, 0.2 s	holds
+2026-12-25T16:03:20Z	reconciler-safety	sync	4e0a7a0	af3b501fe2982043	Read the round 5 fixes: tags in prose are no comments, settled dialogs. Models re-run.	holds
+2026-12-25T16:03:21Z	journal-recovery	sync	4e0a7a0	5866501a1fa98737	Read the round 5 fixes: tags in prose are no comments, settled dialogs. Models re-run.	holds
+2026-12-25T16:03:22Z	sync-system-model	sync	4e0a7a0	c7b787247f992a64	Read the round 5 fixes: tags in prose are no comments, settled dialogs. Models re-run.	holds
+2026-12-25T16:03:23Z	privacy-secret-gate	sync	4e0a7a0	54afb1d924773b3b	Read the round 5 fixes: tags in prose are no comments, settled dialogs. Models re-run.	holds
