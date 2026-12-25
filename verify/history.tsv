@@ -688,3 +688,11 @@ ts	id	event	commit	hash	note	result
 2026-12-25T15:51:29Z	journal-recovery	sync	6a5b49f	5866501a1fa98737	Read the last review fixes: entry values in damaged frontmatter, one finding per key header line. Models re-run.	holds
 2026-12-25T15:51:30Z	sync-system-model	sync	6a5b49f	1aa88aa47d3bfc6d	Read the last review fixes: entry values in damaged frontmatter, one finding per key header line. Models re-run.	holds
 2026-12-25T15:51:30Z	privacy-secret-gate	sync	6a5b49f	d750b8cdf5eb36eb	Read the last review fixes: entry values in damaged frontmatter, one finding per key header line. Models re-run.	holds
+2026-12-25T16:03:18Z	reconciler-safety	run	4e0a7a0	af3b501fe2982043	exit 0, 0.2 s	holds
+2026-12-25T16:03:19Z	privacy-secret-gate	run	4e0a7a0	54afb1d924773b3b	exit 0, 0.3 s	holds
+2026-12-25T16:03:19Z	journal-recovery	run	4e0a7a0	5866501a1fa98737	exit 0, 0.2 s	holds
+2026-12-25T16:03:19Z	sync-system-model	run	4e0a7a0	c7b787247f992a64	exit 0, 0.2 s	holds
+2026-12-25T16:03:20Z	reconciler-safety	sync	4e0a7a0	af3b501fe2982043	Read the round 5 fixes: tags in prose are no comments, settled dialogs. Models re-run.	holds
+2026-12-25T16:03:21Z	journal-recovery	sync	4e0a7a0	5866501a1fa98737	Read the round 5 fixes: tags in prose are no comments, settled dialogs. Models re-run.	holds
+2026-12-25T16:03:22Z	sync-system-model	sync	4e0a7a0	c7b787247f992a64	Read the round 5 fixes: tags in prose are no comments, settled dialogs. Models re-run.	holds
+2026-12-25T16:03:23Z	privacy-secret-gate	sync	4e0a7a0	54afb1d924773b3b	Read the round 5 fixes: tags in prose are no comments, settled dialogs. Models re-run.	holds

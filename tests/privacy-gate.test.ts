@@ -175,6 +175,8 @@ describe('frontmatter and block privacy gate', () => {
 			'---\ntitle: x\n\nprivate: true\n\nBody',
 			'\\---\nsync: "false" title: x\n\\---\nBody',
 			'\\---\nsync: false # local only\n\\---\nBody',
+			'\\---\nsync: false #local\n\\---\nBody',
+			'\\---\nsync: false gr\u00f6\u00dfe: 3\n\\---\nBody',
 			'\\---\n{title: x, sync: false }\n\\---\nBody',
 		];
 		for (const text of damaged) expect([text, isAllowed(text)]).toEqual([text, false]);
@@ -193,6 +195,7 @@ describe('frontmatter and block privacy gate', () => {
 			'***\n\nSync: discussed the release plan\n\nBody',
 			'---\n\n- Sync: Monday\n- Private: call Anna',
 			'---\n\n## Standup\n\nSync: Monday 10:30',
+			'---\n\n## Standup\n\nSync: Monday #meeting',
 			'***\n\nNext sync: see https://example.org',
 			`***\nsync:${'x'.repeat(300000)} b`,
 			'\\---\npublish: true\n\\---\nBody',

@@ -2027,8 +2027,11 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 
 	/** Names a target so that two mirrors of a repository on different hosts can be told apart. */
 	private describeTarget(target: MappingTarget): string {
-		const account = this.settings.accounts.find(({ id }) => id === target.accountId);
-		return `${account ? `${account.label}: ` : ''}${target.owner}/${target.repo}@${target.branch}`;
+		const { accounts } = this.settings;
+		const account = accounts.find(({ id }) => id === target.accountId);
+		const isAmbiguous = accounts.some(({ id, label }) => id !== account?.id && label === account?.label);
+		const host = account && `${account.label}${isAmbiguous ? ` (${account.apiBaseUrl})` : ''}: `;
+		return `${host ?? ''}${target.owner}/${target.repo}@${target.branch}`;
 	}
 
 	/** Closes the dialogs of a target and returns what the user entered in them. */
@@ -2080,14 +2083,14 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		if (top !== conflictDialog) {
 			top.close();
 		}
+		// Closing the secret dialog brought back the question of the dialog below, which is settled as well.
+		this.askedAutomatically.delete(target.id);
 		const enteredPaths = Object.keys(conflictDialog?.enteredTexts ?? {});
 		if (conflictDialog?.isOpen && enteredPaths.length > 0) {
 			conflictDialog.showSettled(enteredPaths);
 			return;
 		}
 		conflictDialog?.close();
-		// Closing the secret dialog brought back the question of the dialog below, which is settled as well.
-		this.askedAutomatically.delete(target.id);
 		this.tell(translate(this.settings.locale, 'dialogSettled', { mapping: mapping.label }));
 	}
 

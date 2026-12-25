@@ -3125,6 +3125,13 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			click: (text: string) => find(text)?.listeners.get('click')?.(),
 			isDisabled: (text: string) => find(text)?.disabled,
 			editor,
+			clickIn: (card: number, text: string) =>
+				content.all().filter((el) => el.tag === 'button' && el.text === text)[card]?.listeners.get('click')?.(),
+			typeInto: (card: number, text: string) => {
+				const target = content.all().filter((el) => el.tag === 'textarea')[card];
+				if (target) target.value = text;
+				target?.listeners.get('input')?.();
+			},
 			type: (text: string) => {
 				const target = editor();
 				if (target) target.value = text;
@@ -3450,6 +3457,10 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			expect(closed).toEqual([opened[1]?.modal]);
 			expect(opened[0]?.alert()).toContain('a.md');
 			expect(opened[0]?.isDisabled(en.conflictApply)).toBe(true);
+			// The question is settled, so a new conflict in the same file is asked again.
+			opened[0]?.click(en.secretClose);
+			await sync(conflict('a.md'));
+			expect(opened).toHaveLength(3);
 		}));
 
 	it('shows unused text again when the dialog was closed while its answers were on their way', () =>
@@ -3464,6 +3475,36 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			expect(opened[1]?.texts()).toEqual(['my merge']);
 			expect(opened[1]?.alert()).toContain('a.md');
 		}));
+
+	it('switches back to typed text only where the text was meant to be used', () =>
+		withDialogs(async ({ sync, next, opened }) => {
+			await sync(conflict('a.md', 'b.md'));
+			const editors = () => opened[0]?.texts();
+			opened[0]?.type('for a');
+			opened[0]?.typeInto(1, 'for b');
+			opened[0]?.clickIn(1, en.conflictUseRemote);
+			next({ status: 'synced', unusedResolutions: ['a.md'] });
+			opened[0]?.click(en.conflictApply);
+			await settle();
+			expect(editors()).toEqual(['for a', 'theirs']);
+		}));
+
+	it('tells mirrors of a repository apart in the secret dialog', () => {
+		const base = createDefaultPersistedData();
+		const account = (id: string, label: string, apiBaseUrl: string): ProviderAccount => ({
+			id, kind: 'forgejo', label, apiBaseUrl, secretKeyId: id, allowInsecureLocalhost: false,
+		});
+		const describe = (accounts: ProviderAccount[]) => {
+			const { plugin } = makePlugin({ ...base, settings: { ...base.settings, accounts } });
+			const { target } = makeMapping({}, { accountId: 'a' });
+			return (plugin as unknown as { describeTarget: (target: MappingTarget) => string }).describeTarget(target);
+		};
+		const first = account('a', 'Forgejo', 'https://codeberg.org/api/v1');
+		expect(describe([first, account('b', 'Home', 'https://git.home/api/v1')])).toBe('Forgejo: posido/vault@main');
+		expect(describe([first, account('b', 'Forgejo', 'https://git.home/api/v1')])).toBe(
+			'Forgejo (https://codeberg.org/api/v1): posido/vault@main',
+		);
+	});
 
 	it('remembers a permanent approval as a checksum and then pushes', () =>
 		withDialogs(async ({ sync, next, opened, closed, allowed, passed }) => {

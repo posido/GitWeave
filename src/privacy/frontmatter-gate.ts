@@ -2030,8 +2030,10 @@ const MAX_FRONTMATTER_LINE_LENGTH = 1000;
 
 /** A single word, optionally followed by a comment or the next key. Anything longer is prose. */
 function looksLikeEntryValue(text: string): boolean {
-	const next = text.trim().split(/\s+/, 2)[1];
-	return next === undefined || /^(?:#.*|[},]+|[\w"'-]+:)$/.test(next);
+	const [value = '', next] = text.trim().split(/\s+/, 2);
+	// "#word" is a tag in prose. It only starts a comment after a value that is clearly a yes or no.
+	const isComment = next === '#' || (next?.startsWith('#') && /^["']?(?:true|false|yes|no|on|off|ja|nein|[01])["']?$/i.test(value));
+	return next === undefined || isComment || /^(?:[},]+|[^\s:]+:)$/.test(next);
 }
 
 /**

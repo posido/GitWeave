@@ -133,7 +133,7 @@ export class ConflictModal extends Modal {
 
 		const buttonGroups: HTMLButtonElement[][] = [];
 		const interactiveEditors: HTMLTextAreaElement[] = [];
-		const showTypedTexts: (() => void)[] = [];
+		const showTypedTexts = new Map<string, () => void>();
 
 		for (const item of conflicts) {
 			const card = contentEl.createDiv({ cls: 'gitweave-conflict-card' });
@@ -234,7 +234,7 @@ export class ConflictModal extends Modal {
 			if (!isEnteredText(initial)) {
 				selectInitial();
 			}
-			showTypedTexts.push(() => {
+			showTypedTexts.set(item.path, () => {
 				if (this.typedTexts.has(item.path)) {
 					selectTyped('conflictSelectedEdited');
 				}
@@ -297,7 +297,7 @@ export class ConflictModal extends Modal {
 			const { activeElement } = contentEl.ownerDocument;
 			const losesFocus = buttonGroups.flat().some((button) => button === activeElement);
 			// The user is asked to copy their text, so show it even if they were looking at another version.
-			showTypedTexts.forEach((show) => show());
+			paths.forEach((path) => showTypedTexts.get(path)?.());
 			for (const editor of interactiveEditors) {
 				editor.readOnly = true;
 			}
