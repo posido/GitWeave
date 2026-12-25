@@ -1783,15 +1783,20 @@ export class GitWeaveSyncEngine {
 			const plannedDeletes = plan.operations.filter(
 				(op) => op.kind === 'push-delete' && prevDraftFiles[op.path]?.deleted !== true,
 			).length;
-			// The same goes for a remote folder that somebody emptied or renamed. Notes that need a decision count
-			// too, because untouched ones follow the host without asking.
+			// The same goes for a remote folder that somebody emptied or renamed. Untouched notes follow the host
+			// even if the plan calls them a conflict, so they count too. Edited ones open the conflict dialog.
+			const isUntouchedHere = (path: string): boolean => {
+				const local = ctx.localPrepared[path];
+				const tracked = ctx.promotedBaselines?.[path] ?? targetStateBefore?.files[path];
+				return local !== undefined && isUntouchedSinceSync(local, tracked);
+			};
 			const plannedTrashes = plan.operations.filter(
 				(op) =>
 					op.kind === 'pull-delete' ||
 					(op.kind === 'conflict' &&
-						op.localSha !== undefined &&
 						op.remoteSha === undefined &&
-						options.resolvedConflicts?.[op.path] === undefined),
+						options.resolvedConflicts?.[op.path] === undefined &&
+						isUntouchedHere(op.path)),
 			).length;
 			const wouldEmptyHost = plannedDeletes > 1 && Object.keys(ctx.localPrepared).length === 0;
 			const wouldEmptyVault = plannedTrashes > 1 && Object.keys(ctx.remoteByRelativePath).length === 0;
@@ -2488,7 +2493,9 @@ export class GitWeaveSyncEngine {
 					mapping.direction !== 'push-only' ||
 					!mapping.encryption.enabled ||
 					!remoteInfo ||
-					trackedBefore(op.path)?.remoteBlobSha === remoteInfo.sha
+					trackedBefore(op.path)?.remoteBlobSha === remoteInfo.sha ||
+					// Another size means other content. GitLab does not report sizes.
+					(remoteInfo.size > 0 && remoteInfo.size !== local.outboundBytes.byteLength + ENVELOPE_OVERHEAD_BYTES)
 				) {
 					return false;
 				}
@@ -3106,6 +3113,7 @@ export class GitWeaveSyncEngine {
 				commitChanges.some((change) => change.content !== undefined)
 			) {
 				const syncedFiles = { ...(targetStateBefore?.files ?? {}), ...promotedBaselines };
+				const maxProbeBytes = persistedStart.settings.maxFileSizeMb * 1024 * 1024 + ENVELOPE_OVERHEAD_BYTES;
 				// Files that another device put on an open draft branch count too: they will end up in the repository.
 				// Older versions of tracked files say nothing, they may still use the previous passphrase.
 				const baseShas = new Set(ctx.remoteTree.entries.map((entry) => entry.sha));
@@ -3124,10 +3132,11 @@ export class GitWeaveSyncEngine {
 					mapping,
 					target,
 					passphrase,
+					// Files over the size limit are not downloaded for this either.
 					[
 						...Object.entries(ctx.remoteByRelativePath).map(([path, info]) => ({ path, ...info })),
 						...draftProbes,
-					],
+					].filter((file) => file.size <= maxProbeBytes),
 					syncedFiles,
 				);
 			}

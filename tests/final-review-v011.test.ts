@@ -2200,6 +2200,20 @@ describe('final review, round 4: sync', () => {
 		await second.sync();
 		await first.sync();
 		expect(provider.commitCalls).toHaveLength(2);
+		// A device with a lower size limit does not download a larger file just to compare it.
+		first.data = { ...first.data, settings: { ...first.data.settings, maxFileSizeMb: 1 } };
+		await second.write('a.md', 'x'.repeat(1024 * 1024 + 100));
+		await second.sync();
+		const read: string[] = [];
+		const readBlob = provider.readBlob.bind(provider);
+		provider.readBlob = (o, r, sha) => {
+			read.push(sha);
+			return readBlob(o, r, sha);
+		};
+		const larger = provider.branches.get('main')?.files.get('a.md')?.sha;
+		await first.write('b.md', 'same tOO');
+		await first.sync();
+		expect(read).not.toContain(larger);
 	});
 
 	it('produces the same encrypted bytes on a retry, but not for changed content', async () => {
@@ -2259,6 +2273,12 @@ describe('final review, round 4: sync', () => {
 		expect(blocked.status).toBe('aborted');
 		expect(blocked.message).toContain('2 synced files would be moved to the trash here');
 		expect(await device.read('a.md')).toBe('a');
+		// Notes edited here are not trashed, they only need an answer.
+		await device.write('a.md', 'a2');
+		await device.write('b.md', 'b2');
+		expect((await device.sync()).status).toBe('needs-conflict-resolution');
+		await device.write('a.md', 'a');
+		await device.write('b.md', 'b');
 		expect((await device.sync({ confirmedPlan: true })).appliedPulls).toBe(2);
 	});
 
