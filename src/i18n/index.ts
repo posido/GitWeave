@@ -73,7 +73,7 @@ export function formatLocalTime(input: Date | string, preference: LocalePreferen
 		return typeof input === 'string' ? input.slice(11, 16) : '';
 	}
 	const loc = resolveActiveLocale(preference) === 'de' ? 'de-DE' : 'en-US';
-	return new Intl.DateTimeFormat(loc, { hour: '2-digit', minute: '2-digit', hour12: false }).format(parsed);
+	return new Intl.DateTimeFormat(loc, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(parsed);
 }
 
 export function formatLocalDate(input: Date | string, preference: LocalePreference): string {

@@ -8,6 +8,8 @@ export interface SecretGuardModalOptions {
 	findings: SecretFinding[];
 	auditOnly?: boolean;
 	onOverrideOnce?: () => Promise<void>;
+	/** Remembers the shown findings. The push then continues like after `onOverrideOnce`. */
+	onAllowAlways?: () => void;
 	onModalClose?: () => void;
 }
 
@@ -57,6 +59,11 @@ export class SecretGuardModal extends Modal {
 			});
 		}
 
+		const { onAllowAlways } = this.opts;
+		if (!auditOnly && onAllowAlways) {
+			contentEl.createDiv({ cls: 'gitweave-muted', text: translate(locale, 'secretAllowAlwaysDesc') });
+		}
+
 		const footer = contentEl.createDiv({ cls: 'gitweave-modal-footer' });
 		const cancelBtn = footer.createEl('button', {
 			cls: 'mod-cta',
@@ -70,12 +77,29 @@ export class SecretGuardModal extends Modal {
 				cls: 'mod-warning',
 				text: translate(locale, 'secretOverride'),
 			});
-			overrideBtn.addEventListener('click', () => {
+			const pushAnyway = (): void => {
 				this.close();
 				void overrideHandler().catch((error: unknown) => {
 					new Notice(error instanceof Error ? error.message : String(error));
 				});
-			});
+			};
+			overrideBtn.addEventListener('click', pushAnyway);
+
+			if (onAllowAlways) {
+				const allowBtn = footer.createEl('button', {
+					cls: 'mod-warning',
+					text: translate(locale, 'secretAllowAlways'),
+				});
+				allowBtn.addEventListener('click', () => {
+					try {
+						onAllowAlways();
+					} catch (error) {
+						new Notice(error instanceof Error ? error.message : String(error));
+						return;
+					}
+					pushAnyway();
+				});
+			}
 		}
 	}
 

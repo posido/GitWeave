@@ -663,3 +663,12 @@ ts	id	event	commit	hash	note	result
 2026-12-25T14:48:40Z	reconciler-safety	sync	9bf3359	9a42db3dbe34518e	Log replaces a problem only if the previous sync of the target logged it too; results name unused conflict decisions. Models re-run.	holds
 2026-12-25T14:48:41Z	journal-recovery	sync	9bf3359	5866501a1fa98737	Log replaces a problem only if the previous sync of the target logged it too; results name unused conflict decisions. Models re-run.	holds
 2026-12-25T14:48:42Z	sync-system-model	sync	9bf3359	5e553e5775b43894	Log replaces a problem only if the previous sync of the target logged it too; results name unused conflict decisions. Models re-run.	holds
+2026-12-25T15:12:20Z	privacy-secret-gate	amend	8ad33e1	f0503309edfb1b91	was {"property":"Excluded frontmatter notes, private blocks, and real secrets never leak into outbound content and previews stay redacted","covers":"src/privacy/frontmatter-gate.ts,src/privacy/secret-scanner.ts","command":"node scripts/verify/privacy.check.mjs","level":"exhaustive"} evidence: 0.1.2 lets the user allow one credential for good and keeps notes local when their private entry is unclear (owner decision 2026-12-25)	unchecked
+2026-12-25T15:12:21Z	reconciler-safety	run	8ad33e1	21f0531682218f29	exit 0, 0.4 s	holds
+2026-12-25T15:12:21Z	privacy-secret-gate	run	8ad33e1	f0503309edfb1b91	exit 0, 0.3 s	holds
+2026-12-25T15:12:21Z	journal-recovery	run	8ad33e1	5866501a1fa98737	exit 0, 0.2 s	holds
+2026-12-25T15:12:22Z	sync-system-model	run	8ad33e1	898351a59a3e803b	exit 0, 0.2 s	holds
+2026-12-25T15:12:22Z	reconciler-safety	sync	8ad33e1	21f0531682218f29	Read the 0.1.2 changes: approvals, stricter private entry, dialogs keep entered text. Models re-run.	holds
+2026-12-25T15:12:23Z	journal-recovery	sync	8ad33e1	5866501a1fa98737	Read the 0.1.2 changes: approvals, stricter private entry, dialogs keep entered text. Models re-run.	holds
+2026-12-25T15:12:24Z	sync-system-model	sync	8ad33e1	898351a59a3e803b	Read the 0.1.2 changes: approvals, stricter private entry, dialogs keep entered text. Models re-run.	holds
+2026-12-25T15:12:25Z	privacy-secret-gate	sync	8ad33e1	f0503309edfb1b91	Read the 0.1.2 changes: approvals, stricter private entry, dialogs keep entered text. Models re-run.	holds

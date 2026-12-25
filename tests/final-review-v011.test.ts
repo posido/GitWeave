@@ -5,6 +5,7 @@ import { buildVaultChangelogMarkdown, generateVaultChangelogNote } from '../src/
 import { decryptWithPassphrase, encryptWithPassphrase, isEncryptedEnvelope } from '../src/crypto/e2ee';
 import { de } from '../src/i18n/de';
 import { en } from '../src/i18n/en';
+import { formatLocalTime } from '../src/i18n';
 import {
 	formatIssueNoteMarkdown,
 	mergeIssueNotePreservingUserContent,
@@ -14,6 +15,7 @@ import {
 import GitWeavePlugin from '../src/main';
 import { computeLineDiff } from '../src/merge/diff';
 import { mergeThreeWay } from '../src/merge/three-way';
+import { approveSecrets, clearApprovedSecrets, readApprovedSecrets } from '../src/privacy/secret-approvals';
 import { scanForSecrets, withOriginalLines } from '../src/privacy/secret-scanner';
 import { ForgejoProvider } from '../src/providers/forgejo';
 import { GitHubProvider } from '../src/providers/github';
@@ -45,6 +47,7 @@ import {
 	transformMarkdownOutbound,
 } from '../src/transforms/markdown-pipeline';
 import { ConflictModal } from '../src/ui/conflict-modal';
+import { SecretGuardModal } from '../src/ui/secret-guard-modal';
 import { bytesToUtf8, decodeFallbackSecretScanText, gitBlobSha1Hex, utf8ToBytes } from '../src/util/encoding';
 import {
 	findPathCollisions,
@@ -991,6 +994,7 @@ const makePlugin = (persisted: GitWeavePersistedData, secrets = new Map<string, 
 		askedAutomatically: new Map(),
 		activeTargetModals: new Map(),
 		dialogBranchModes: new Map(),
+		conflictDialogsBelow: new WeakMap(),
 		isUnloaded: false,
 		saveData: () => Promise.resolve(),
 		updateStatusBar: () => undefined,
@@ -3025,9 +3029,10 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		readOnly = false;
 		readonly ownerDocument = { activeElement: null, body: null };
 		constructor(readonly tag = 'div') {}
-		createEl(tag: string, options: { cls?: string; text?: string } = {}): FakeElement {
+		createEl(tag: string, options: { cls?: string; text?: string; attr?: Record<string, string> } = {}): FakeElement {
 			const child = new FakeElement(tag);
 			child.text = options.text ?? '';
+			Object.entries(options.attr ?? {}).forEach(([name, value]) => child.setAttribute(name, value));
 			if (options.cls) child.addClass(...options.cls.split(' '));
 			this.children.push(child);
 			return child;
@@ -3063,9 +3068,12 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		setAttribute(name: string, value: string): void {
 			this.attributes.set(name, value);
 		}
-		prepend(child: FakeElement): void {
+		insertBefore(child: FakeElement, next: FakeElement): void {
 			this.children.splice(this.children.indexOf(child), 1);
-			this.children.unshift(child);
+			this.children.splice(this.children.indexOf(next), 0, child);
+		}
+		scrollIntoView(): void {
+			// Scrolling is checked in the browser harness.
 		}
 		addEventListener(type: string, listener: () => void): void {
 			this.listeners.set(type, listener);
@@ -3097,12 +3105,18 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			selected: () => content.all().filter((el) => el.classes.has('is-selected')).map((el) => el.text),
 			pressed: () => content.all().filter((el) => el.attributes.get('aria-pressed') === 'true').map((el) => el.text),
 			status: () => content.all().find((el) => el.classes.has('gitweave-op-reason'))?.text,
-			alert: () => content.children.find((el) => el.classes.has('gitweave-alert'))?.text,
+			alert: () => content.children.find((el) => el.attributes.get('role') === 'alert')?.text,
+			texts: () => content.all().filter((el) => el.tag === 'textarea').map((el) => el.value),
 		};
 	};
-	const openTextConflict = (earlierChoices?: Record<string, { kind: 'custom-text'; text: string }>) => {
+	type Choices = NonNullable<ConstructorParameters<typeof ConflictModal>[0]['earlierChoices']>;
+	const openTextConflict = (earlierChoices?: Choices, item: object = {}) => {
 		const modal = new ConflictModal({
-			app: {} as never, locale: 'en', conflicts: [conflictOn('a.md')], earlierChoices, onResolve: () => Promise.resolve(true),
+			app: {} as never,
+			locale: 'en',
+			conflicts: [{ ...(conflictOn('a.md') as object), ...item } as never],
+			earlierChoices,
+			onResolve: () => Promise.resolve(true),
 		});
 		Object.assign(modal, { contentEl: new FakeElement(), modalEl: new FakeElement() });
 		modal.onOpen();
@@ -3137,15 +3151,48 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		expect(dialog.selected()).toEqual([en.conflictUseRemote]);
 		dialog.type('mine');
 		expect(dialog.selected()).toEqual([en.conflictUseLocal]);
-		expect((dialog.modal as ConflictModal).customTextPaths).toEqual([]);
+		expect((dialog.modal as ConflictModal).enteredTexts).toEqual({});
+		// Text put together from both versions can be made again, so it counts as no edit either.
+		dialog.click(en.conflictKeepBoth);
+		expect((dialog.modal as ConflictModal).enteredTexts).toEqual({});
+		// A text field turns CRLF into LF.
+		const windows = openTextConflict(undefined, { localText: 'a\r\nb' });
+		windows.type('other');
+		windows.type('a\nb');
+		expect(windows.selected()).toEqual([en.conflictUseLocal]);
 	});
 
-	it('offers text from an earlier dialog again when the conflict changed', () => {
-		const dialog = openTextConflict({ 'a.md': { kind: 'custom-text', text: 'my merge' } });
+	it('offers answers from an earlier dialog again when the conflict changed', () => {
+		const mine: Choices = { 'a.md': { kind: 'custom-text', text: 'my merge' } };
+		const dialog = openTextConflict(mine);
 		expect(dialog.editor()?.value).toBe('my merge');
-		expect(dialog.selected()).toEqual([]);
+		expect(dialog.selected()).toEqual([en.conflictUseEntered]);
 		expect(dialog.status()).toBe(en.conflictSelectedKept);
-		expect((dialog.modal as ConflictModal).customTextPaths).toEqual(['a.md']);
+		// Looking at the new versions does not cost the text.
+		dialog.click(en.conflictUseRemote);
+		expect(dialog.editor()?.value).toBe('theirs');
+		dialog.click(en.conflictUseEntered);
+		expect((dialog.modal as ConflictModal).enteredTexts).toMatchObject({ 'a.md': { text: 'my merge' } });
+
+		expect(openTextConflict({ 'a.md': { kind: 'use-remote' } }).selected()).toEqual([en.conflictUseRemote]);
+		const both = openTextConflict({ 'a.md': { kind: 'custom-text', text: 'old', fromBoth: true } }, { remoteText: 'newer' });
+		expect(both.selected()).toEqual([en.conflictKeepBoth]);
+		expect(both.editor()?.value).toBe('mine\n\nnewer');
+
+		// The host deleted the file meanwhile: the text is still there, but "use remote" would now delete the note.
+		const deleted = { remoteExists: false, remoteText: '' };
+		expect(openTextConflict(mine, deleted).selected()).toEqual([en.conflictUseEntered]);
+		expect(openTextConflict(mine, deleted).texts()).toEqual(['my merge']);
+		const plain = openTextConflict({ 'a.md': { kind: 'use-remote' } }, deleted);
+		expect([plain.selected(), plain.pressed()]).toEqual([[en.conflictUseLocal], [en.conflictUseLocal]]);
+		expect(openTextConflict(mine, { isBinary: true }).texts()).toEqual(['my merge']);
+		expect(openTextConflict(undefined, { isBinary: true }).texts()).toEqual([]);
+	});
+
+	it('still shows text for files that an earlier round settled', () => {
+		const dialog = openTextConflict({ 'b.md': { kind: 'custom-text', text: 'for b' }, 'c.md': { kind: 'use-remote' } });
+		expect(dialog.texts()).toEqual(['mine', 'for b']);
+		expect(Object.keys((dialog.modal as ConflictModal).enteredTexts)).toEqual(['b.md']);
 	});
 
 	/** A plugin whose dialogs really open and close, with the sync results under control. */
@@ -3155,10 +3202,14 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		opened: ReturnType<typeof drive>[];
 		closed: Modal[];
 		notices: string[];
+		passed: string[];
+		allowed: () => string | null;
 		viewSync: (mode: 'direct' | 'pull-request') => Promise<boolean>;
 	}) => Promise<void>) => {
 		const base = createDefaultPersistedData();
-		const { plugin, notices } = makePlugin({ ...base, settings: { ...base.settings, locale: 'en', mappings: [activeMapping()] } });
+		const { plugin, notices, secrets } = makePlugin({ ...base, settings: { ...base.settings, locale: 'en', mappings: [activeMapping()] } });
+		const errors: string[] = [];
+		const passed: string[] = [];
 		(plugin.app as unknown as { workspace: { layoutReady: boolean } }).workspace.layoutReady = true;
 		const opened: ReturnType<typeof drive>[] = [];
 		const closed: Modal[] = [];
@@ -3175,12 +3226,16 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		const next = (value: Record<string, unknown>) => {
 			result = { conflicts: [], secretFindings: [], message: '', ...value };
 		};
-		Object.assign(plugin, { engine: { executeSync: () => Promise.resolve(result) }, notify: () => undefined });
+		Object.assign(plugin, {
+			engine: { executeSync: () => Promise.resolve(result) },
+			notify: (level: string, message: string) => (level === 'error' ? errors : passed).push(message),
+		});
 		type Execute = (m: FolderMapping, t: MappingTarget, options: object, trigger: string) => Promise<boolean>;
 		const execute = (plugin as unknown as { executeTargetWithModals: Execute }).executeTargetWithModals.bind(plugin);
 		try {
 			await run({
-				next, opened, closed, notices,
+				next, opened, closed, notices, passed,
+				allowed: () => secrets.get(`gitweave-approved-${activeMapping().id}`) ?? null,
 				sync: (value, trigger = 'auto') => {
 					next(value);
 					return plugin.syncMapping(activeMapping(), trigger) as unknown as Promise<boolean>;
@@ -3191,7 +3246,12 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			open.mockRestore();
 			close.mockRestore();
 		}
+		expect(errors).toEqual([]);
 	};
+	const leak = (path: string) => ({
+		status: 'blocked-secret',
+		secretFindings: [{ path, line: 1, ruleId: 'r', ruleLabel: 'Token', redactedPreview: '***', fingerprint: `f-${path}`, approvalKey: `k-${path}` }],
+	});
 	const conflict = (...paths: string[]) => ({
 		status: 'needs-conflict-resolution', conflicts: paths, conflictItems: paths.map((path) => conflictOn(path)),
 	});
@@ -3221,10 +3281,11 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		}));
 
 	it('keeps a dialog of the other branch mode open, because the scheduled sync did not answer it', () =>
-		withDialogs(async ({ sync, next, viewSync, closed }) => {
+		withDialogs(async ({ sync, next, viewSync, opened, closed }) => {
 			next(conflict('a.md'));
 			void viewSync('pull-request');
 			await settle();
+			expect(opened).toHaveLength(1);
 			await sync({ status: 'synced' });
 			await sync({ status: 'noop' });
 			expect(closed).toHaveLength(0);
@@ -3236,8 +3297,9 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			opened[0]?.type('half a sentence');
 			await sync({ status: 'synced' });
 			expect(closed).toHaveLength(0);
-			expect(opened[0]?.alert()).toContain('There is no conflict left for a.md');
+			expect(opened[0]?.alert()).toContain('did not use the text you entered for a.md');
 			expect(opened[0]?.isDisabled(en.conflictApply)).toBe(true);
+			expect(opened[0]?.isDisabled(en.secretClose)).toBe(false);
 			expect(opened[0]?.editor()).toMatchObject({ value: 'half a sentence', readOnly: true, disabled: false });
 			// A new question must not take the text away either.
 			await sync(conflict('b.md'));
@@ -3245,16 +3307,20 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		}));
 
 	it('says so when the conflict disappeared right before the text was applied', () =>
-		withDialogs(async ({ sync, next, opened, closed }) => {
-			await sync(conflict('a.md'));
+		withDialogs(async ({ next, viewSync, opened, closed, passed }) => {
+			next(conflict('a.md'));
+			const waiting = viewSync('direct');
+			await settle();
 			opened[0]?.type('my merge');
-			next({ status: 'noop', unusedResolutions: ['a.md'] });
+			next({ status: 'synced', message: 'done', unusedResolutions: ['a.md'] });
 			opened[0]?.click(en.conflictApply);
 			await settle();
 			expect(closed).toHaveLength(0);
-			expect(opened[0]?.alert()).toContain('did not use your text');
+			expect(opened[0]?.alert()).toContain('did not use the text you entered');
 			expect(opened[0]?.isDisabled(en.conflictApply)).toBe(true);
-			expect(opened[0]?.isDisabled(en.conflictCancel)).toBe(false);
+			// The sync itself went through, so it is reported as done.
+			expect(passed).toEqual(['done']);
+			await expect(waiting).resolves.toBe(true);
 		}));
 
 	it('carries entered text into the next dialog when the host changed again', () =>
@@ -3269,12 +3335,59 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			expect(opened[1]?.status()).toBe(en.conflictSelectedKept);
 		}));
 
-	it('replaces an open dialog when a scheduled sync has a different question', () =>
+	it('never replaces an open dialog on a scheduled sync, whatever that one would ask', () =>
 		withDialogs(async ({ sync, opened, closed }) => {
 			await sync(conflict('a.md'));
-			await sync(conflict('b.md'));
-			expect([opened.length, closed.length]).toEqual([2, 1]);
-			expect(closed[0]).toBe(opened[0]?.modal);
+			opened[0]?.click(en.conflictUseRemote);
+			await sync(conflict('a.md', 'b.md'));
+			await sync(leak('c.md'));
+			expect([opened.length, closed.length]).toEqual([1, 0]);
+			expect(opened[0]?.selected()).toEqual([en.conflictUseRemote]);
+		}));
+
+	it('puts the secret dialog on top of the conflict dialog, so canceling it keeps the entered text', () =>
+		withDialogs(async ({ sync, next, opened, closed }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('text with a token');
+			next(leak('a.md'));
+			opened[0]?.click(en.conflictApply);
+			await settle();
+			expect(opened).toHaveLength(2);
+			expect(closed).toHaveLength(0);
+			await sync(conflict('a.md'));
+			expect(opened).toHaveLength(2);
+			opened[1]?.click(en.secretCancel);
+			await settle();
+			expect(closed).toEqual([opened[1]?.modal]);
+			expect(opened[0]?.editor()?.value).toBe('text with a token');
+			expect(opened[0]?.isDisabled(en.conflictApply)).toBe(false);
+			// The conflict dialog is known again, so nothing opens a second one.
+			await sync(conflict('a.md'));
+			expect(opened).toHaveLength(2);
+
+			next(leak('a.md'));
+			opened[0]?.click(en.conflictApply);
+			await settle();
+			next({ status: 'synced' });
+			opened[2]?.click(en.secretOverride);
+			await settle();
+			expect(closed).toEqual([opened[1]?.modal, opened[2]?.modal, opened[0]?.modal]);
+		}));
+
+	it('remembers a permanent approval as a checksum and then pushes', () =>
+		withDialogs(async ({ sync, next, opened, closed, allowed, passed }) => {
+			await sync(leak('a.md'));
+			expect(opened[0]?.modal).toBeInstanceOf(SecretGuardModal);
+			next({ status: 'synced', message: 'pushed' });
+			opened[0]?.click(en.secretAllowAlways);
+			await settle();
+			expect(allowed()).toBe('k-a.md');
+			expect(passed).toEqual(['pushed']);
+			expect(closed).toHaveLength(1);
+			await sync(leak('b.md'));
+			opened[1]?.click(en.secretOverride);
+			await settle();
+			expect(allowed()).toBe('k-a.md');
 		}));
 
 	it('reports decisions that no conflict needed any more', async () => {
@@ -3308,6 +3421,96 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		expect(warnings()).toHaveLength(2);
 	});
 
+	it('uploads credentials that were allowed for good until they change', async () => {
+		const secrets = new Map<string, string>();
+		const store = { getSecret: (id: string) => secrets.get(id) ?? null, setSecret: (id: string, value: string) => void secrets.set(id, value) };
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider, { getApprovedSecretKeys: (mapping) => readApprovedSecrets(store, mapping.id) });
+		const token = `ghp_${'a1B2c3D4e5F6'.repeat(3)}`;
+		await device.write('a.md', `key ${token}`);
+		const { secretFindings } = await device.sync();
+		approveSecrets(store, device.pair.mapping.id, secretFindings.flatMap((finding) => finding.approvalKey ?? []));
+		expect(Array.from(secrets.values()).join()).toMatch(/^[0-9a-f]{16}$/);
+		expect((await device.sync()).status).toBe('synced');
+		await device.write('a.md', `Edited.\n\nThe key is ${token} now.`);
+		expect((await device.sync()).status).toBe('synced');
+		// Merged text is checked separately, and approvals count there as well.
+		await provider.seedRemoteFile('main', 'a.md', `Edited.\n\nThe key is ${token} now.\n\nHost`);
+		await device.write('a.md', `Mine.\n\nThe key is ${token} now.`);
+		const resolvedConflicts = { 'a.md': { kind: 'custom-text' as const, text: `Merged ${token}` } };
+		expect((await device.sync({ resolvedConflicts })).status).toBe('synced');
+		await device.write('b.md', `key ${token}`);
+		expect((await device.sync()).secretFindings.map((finding) => finding.path)).toEqual(['b.md']);
+		clearApprovedSecrets(store, device.pair.mapping.id);
+		await device.write('a.md', `key ${token}`);
+		expect((await device.sync()).secretFindings.map((finding) => finding.path)).toEqual(['a.md', 'b.md']);
+	});
+
+	it('forgets permanent approvals together with their mapping', async () => {
+		const base = createDefaultPersistedData();
+		const { plugin, secrets } = makePlugin({ ...base, settings: { ...base.settings, mappings: [activeMapping()] } });
+		approveSecrets(plugin.app.secretStorage, 'map-1', ['k1', 'k2', 'k1']);
+		expect(readApprovedSecrets(plugin.app.secretStorage, 'map-1')).toEqual(new Set(['k1', 'k2']));
+		await plugin.deleteMapping('map-1');
+		expect(readApprovedSecrets(plugin.app.secretStorage, 'map-1').size).toBe(0);
+		expect(Array.from(secrets.values()).filter(Boolean)).toEqual([]);
+	});
+
+	it('leaves nothing readable when a mapping moves to a new repository together with encryption', async () => {
+		const [readable, fresh] = [new MockProvider(), new MockProvider()];
+		let provider = readable;
+		const deps = { getProvider: () => Promise.resolve(provider) };
+		const [first, second] = [new Device(makeMapping(), readable, deps), new Device(makeMapping(), readable, deps)];
+		for (const name of ['a.md', 'b.md', 'c.md']) await first.write(name, `text of ${name}`);
+		await first.sync();
+		await second.sync();
+		provider = fresh;
+		for (const device of [first, second]) {
+			const { plugin } = makePlugin(device.data);
+			const { mapping, target } = device.pair;
+			await plugin.saveMapping({ ...mapping, encryption: encrypted(), targets: [{ ...target, repo: 'fresh' }] }, 'correct horse');
+			const saved = plugin.settings.mappings[0]!;
+			expect(saved.targets[0]?.id).not.toBe(target.id);
+			device.data = (plugin as unknown as { persisted: GitWeavePersistedData }).persisted;
+			device.pair = { mapping: saved, target: saved.targets[0]! };
+			expect(['synced', 'noop']).toContain((await device.sync()).status);
+			for (const name of ['a.md', 'b.md', 'c.md']) {
+				expect(await device.read(name)).toBe(`text of ${name}`);
+				expect(isEncryptedEnvelope(fresh.branches.get('main')?.files.get(name)?.bytes ?? new Uint8Array())).toBe(true);
+			}
+		}
+		expect(remotePaths(fresh)).toEqual(['a.md', 'b.md', 'c.md']);
+		expect(remoteText(readable, 'a.md')).toBe('text of a.md');
+	});
+
+	it('returns entered text when the note changed while the sync was running', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping({ direction: 'pull-only' }), provider);
+		await provider.seedRemoteFile('main', 'a.md', 'one');
+		await device.sync();
+		await device.write('a.md', 'mine');
+		await provider.seedRemoteFile('main', 'a.md', 'theirs');
+		const snapshot = device.vault.writeBinary.bind(device.vault);
+		vi.spyOn(device.vault, 'writeBinary').mockImplementation(async (path, bytes) => {
+			await snapshot(path, bytes);
+			if (path.startsWith('_gitweave-backups/')) await snapshot('Notes/a.md', utf8ToBytes('typed meanwhile'));
+		});
+		const resolvedConflicts = { 'a.md': { kind: 'custom-text' as const, text: 'merged' } };
+		expect(await device.sync({ resolvedConflicts })).toMatchObject({ status: 'synced', conflicts: ['a.md'], unusedResolutions: ['a.md'] });
+		expect(await device.read('a.md')).toBe('typed meanwhile');
+	});
+
+	it('treats a limit with a later time as the same problem', async () => {
+		const device = new Device(makeMapping(), new MockProvider());
+		let minute = 10;
+		vi.spyOn(device.provider, 'getBranchHeadTree').mockImplementation(() =>
+			Promise.reject(new Error(`The host's request limit is reached (HTTP 429). Try again after 14:${minute++}.`)),
+		);
+		await device.sync();
+		await device.sync();
+		expect(device.data.recentLogs.map((log) => log.message.slice(-6))).toEqual(['14:11.']);
+	});
+
 	it('names the same time for the whole wait at a request limit', async () => {
 		const start = Date.UTC(2026, 11, 25, 12, 0, 0);
 		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
@@ -3318,7 +3521,7 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			const github = new GitHubProvider({ apiBaseUrl: 'https://api.github.com', token: 't', sleep: noSleep, transport: () => Promise.resolve(response) });
 			const message = () => github.readBlob('o', 'r', 'a'.repeat(40)).then(() => '', (error: Error) => error.message);
 			const first = await message();
-			expect(first).toMatch(/Try again after \d\d:42\./);
+			expect(first).toContain(`Try again after ${formatLocalTime(new Date(start + 42 * 60 * 1000), 'en')}.`);
 			now.mockReturnValue(start + 10 * 60 * 1000);
 			expect(await message()).toBe(first);
 		} finally {

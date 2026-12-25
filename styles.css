@@ -159,12 +159,11 @@
 }
 
 /* Obsidian draws every button as a centered box with one line of text. These rules name the parent to win over that. */
-.gitweave-stage-tools .gitweave-link-btn {
+.gitweave-stage-tools button.gitweave-link-btn {
 	background-color: transparent;
 	color: var(--text-accent);
 	font-size: var(--font-ui-smaller);
 	padding: 0 4px;
-	cursor: pointer;
 }
 
 .gitweave-change-list,
@@ -186,7 +185,7 @@
 	background-color: var(--background-secondary);
 }
 
-.gitweave-change-row .gitweave-file-btn {
+.gitweave-change-row button.gitweave-file-btn {
 	flex: 1;
 	min-width: 0;
 	height: auto;
@@ -197,16 +196,15 @@
 	background-color: transparent;
 	padding: 4px 0;
 	color: var(--text-normal);
-	cursor: pointer;
 }
 
-.gitweave-change-row .gitweave-file-btn:hover {
+.gitweave-change-row button.gitweave-file-btn:hover {
 	color: var(--text-accent);
 }
 
 /* Keeps the focus ring, which Obsidian draws as a shadow. */
-.gitweave-stage-tools .gitweave-link-btn:not(:focus-visible),
-.gitweave-change-row .gitweave-file-btn:not(:focus-visible) {
+.gitweave-stage-tools button.gitweave-link-btn:not(:focus-visible),
+.gitweave-change-row button.gitweave-file-btn:not(:focus-visible) {
 	box-shadow: none;
 }
 
@@ -304,6 +302,7 @@
 	padding: 10px 12px;
 	border-radius: var(--radius-s);
 	border: 1px solid var(--background-modifier-border);
+	overflow-wrap: anywhere;
 }
 
 .gitweave-alert.is-danger {
@@ -320,7 +319,7 @@
 	font-weight: var(--font-semibold);
 }
 
-.gitweave-op-list > button {
+.gitweave-modal .gitweave-op-list > button {
 	height: auto;
 	min-height: var(--input-height);
 	padding-block: 6px;
@@ -442,7 +441,7 @@
 	overflow-y: auto;
 }
 
-.gitweave-commit-item {
+.gitweave-history-list button.gitweave-commit-item {
 	display: flex;
 	flex-direction: column;
 	align-items: stretch;
@@ -453,13 +452,17 @@
 	border-radius: var(--radius-s);
 	border: 1px solid var(--background-modifier-border);
 	background-color: transparent;
-	box-shadow: none;
-	cursor: pointer;
+	white-space: normal;
+	overflow-wrap: anywhere;
 }
 
-.gitweave-commit-item:hover,
-.gitweave-commit-item:focus-visible,
-.gitweave-commit-item.is-selected {
+.gitweave-history-list button.gitweave-commit-item:not(:focus-visible) {
+	box-shadow: none;
+}
+
+.gitweave-history-list button.gitweave-commit-item:hover,
+.gitweave-history-list button.gitweave-commit-item:focus-visible,
+.gitweave-history-list button.gitweave-commit-item.is-selected {
 	border-color: var(--interactive-accent);
 	background-color: var(--background-secondary);
 }
@@ -599,6 +602,18 @@
 	align-self: flex-start;
 }
 
+@media (forced-colors: active) {
+	/* Every button has a border here, so the selected one needs more than a thin line. */
+	.gitweave-conflict-actions button.is-selected {
+		outline: 3px solid Highlight;
+		outline-offset: -3px;
+	}
+
+	.gitweave-change-row button.gitweave-file-btn {
+		padding-inline: 4px;
+	}
+}
+
 @media (pointer: coarse), (width <= 1200px) {
 	.gitweave-select,
 	.gitweave-commit-input,
@@ -607,14 +622,14 @@
 	.gitweave-link-btn,
 	.gitweave-file-btn,
 	.gitweave-inline-btn,
-	.gitweave-op-list > button,
 	.gitweave-modal-footer button,
 	.gitweave-history-actions button,
-	.gitweave-conflict-actions button {
+	.gitweave-conflict-actions button,
+	.gitweave-modal .gitweave-op-list > button {
 		min-height: 44px;
 	}
 
-	.gitweave-stage-tools .gitweave-link-btn {
+	.gitweave-stage-tools button.gitweave-link-btn {
 		padding: 0 10px;
 	}
 

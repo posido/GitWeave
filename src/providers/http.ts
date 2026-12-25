@@ -47,16 +47,19 @@ export class ForgeHttpError extends Error {
 	}
 }
 
+const MINUTE_MS = 60 * 1000;
+
 /** Names a time, not a countdown, so the message stays the same while scheduled syncs keep running into the limit. */
-function describeWait(seconds: number): string {
-	if (!(seconds > 0)) {
+function describeWait(untilMs: number): string {
+	const waitMs = untilMs - Date.now();
+	// No limit lasts longer than a day, so anything else is not a usable time.
+	if (!(waitMs > 0 && waitMs <= 24 * 60 * MINUTE_MS)) {
 		return 'later';
 	}
-	if (seconds <= 60) {
+	if (waitMs <= MINUTE_MS) {
 		return 'in about a minute';
 	}
-	const minuteMs = 60 * 1000;
-	return `after ${formatLocalTime(new Date(Math.ceil((Date.now() + seconds * 1000) / minuteMs) * minuteMs), 'en')}`;
+	return `after ${formatLocalTime(new Date(Math.ceil(untilMs / MINUTE_MS) * MINUTE_MS), 'en')}`;
 }
 
 /** GitHub reports its limits as 403 or 429, the other hosts as 429. */
@@ -74,10 +77,9 @@ function describeRateLimit(response: RequestUrlResponse): string | null {
 		return null;
 	}
 	// The reset time belongs to the hourly limit. GitHub's limit per minute is over after about a minute.
-	const resetSeconds =
-		header('x-ratelimit-remaining') > 0 ? 60 : header('x-ratelimit-reset') - Date.now() / 1000;
-	const waitSeconds = retryAfterSeconds > 0 ? retryAfterSeconds : resetSeconds;
-	return `The host's request limit is reached (HTTP ${response.status}). Try again ${describeWait(waitSeconds)}.`;
+	const resetMs = header('x-ratelimit-remaining') > 0 ? Date.now() + MINUTE_MS : header('x-ratelimit-reset') * 1000;
+	const untilMs = retryAfterSeconds > 0 ? Date.now() + retryAfterSeconds * 1000 : resetMs;
+	return `The host's request limit is reached (HTTP ${response.status}). Try again ${describeWait(untilMs)}.`;
 }
 
 const RETRYABLE_GET_STATUSES = new Set([429, 502, 503, 504]);

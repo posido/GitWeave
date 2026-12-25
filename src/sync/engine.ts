@@ -80,6 +80,8 @@ export interface SyncEngineDependencies {
 	vault: VaultStorageAdapter;
 	getProvider: (accountId: string) => Promise<GitForgeProvider>;
 	getE2eePassphrase: (mapping: FolderMapping) => Promise<string | null>;
+	/** Approval keys of findings that the user allowed for good in this mapping. */
+	getApprovedSecretKeys?: (mapping: FolderMapping) => ReadonlySet<string>;
 	getPersistedData: () => GitWeavePersistedData;
 	savePersistedData: (next: GitWeavePersistedData) => Promise<void>;
 	getConfigDir?: () => string;
@@ -283,7 +285,8 @@ export interface ConflictResolutionItem {
 export type ConflictResolutionChoice =
 	| { kind: 'use-local'; expectedLocalRawSha?: string | null; expectedRemoteBlobSha?: string | null }
 	| { kind: 'use-remote'; expectedLocalRawSha?: string | null; expectedRemoteBlobSha?: string | null }
-	| { kind: 'custom-text'; text: string; expectedLocalRawSha?: string | null; expectedRemoteBlobSha?: string | null };
+	/** `fromBoth` marks text that GitWeave put together from both versions, not text the user wrote. */
+	| { kind: 'custom-text'; text: string; fromBoth?: boolean; expectedLocalRawSha?: string | null; expectedRemoteBlobSha?: string | null };
 
 export interface SyncRunOptions {
 	stagedPaths?: ReadonlySet<string> | null;
@@ -299,8 +302,13 @@ export interface SyncRunOptions {
 
 export interface SyncExecutionWithConflicts extends SyncExecutionResult {
 	conflictItems?: ConflictResolutionItem[];
-	/** Paths the user decided on whose conflict was gone by then, so the decision had no effect. */
+	/** Paths the user decided on whose conflict or file had changed by then, so the decision had no effect. */
 	unusedResolutions?: string[];
+}
+
+/** Identifies a logged problem. Hosts can name a later time on every attempt, which is still the same problem. */
+function describeProblem(level: string, message: string): string {
+	return `${level}: ${message.replace(/\b\d{1,2}:\d{2}\b/g, '')}`;
 }
 
 function makeRunId(): string {
@@ -460,9 +468,11 @@ export class GitWeaveSyncEngine {
 		const data = this.deps.getPersistedData();
 		// A scheduled sync that waits for the user meets the same problem every time. Keep only its latest entry.
 		const problems = level === 'info' || !targetId ? undefined : this.loggedProblems.get(targetId);
-		const problem = `${level}: ${message}`;
+		const problem = describeProblem(level, message);
 		const repeated = problems?.previous.has(problem)
-			? data.recentLogs.filter((log) => log.targetId === targetId && log.level === level && log.message === message).at(-1)
+			? data.recentLogs
+					.filter((log) => log.targetId === targetId && describeProblem(log.level, log.message) === problem)
+					.at(-1)
 			: undefined;
 		problems?.current.add(problem);
 		const kept = data.recentLogs.filter((log) => log !== repeated);
@@ -1410,6 +1420,7 @@ export class GitWeaveSyncEngine {
 			privacyGate: mapping.privacyGate,
 			allowSecretsOverride: options.allowSecretsOverride,
 			approvedSecretFingerprints: options.approvedSecretFingerprints,
+			approvedSecretKeys: this.deps.getApprovedSecretKeys?.(mapping),
 			locale: settings.locale,
 		});
 		const heldOperations: PlannedOperation[] =
@@ -1968,7 +1979,12 @@ export class GitWeaveSyncEngine {
 					return { pushBytes: null, pushPlainSha: null };
 				}
 				if (mapping.privacyGate.secretScanEnabled && !options.allowSecretsOverride) {
-					const found = scanForSecrets(relPath, gate.transformedContent, mapping.privacyGate.allowedRuleIds)
+					const found = scanForSecrets(
+						relPath,
+						gate.transformedContent,
+						mapping.privacyGate.allowedRuleIds,
+						this.deps.getApprovedSecretKeys?.(mapping),
+					)
 						.map((finding) => ({
 							...finding,
 							fingerprint: computeSecretFindingFingerprint(relPath, finding, gate.transformedContent),
@@ -3779,7 +3795,14 @@ export class GitWeaveSyncEngine {
 				secretFindings: [],
 				snapshotDir,
 				message: summaryMsg,
-				unusedResolutions: unusedResolutions(),
+				unusedResolutions: [
+					...unusedResolutions(),
+					// The file changed while the sync was running. Unless the text went to the host, it is nowhere.
+					...skippedMidSyncConflicts.filter((path) => {
+						const action = resolvedActions.get(path);
+						return usedResolutions.has(path) && action?.kind === 'write-bytes' && action.pushBytes === null;
+					}),
+				],
 			};
 		} catch (error) {
 			const errMsg = error instanceof Error ? error.message : String(error);

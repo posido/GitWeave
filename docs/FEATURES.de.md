@@ -42,7 +42,7 @@ Symbolische Links, Submodule und Dateien in Git LFS synchronisiert GitWeave nich
 
 Umbenennungen erkennt GitWeave lokal und auf dem Host am gleichen Blob-SHA-1. So geht der Verlauf nicht durch Löschen und Neuanlegen verloren. In verschlüsselten Zuordnungen wird eine umbenannte Datei gelöscht und neu angelegt, weil der Pfad in die Verschlüsselung eingeht.
 
-Hosts begrenzen, wie viele Anfragen ein Konto senden darf, GitHub zum Beispiel auf 5.000 pro Stunde und auf deutlich weniger innerhalb einer Minute. Textdateien bis 512 KB gehen gebündelt an GitHub. Bilder, verschlüsselte Dateien und jeder Download brauchen je eine Anfrage. Erreicht ein Download das Limit, behält GitWeave die schon geladenen Dateien und macht beim nächsten Sync weiter. Erreicht ein Upload das Limit, entsteht kein Commit, außer für die erste Datei in einem leeren GitHub-Repository. Synchronisiere erneut, wenn die in der Meldung genannte Wartezeit vorbei ist: GitHub behält die schon empfangenen Dateien, und der Upload macht dort weiter. Startest du Obsidian dazwischen neu, beginnt der Upload von vorn.
+Hosts begrenzen, wie viele Anfragen ein Konto senden darf, GitHub zum Beispiel auf 5.000 pro Stunde und auf deutlich weniger innerhalb einer Minute. Textdateien bis 512 KB gehen gebündelt an GitHub. Bilder, verschlüsselte Dateien und jeder Download brauchen je eine Anfrage. Erreicht ein Download das Limit, behält GitWeave die schon geladenen Dateien und macht beim nächsten Sync weiter. Erreicht ein Upload das Limit, entsteht kein Commit, außer für die erste Datei in einem leeren GitHub-Repository. Synchronisiere erneut zu der Uhrzeit, die in der Meldung steht: GitHub behält die schon empfangenen Dateien, und der Upload macht dort weiter. Startest du Obsidian dazwischen neu, beginnt der Upload von vorn.
 
 ## Secret-Guard und Datenschutz-Filter
 
@@ -50,9 +50,26 @@ Vor dem Upload durchsucht GitWeave vorgemerkte Textdateien nach API-Schlüsseln,
 
 Mit **GitWeave: Zugeordnete Ordner nach Zugangsdaten prüfen** kannst du deine Notizen jederzeit prüfen, ohne etwas zu pushen. Der Secret-Guard hat einen eigenen Schalter und arbeitet auch, wenn der Datenschutz-Filter aus ist.
 
+### Einen Fund trotzdem hochladen
+
+Der Dialog bietet drei Antworten:
+
+- **Push abbrechen** lädt nichts hoch. Entferne die Zugangsdaten aus der Notiz und synchronisiere erneut.
+- **Einmalig trotzdem pushen** lädt die gezeigten Funde dieses Mal hoch. Nach der nächsten Änderung an der Notiz fragt GitWeave wieder.
+- **Dauerhaft erlauben** merkt sich genau die gezeigten Zugangsdaten in diesen Dateien, und zwar auf diesem Gerät. Ändern sie sich, kommen neue dazu oder benennst du die Datei um, fragt GitWeave wieder. Um die Freigaben einer Zuordnung zurückzunehmen, öffne ihre Einstellungen und klicke neben **Dauerhaft erlaubte Zugangsdaten** auf **Zurücksetzen**. GitWeave speichert nur Prüfsummen der Zugangsdaten, und zwar im Schlüsselbund des Systems.
+
+Willst du eine Zeile auf allen Geräten erlauben, schreib `gitweave-allow-secret` hinein. Als `%% gitweave-allow-secret %%` bleibt der Zusatz in der Leseansicht der Notiz unsichtbar. Die Prüfung überspringt dann die ganze Zeile, auch weitere Zugangsdaten darin.
+
+Hochgeladene Zugangsdaten bleiben in der Git-Historie, auch wenn du sie später aus der Notiz löschst. In einem Passwortmanager sind sie besser aufgehoben. Hast du welche versehentlich hochgeladen, widerrufe sie dort, wo du sie erstellt hast.
+
+### Notizen ausschließen
+
 Über das Frontmatter steuerst du, was deinen Vault verlässt:
 
-- Mit `sync: false` oder `private: true` im YAML-Frontmatter schließt du eine Notiz aus. Den Schlüssel `sync` kannst du pro Zuordnung unter **Ausschluss-Schlüssel im Frontmatter** umbenennen. Ausgeschlossen ist eine Notiz, wenn er auf `false` oder `exclude` steht.
+- Mit `private: true` im YAML-Frontmatter schließt du eine Notiz aus. Im Zweifel bleibt die Notiz in deinem Vault: Auch ein leeres `private:`, das Obsidian als Kästchen mit Strich zeigt, oder ein anderer Wert schließt sie aus. Nur ein klares Nein (`false`, `no`, `off`, `nein` oder `0`) erlaubt den Upload.
+- Auch `sync: false` schließt eine Notiz aus, ebenso `no`, `off`, `nein`, `0` und `exclude`. Ein leeres `sync:` tut das nicht. Diesen Schlüssel kannst du pro Zuordnung unter **Ausschluss-Schlüssel im Frontmatter** umbenennen.
+- Das Frontmatter muss in der ersten Zeile mit `---` beginnen. Manche Editoren beschädigen es und speichern zum Beispiel `\---`. Beginnt eine Notiz so und kommt dort `private`, `sync` oder `publish` vor, bleibt sie in deinem Vault.
+- Die Quellcodeverwaltung nennt bei jeder ausgeschlossenen Notiz den Grund. Liegt eine Notiz schon auf dem Host, wenn du sie ausschließt, bleibt die Kopie dort, bis du sie löschst.
 - Mit **Frontmatter "publish: true" voraussetzen** kannst du [nur markierte Notizen hochladen](#nur-markierte-notizen-hochladen).
 - Eine ausgeschlossene Notiz, die du nicht bearbeitet hast, bekommt weiterhin Änderungen vom Host. Wird sie auf dem Host gelöscht, bleibt deine Fassung erhalten.
 - Private Absätze schließt du in `%%private ... %%` oder `<!-- gitweave:private -->...<!-- /gitweave:private -->` ein. GitWeave entfernt sie beim Upload und lässt deine lokale Notiz unverändert.
@@ -86,9 +103,20 @@ Auf einem zweiten Gerät gibst du in den Einstellungen dieselbe Passphrase ein. 
 
 Unverschlüsselte Dateien auf dem Host, die GitWeave nie synchronisiert hat, lässt es in Ruhe und führt sie als nicht synchronisiert auf. Das betrifft zum Beispiel eine README, die mit dem Repository angelegt wurde.
 
+### Verschlüsselung später einschalten
+
 Schaltest du die Verschlüsselung für eine bestehende Zuordnung ein oder änderst die Passphrase, lädt der nächste Sync alle Dateien neu hoch. Synchronisiere vorher alle Geräte, damit auf keinem noch Änderungen mit der alten Einstellung liegen. Ändere die Einstellung dann auf einem Gerät, synchronisiere und wiederhole die Änderung auf den anderen.
 
-Schaltest du die Verschlüsselung aus, werden alle Dateien unverschlüsselt hochgeladen. In allen Fällen bleiben ältere Fassungen unverändert in der Git-Historie.
+Zwei Dinge bleiben im Repository lesbar: ältere Fassungen in der Git-Historie und Dateien, die GitWeave nie synchronisiert hat. Soll nichts Lesbares übrig bleiben, wechsle in ein neues Repository:
+
+1. Synchronisiere alle deine Geräte.
+2. Lege ein neues privates Repository ohne README an.
+3. Öffne die Zuordnung auf einem Gerät. Wähle das neue Repository, schalte **Ende-zu-Ende-Verschlüsselung aktivieren** ein, gib eine **Verschlüsselungs-Passphrase** ein und klicke auf **Zuordnung speichern**. Mach das alles in einem Schritt, damit nichts unverschlüsselt hochgeladen wird.
+4. Synchronisiere. GitWeave fängt mit dem neuen Repository von vorn an und lädt alle Dateien verschlüsselt hoch.
+5. Ändere die Zuordnung auf deinen anderen Geräten genauso, mit derselben Passphrase, und synchronisiere sie.
+6. Prüfe das neue Repository und lösche danach das alte auf dem Host.
+
+Schaltest du die Verschlüsselung aus, werden alle Dateien unverschlüsselt hochgeladen. Ältere Fassungen bleiben unverändert in der Git-Historie.
 
 ## Commit-Signaturen und vertrauenswürdige Autoren
 
@@ -156,7 +184,7 @@ Den Sync-Stand führt GitWeave getrennt nach Gerät und Vault-Ordner. Ein Dienst
 
 Bevor GitWeave lokale Dateien ändert, sichert es sie unter `_gitweave-backups/`. Abgelaufene Sicherungen und Dateien, die auf dem Host gelöscht wurden, verschiebt es über `FileManager.trashFile` in den Papierkorb von Obsidian.
 
-Gleichzeitige Änderungen an verschiedenen Stellen führt ein Drei-Wege-Merge automatisch zusammen. Überschneiden sie sich, öffnet sich ein Dialog mit **Lokal behalten**, **Remote übernehmen** und **Beide behalten**. Den Text kannst du dort auch direkt bearbeiten. Vorausgewählt ist die lokale Version. Der Dialog zeigt für jede Datei an, was gerade ausgewählt ist. Hat sich die Frage inzwischen erledigt, schließt der nächste automatische Sync den Dialog. Selbst eingegebener Text bleibt stehen, damit du ihn kopieren kannst.
+Gleichzeitige Änderungen an verschiedenen Stellen führt ein Drei-Wege-Merge automatisch zusammen. Überschneiden sie sich, öffnet sich ein Dialog mit **Lokal behalten**, **Remote übernehmen** und **Beide behalten**. Den Text kannst du dort auch direkt bearbeiten. Vorausgewählt ist die lokale Version. Der Dialog zeigt für jede Datei an, was gerade ausgewählt ist. Hat sich die Frage inzwischen erledigt, schließt der nächste automatische Sync den Dialog. Hast du selbst Text eingegeben, bleibt er offen, damit du den Text kopieren kannst.
 
 ## Markdown für GitHub oder eine Website umwandeln
 

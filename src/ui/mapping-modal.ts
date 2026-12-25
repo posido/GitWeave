@@ -14,6 +14,7 @@ import { translate } from '../i18n';
 import { createForgeProvider } from '../providers/factory';
 import type { RemoteRepository } from '../providers/provider';
 import { isSafeRelativePath, normalizePosixPath } from '../util/paths';
+import { clearApprovedSecrets, readApprovedSecrets } from '../privacy/secret-approvals';
 import { DEFAULT_ENCRYPTION, DEFAULT_PRIVACY_GATE } from '../util/settings-healer';
 import { CreateRepoModal } from './create-repo-modal';
 import { rerenderAfterSubmit } from './focus';
@@ -598,6 +599,20 @@ export class MappingModal extends Modal {
 				this.draft.privacyGate.secretScanEnabled = val;
 			});
 		});
+
+		const approvedCount = readApprovedSecrets(this.app.secretStorage, this.draft.id).size;
+		if (approvedCount > 0) {
+			const approvals = new Setting(contentEl)
+				.setName(translate(locale, 'mappingApprovedSecrets'))
+				.setDesc(translate(locale, 'mappingApprovedSecretsDesc', { count: approvedCount }));
+			approvals.addButton((btn) => {
+				btn.setButtonText(translate(locale, 'mappingApprovedSecretsReset')).onClick(() => {
+					clearApprovedSecrets(this.app.secretStorage, this.draft.id);
+					approvals.setDesc(translate(locale, 'mappingApprovedSecretsDesc', { count: 0 }));
+					btn.setDisabled(true);
+				});
+			});
+		}
 
 		new Setting(contentEl)
 			.setName(translate(locale, 'mappingRequirePublish'))

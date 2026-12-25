@@ -2,6 +2,7 @@ import { jiti, runPropertyModel } from './run-engine.mjs';
 
 const { evaluatePrivacyGate } = await jiti.import('../../src/privacy/frontmatter-gate.ts');
 const { scanForSecrets } = await jiti.import('../../src/privacy/secret-scanner.ts');
+const { approveSecrets, readApprovedSecrets } = await jiti.import('../../src/privacy/secret-approvals.ts');
 
 const FAKE_GITHUB = ['ghp', '_1234567890abcdefghij1234567890'].join('');
 const FAKE_AWS = ['AKIA', '1234567890ABCDEF'].join('');
@@ -48,6 +49,22 @@ function expectedGateAllowed(s) {
 	return true;
 }
 
+/** Permanent approvals as the dialog stores them: for the credential in this note, or for another one of its kind. */
+function approvedKeys(s, text) {
+	const entries = new Map();
+	const store = { getSecret: (id) => entries.get(id) ?? null, setSecret: (id, value) => entries.set(id, value) };
+	const shown =
+		s.approval === 'same'
+			? scanForSecrets('notes/sample.md', text, [])
+			: s.approval === 'other'
+				? scanForSecrets('notes/sample.md', text.replace(/1234567890|(PRIVATE KEY-----)/g, '$10987654321'), [])
+				: [];
+	approveSecrets(store, 'map', shown.map((finding) => finding.approvalKey));
+	return readApprovedSecrets(store, 'map');
+}
+
+const REAL_SECRETS = ['github-pat', 'aws-key', 'pem'];
+
 function evaluatePrivacy(s) {
 	if (s.evaluated) {
 		throw new Error('privacy state already evaluated');
@@ -61,7 +78,7 @@ function evaluatePrivacy(s) {
 		stripPrivateBlocks: true,
 		allowedRuleIds: [],
 	});
-	const findings = gate.allowed ? scanForSecrets('notes/sample.md', gate.transformedContent, []) : [];
+	const findings = gate.allowed ? scanForSecrets('notes/sample.md', gate.transformedContent, [], approvedKeys(s, gate.transformedContent)) : [];
 	const leakedPrivateText = gate.allowed && gate.transformedContent.includes('TOP_SECRET_INTERNAL_NOTE');
 	const leakedRawSecret = findings.some((f) => f.redactedPreview.includes(FAKE_GITHUB) || f.redactedPreview.includes(FAKE_AWS));
 	return {
@@ -80,18 +97,21 @@ for (const frontmatter of ['none', 'publish-true', 'private-false', ...HELD_BACK
 	for (const hasPrivateBlock of [false, true]) {
 		for (const secretKind of ['none', 'github-pat', 'aws-key', 'pem', 'placeholder']) {
 			for (const requirePublish of [false, true]) {
-				initStates.push({
-					evaluated: false,
-					frontmatter,
-					hasPrivateBlock,
-					secretKind,
-					requirePublish,
-					gateAllowed: false,
-					strippedCount: 0,
-					secretDetected: false,
-					leakedPrivateText: false,
-					leakedRawSecret: false,
-				});
+				for (const approval of ['none', 'same', 'other']) {
+					initStates.push({
+						evaluated: false,
+						frontmatter,
+						hasPrivateBlock,
+						secretKind,
+						requirePublish,
+						approval,
+						gateAllowed: false,
+						strippedCount: 0,
+						secretDetected: false,
+						leakedPrivateText: false,
+						leakedRawSecret: false,
+					});
+				}
 			}
 		}
 	}
@@ -101,6 +121,7 @@ runPropertyModel({
 	name: 'gitweave privacy gate and secret scanner',
 	assumptions: [
 		'Covers representative synthetic GitHub PAT, AWS key, PEM header, and placeholder control values',
+		'A permanent approval covers either the credential in the note or another one of the same kind',
 		'Evaluates all combinations of frontmatter rules, private blocks, and requirePublishFrontmatter',
 	],
 	refuses: 'throw',
@@ -116,7 +137,7 @@ runPropertyModel({
 				(b, a) => a.gateAllowed === expectedGateAllowed(b) || 'gateAllowed mismatch',
 				(b, a) => a.strippedCount === (expectedGateAllowed(b) && b.hasPrivateBlock ? 1 : 0) || 'strippedCount mismatch',
 				(b, a) => {
-					const expectSecret = expectedGateAllowed(b) && ['github-pat', 'aws-key', 'pem'].includes(b.secretKind);
+					const expectSecret = expectedGateAllowed(b) && REAL_SECRETS.includes(b.secretKind) && b.approval !== 'same';
 					return a.secretDetected === expectSecret || 'secretDetected mismatch';
 				},
 				(_b, a) => a.leakedPrivateText === false || 'private block text leaked',
@@ -134,11 +155,11 @@ runPropertyModel({
 			holds: (s) => !s.evaluated || !s.leakedPrivateText,
 		},
 		{
-			name: 'real-secrets-always-flagged',
+			name: 'real-secrets-flagged-unless-approved',
 			holds: (s) => {
 				if (!s.evaluated || !s.gateAllowed) return true;
-				if (['github-pat', 'aws-key', 'pem'].includes(s.secretKind)) {
-					return s.secretDetected === true || `missed ${s.secretKind}`;
+				if (REAL_SECRETS.includes(s.secretKind) && s.approval !== 'same') {
+					return s.secretDetected === true || `missed ${s.secretKind} with approval ${s.approval}`;
 				}
 				return s.secretDetected === false || `false positive on ${s.secretKind}`;
 			},

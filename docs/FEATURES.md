@@ -42,17 +42,34 @@ GitWeave does not sync symbolic links, submodules, or files stored with Git LFS,
 
 Matching blob SHA-1 hashes detect local and remote file renames instead of losing history through delete-and-create pairs. Encrypted mappings upload a renamed file as a delete and a create, because the path is part of the encryption.
 
-Hosts limit how many requests an account may send, GitHub for example to 5,000 per hour and far fewer within one minute. Text files up to 512 KB travel to GitHub in batches, while images, encrypted files, and every download take one request each. If a download reaches the limit, GitWeave keeps the files it already has and continues with the next sync. If an upload reaches it, nothing is committed, except for the first file in an empty GitHub repository. Sync again after the wait that the message names: GitHub keeps the files it already received, so the upload continues from there. Restarting Obsidian in between starts the upload over.
+Hosts limit how many requests an account may send, GitHub for example to 5,000 per hour and far fewer within one minute. Text files up to 512 KB travel to GitHub in batches, while images, encrypted files, and every download take one request each. If a download reaches the limit, GitWeave keeps the files it already has and continues with the next sync. If an upload reaches it, nothing is committed, except for the first file in an empty GitHub repository. Sync again at the time that the message names: GitHub keeps the files it already received, so the upload continues from there. Restarting Obsidian in between starts the upload over.
 
 ## Pre-push secret guard and privacy gate
 
-GitWeave scans staged text files before upload for API keys, access tokens, and PEM private keys. Any finding blocks the push and opens an audit modal with masked previews.
+GitWeave scans staged text files before upload for API keys, access tokens, and PEM private keys. Any finding blocks the push and opens a dialog with masked previews.
 
 Run **GitWeave: Scan mapped folders for secrets** at any time to audit mapped notes without pushing. The secret guard has its own switch and also works when the privacy gate is off.
 
+### Upload a finding anyway
+
+The dialog offers three answers:
+
+- **Cancel push** uploads nothing. Remove the credentials from the note, then sync again.
+- **Push anyway once** uploads the shown findings this time. After the next change to the note, GitWeave asks again.
+- **Always allow** remembers exactly the shown credentials in these files, on this device. If one of them changes, a new one appears, or you rename the file, GitWeave asks again. To take back the approvals of a mapping, open its settings and click **Reset** next to **Always allowed credentials**. GitWeave stores only checksums of the credentials, and keeps those in the system keychain.
+
+To allow a line on all your devices, add `gitweave-allow-secret` to it. Written as `%% gitweave-allow-secret %%`, it stays hidden in the reading view of a note. The scan then skips the whole line, including any other credential on it.
+
+Uploaded credentials stay in the Git history, even if you delete them from the note later. A password manager is the safer place for them. If you uploaded one by mistake, revoke it where you created it.
+
+### Exclude notes
+
 Control what leaves your vault with the frontmatter privacy gate:
 
-- Add `sync: false` or `private: true` to YAML frontmatter to exclude a note. You can rename the `sync` key per mapping; a note is excluded when the key is set to `false` or `exclude`.
+- Add `private: true` to YAML frontmatter to exclude a note. When in doubt, the note stays in your vault: an empty `private:`, which Obsidian shows as a checkbox with a dash, or any other value excludes it as well. Only a clear no (`false`, `no`, `off`, `nein`, or `0`) allows the upload.
+- `sync: false` also excludes a note, and so do `no`, `off`, `nein`, `0`, and `exclude`. An empty `sync:` does not. You can rename this key per mapping.
+- Frontmatter has to start with `---` in the first line. Some editors damage it, for example by saving `\---`. If a note starts like that and mentions `private`, `sync`, or `publish` there, it stays in your vault.
+- Source Control shows for each excluded note why it was excluded. If a note is already on the host when you exclude it, the copy there stays until you delete it.
 - Enable **Require frontmatter "publish: true"** to [upload only marked notes](#upload-only-marked-notes).
 - An excluded note that you did not edit still receives changes from the host. If it is deleted on the host, your copy stays.
 - Wrap private paragraphs in `%%private ... %%` or `<!-- gitweave:private -->...<!-- /gitweave:private -->` so GitWeave strips them on upload while leaving local notes untouched.
@@ -86,9 +103,20 @@ To decrypt on a second desktop or mobile device, enter the same passphrase in se
 
 GitWeave leaves unencrypted remote files alone if it never synced them, such as a README created with the repository, and lists them as not synced.
 
+### Turn on encryption later
+
 Turning encryption on for an existing mapping, or changing the passphrase, uploads every file again on the next sync. Sync all your devices first, so that no device still holds changes under the old setting. Then change it on one device, sync, and repeat the change on the others.
 
-Turning encryption off uploads every file unencrypted. In all cases, older versions stay in the Git history as they were.
+Two things stay readable in the repository: older versions in the Git history, and files that GitWeave never synced. If nothing readable should remain, move to a new repository:
+
+1. Sync all your devices.
+2. Create a new private repository without a README.
+3. Open the mapping on one device. Select the new repository, turn on **Enable end-to-end encryption**, enter an **Encryption passphrase**, and click **Save mapping**. Do all of this in one step, so that nothing is uploaded unencrypted.
+4. Sync. GitWeave starts over with the new repository and uploads every file encrypted.
+5. Make the same change with the same passphrase on your other devices, and sync them.
+6. Check the new repository, then delete the old one on the host.
+
+Turning encryption off uploads every file unencrypted. Older versions stay in the Git history as they were.
 
 ## Commit signature verification and trusted-author pull guard
 
@@ -156,7 +184,7 @@ GitWeave keeps sync states apart per device and per vault folder, so a service t
 
 Before modifying local files, GitWeave writes a snapshot under `_gitweave-backups/`. Expired snapshots and pulled deletions move to Obsidian trash via `FileManager.trashFile`.
 
-Non-overlapping concurrent edits merge automatically using a 3-way merge algorithm. Overlapping edits open an interactive conflict modal with **Use local**, **Use remote**, **Keep both**, and inline editing. The modal starts with the local version selected and shows the current selection for each file. If the question is settled in the meantime, the next scheduled sync closes the modal. Text you entered stays there so you can copy it.
+Non-overlapping concurrent edits merge automatically using a 3-way merge algorithm. Overlapping edits open an interactive conflict modal with **Use local**, **Use remote**, **Keep both**, and inline editing. The modal starts with the local version selected and shows the current selection for each file. If the question is settled in the meantime, the next scheduled sync closes the modal, unless you entered text in it. In that case it stays open so you can copy your text.
 
 ## Markdown and static-site publishing transforms
 

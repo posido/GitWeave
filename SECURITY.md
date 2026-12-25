@@ -12,7 +12,7 @@ Include:
 
 ## Security architecture
 
-- GitWeave stores personal access tokens and E2EE passphrases per device in the operating system keychain via Obsidian `SecretStorage`, and scrubs tokens from HTTP error messages.
+- GitWeave stores personal access tokens, E2EE passphrases, and checksums of credentials you always allow per device in the operating system keychain via Obsidian `SecretStorage`, and scrubs tokens from HTTP error messages.
 - API requests require HTTPS (with optional explicit opt-in for `http://localhost`, `http://127.0.0.1`, or `http://[::1]` testing).
 - Client-side E2EE uses WebCrypto PBKDF2-SHA-256 (600,000 iterations) and AES-256-GCM with per-file random 96-bit IVs and relative file path AAD binding. File contents stay encrypted, while file paths, folder structure, and approximate blob sizes remain visible to the Git host.
 - Single-note sharing creates unlisted GitHub Secret Gists (readable with the link) or GitLab Private Snippets that only the author's account can see. Notes from E2EE-mapped folders require explicit plaintext confirmation first.

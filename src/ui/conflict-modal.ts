@@ -8,7 +8,7 @@ export interface ConflictModalOptions {
 	app: App;
 	locale: LocalePreference;
 	conflicts: ConflictResolutionItem[];
-	/** Answers to an earlier dialog. Text the user entered there is offered again. */
+	/** Answers to an earlier dialog. They are offered again, and text for other files stays visible. */
 	earlierChoices?: Record<string, ConflictResolutionChoice>;
 	onResolve: (resolutions: Record<string, ConflictResolutionChoice>) => Promise<boolean>;
 	onModalClose?: () => void;
@@ -33,11 +33,39 @@ function selectionStatusKey(item: ConflictResolutionItem, side: 'local' | 'remot
 	return item.remoteExists ? 'conflictSelectedRemote' : 'conflictSelectedDeleteLocal';
 }
 
-function markSelected(buttons: HTMLButtonElement[], selected: HTMLButtonElement | null): void {
-	for (const button of buttons) {
-		button.toggleClass('is-selected', button === selected);
-		button.setAttribute('aria-pressed', String(button === selected));
+function isEditable(item: ConflictResolutionItem): boolean {
+	return !item.isBinary && item.localExists && item.remoteExists;
+}
+
+/** Whether a choice holds text that the user typed, unlike text that GitWeave put together from both versions. */
+export function isEnteredText(
+	choice: ConflictResolutionChoice | undefined,
+): choice is Extract<ConflictResolutionChoice, { kind: 'custom-text' }> {
+	return choice?.kind === 'custom-text' && !choice.fromBoth;
+}
+
+function bothVersions(item: ConflictResolutionItem): Extract<ConflictResolutionChoice, { kind: 'custom-text' }> {
+	return { kind: 'custom-text', text: `${item.localText}\n\n${item.remoteText}`, fromBoth: true };
+}
+
+/** Takes over the answer from an earlier dialog, adjusted to the versions that are in conflict now. */
+function initialChoice(
+	item: ConflictResolutionItem,
+	earlier: ConflictResolutionChoice | undefined,
+): ConflictResolutionChoice {
+	if (earlier?.kind === 'custom-text' && !earlier.fromBoth) {
+		return { kind: 'custom-text', text: earlier.text };
 	}
+	if (!earlier || !isEditable(item)) {
+		// Taking the remote side can mean deleting the file by now, so nobody gets that without choosing it.
+		return { kind: 'use-local' };
+	}
+	return earlier.kind === 'custom-text' ? bothVersions(item) : { kind: earlier.kind };
+}
+
+/** A text field returns every line break as LF. */
+function asFieldValue(text: string): string {
+	return text.replace(/\r\n?/g, '\n');
 }
 
 export class ConflictModal extends Modal {
@@ -52,26 +80,20 @@ export class ConflictModal extends Modal {
 		super(opts.app);
 		this.opts = opts;
 		for (const item of opts.conflicts) {
-			const earlier = opts.earlierChoices?.[item.path];
-			const isEditable = !item.isBinary && item.localExists && item.remoteExists;
 			this.resolutions.set(
 				item.path,
-				bindChoiceVersions(
-					item,
-					isEditable && earlier?.kind === 'custom-text'
-						? { kind: 'custom-text', text: earlier.text }
-						: { kind: 'use-local' },
-				),
+				bindChoiceVersions(item, initialChoice(item, opts.earlierChoices?.[item.path])),
 			);
 		}
 	}
 
-	/** Files with text that exists nowhere else, so the dialog must not close on its own. */
-	get customTextPaths(): string[] {
-		return Array.from(this.resolutions).flatMap(([path, choice]) => (choice.kind === 'custom-text' ? [path] : []));
+	/** Text the user entered here or in an earlier dialog. It exists nowhere else. */
+	get enteredTexts(): Record<string, ConflictResolutionChoice> {
+		const all = { ...this.opts.earlierChoices, ...Object.fromEntries(this.resolutions) };
+		return Object.fromEntries(Object.entries(all).filter(([, choice]) => isEnteredText(choice)));
 	}
 
-	/** The conflict is gone, so nothing can be applied any more. The text stays there to be copied. */
+	/** The entered text was not used, and nothing can be applied any more. It stays there to be copied. */
 	showSettled(paths: string[]): void {
 		if (!this.isSettled && !this.isClosed) {
 			this.isSettled = true;
@@ -99,9 +121,11 @@ export class ConflictModal extends Modal {
 			header.createSpan({ cls: 'gitweave-op-path', text: item.path });
 
 			const controls = header.createDiv({ cls: 'gitweave-conflict-actions' });
-			const isNonEditable = item.isBinary || !item.localExists || !item.remoteExists;
+			const canEdit = isEditable(item);
+			const initial = this.resolutions.get(item.path);
+			const keptText = isEnteredText(initial) ? initial.text : null;
 
-			if (isNonEditable) {
+			if (!canEdit) {
 				const reasonKey = !item.localExists
 					? 'conflictLocalDeleted'
 					: !item.remoteExists
@@ -113,98 +137,94 @@ export class ConflictModal extends Modal {
 					// The planner knows more, for example that an unedited note is kept because of private blocks.
 					text: bothExist ? translate(locale, reasonKey) : (item.reason ?? translate(locale, reasonKey)),
 				});
-				const statusEl = card.createDiv({
-					cls: 'gitweave-op-reason',
-					text: translate(locale, selectionStatusKey(item, 'local')),
-					attr: { role: 'status' },
-				});
-
-				const localBtn = controls.createEl('button', { text: translate(locale, 'conflictUseLocal') });
-				const remoteBtn = controls.createEl('button', { text: translate(locale, 'conflictUseRemote') });
-				interactiveButtons.push(localBtn, remoteBtn);
-				markSelected([localBtn, remoteBtn], localBtn);
-
-				localBtn.addEventListener('click', () => {
-					this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'use-local' }));
-					markSelected([localBtn, remoteBtn], localBtn);
-					statusEl.setText(translate(locale, selectionStatusKey(item, 'local')));
-				});
-
-				remoteBtn.addEventListener('click', () => {
-					this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'use-remote' }));
-					markSelected([localBtn, remoteBtn], remoteBtn);
-					statusEl.setText(translate(locale, selectionStatusKey(item, 'remote')));
-				});
-
-				if (!item.isBinary) {
-					const previewText = item.localExists ? item.localText : item.remoteText;
-					const preview = card.createEl('textarea', {
-						cls: 'gitweave-conflict-editor',
-						attr: { rows: '6', readonly: 'true', 'aria-label': item.path },
-					});
-					preview.value = previewText;
-				}
-				continue;
 			}
+			const statusEl = card.createDiv({ cls: 'gitweave-op-reason', attr: { role: 'status' } });
+			// A binary file has nothing to show, except text that was entered before the file became binary.
+			const editor =
+				item.isBinary && keptText === null
+					? null
+					: card.createEl('textarea', {
+							cls: 'gitweave-conflict-editor',
+							attr: { rows: canEdit ? '10' : '6', 'aria-label': item.path, ...(canEdit ? {} : { readonly: 'true' }) },
+						});
 
-			const initial = this.resolutions.get(item.path);
-			const keptText = initial?.kind === 'custom-text' ? initial.text : null;
-			const statusEl = card.createDiv({
-				cls: 'gitweave-op-reason',
-				text: translate(locale, keptText === null ? 'conflictSelectedLocal' : 'conflictSelectedKept'),
-				attr: { role: 'status' },
-			});
-			const textarea = card.createEl('textarea', {
-				cls: 'gitweave-conflict-editor',
-				attr: { rows: '10', 'aria-label': item.path },
-			});
-			textarea.value = keptText ?? item.localText;
-			interactiveEditors.push(textarea);
-
-			const localBtn = controls.createEl('button', { text: translate(locale, 'conflictUseLocal') });
-			localBtn.addEventListener('click', () => {
-				textarea.value = item.localText;
-				this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'use-local' }));
-				showSelection(localBtn, 'conflictSelectedLocal');
-			});
-
-			const remoteBtn = controls.createEl('button', { text: translate(locale, 'conflictUseRemote') });
-			remoteBtn.addEventListener('click', () => {
-				textarea.value = item.remoteText;
-				this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'use-remote' }));
-				showSelection(remoteBtn, 'conflictSelectedRemote');
-			});
-
-			const bothBtn = controls.createEl('button', { text: translate(locale, 'conflictKeepBoth') });
-			bothBtn.addEventListener('click', () => {
-				const combined = `${item.localText}\n\n${item.remoteText}`;
-				textarea.value = combined;
-				this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'custom-text', text: combined }));
-				showSelection(bothBtn, 'conflictSelectedBoth');
-			});
-			textarea.addEventListener('input', () => {
-				// Text that matches a version again is that version, not an edit worth keeping.
-				if (textarea.value === item.localText) {
-					this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'use-local' }));
-					showSelection(localBtn, 'conflictSelectedLocal');
-				} else if (textarea.value === item.remoteText) {
-					this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'use-remote' }));
-					showSelection(remoteBtn, 'conflictSelectedRemote');
-				} else {
-					this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'custom-text', text: textarea.value }));
-					showSelection(null, 'conflictSelectedEdited');
-				}
-			});
+			const options: { text: string; select: () => void }[] = [];
+			const buttons: HTMLButtonElement[] = [];
 			const showSelection = (selected: HTMLButtonElement | null, status: TranslationKey): void => {
-				markSelected([localBtn, remoteBtn, bothBtn], selected);
+				for (const button of buttons) {
+					button.toggleClass('is-selected', button === selected);
+					button.setAttribute('aria-pressed', String(button === selected));
+				}
 				const text = translate(locale, status);
 				// Screen readers announce every change here, so do not repeat it for each typed letter.
 				if (statusEl.textContent !== text) {
 					statusEl.setText(text);
 				}
 			};
-			interactiveButtons.push(localBtn, remoteBtn, bothBtn);
-			markSelected([localBtn, remoteBtn, bothBtn], keptText === null ? localBtn : null);
+			const addOption = (
+				label: TranslationKey,
+				status: TranslationKey,
+				choice: ConflictResolutionChoice,
+				text: string,
+			): (() => void) => {
+				const button = controls.createEl('button', { text: translate(locale, label) });
+				const select = (): void => {
+					this.resolutions.set(item.path, bindChoiceVersions(item, choice));
+					if (editor) {
+						editor.value = text;
+					}
+					showSelection(button, status);
+				};
+				button.addEventListener('click', select);
+				buttons.push(button);
+				options.push({ text: asFieldValue(text), select });
+				return select;
+			};
+			const localText = item.localExists ? item.localText : item.remoteText;
+			const remoteText = item.remoteExists ? item.remoteText : item.localText;
+			const selectLocal = addOption('conflictUseLocal', selectionStatusKey(item, 'local'), { kind: 'use-local' }, localText);
+			const selectRemote = addOption('conflictUseRemote', selectionStatusKey(item, 'remote'), { kind: 'use-remote' }, remoteText);
+			let selectInitial = initial?.kind === 'use-remote' ? selectRemote : selectLocal;
+			if (canEdit) {
+				const both = bothVersions(item);
+				const selectBoth = addOption('conflictKeepBoth', 'conflictSelectedBoth', both, both.text);
+				if (initial?.kind === 'custom-text') {
+					selectInitial = selectBoth;
+				}
+			}
+			if (keptText !== null) {
+				const choice: ConflictResolutionChoice = { kind: 'custom-text', text: keptText };
+				selectInitial = addOption('conflictUseEntered', 'conflictSelectedKept', choice, keptText);
+			}
+			selectInitial();
+			interactiveButtons.push(...buttons);
+			if (editor && canEdit) {
+				interactiveEditors.push(editor);
+				editor.addEventListener('input', () => {
+					// Text that matches a version again is that version, not an edit worth keeping.
+					const known = options.find((option) => option.text === editor.value);
+					if (known) {
+						known.select();
+						return;
+					}
+					this.resolutions.set(item.path, bindChoiceVersions(item, { kind: 'custom-text', text: editor.value }));
+					showSelection(null, 'conflictSelectedEdited');
+				});
+			}
+		}
+
+		// Files that an earlier round settled are not in conflict here, but their text is not applied yet either.
+		for (const [path, choice] of Object.entries(this.enteredTexts)) {
+			if (this.resolutions.has(path) || !isEnteredText(choice)) {
+				continue;
+			}
+			const card = contentEl.createDiv({ cls: 'gitweave-conflict-card' });
+			card.createSpan({ cls: 'gitweave-op-path', text: path });
+			card.createDiv({ cls: 'gitweave-op-reason', text: translate(locale, 'conflictSelectedEarlier') });
+			card.createEl('textarea', {
+				cls: 'gitweave-conflict-editor',
+				attr: { rows: '6', 'aria-label': path, readonly: 'true' },
+			}).value = choice.text;
 		}
 
 		const footer = contentEl.createDiv({ cls: 'gitweave-modal-footer' });
@@ -227,17 +247,24 @@ export class ConflictModal extends Modal {
 			refocusIfFree(busy, this.isSettled ? cancelBtn : applyBtn);
 		};
 		this.showSettledNotice = (paths) => {
-			contentEl.prepend(
-				contentEl.createDiv({
-					cls: 'gitweave-alert is-warning',
-					text: translate(locale, 'conflictSettled', { paths: paths.join(', ') }),
-					attr: { role: 'alert' },
-				}),
-			);
+			const { activeElement } = contentEl.ownerDocument;
+			const losesFocus = interactiveButtons.some((button) => button === activeElement);
 			for (const editor of interactiveEditors) {
 				editor.readOnly = true;
 			}
+			cancelBtn.setText(translate(locale, 'secretClose'));
 			setBusy(this.resolving);
+			// It stands next to the disabled button, and scrolls into view for someone typing further up.
+			const notice = contentEl.createDiv({
+				cls: 'gitweave-alert is-warning',
+				text: translate(locale, 'conflictSettled', { paths: paths.join(', ') }),
+				attr: { role: 'alert' },
+			});
+			contentEl.insertBefore(notice, footer);
+			notice.scrollIntoView({ block: 'nearest' });
+			if (losesFocus) {
+				cancelBtn.focus({ preventScroll: true });
+			}
 		};
 		applyBtn.addEventListener('click', () => {
 			if (this.resolving) {
@@ -251,7 +278,7 @@ export class ConflictModal extends Modal {
 			void this.opts
 				.onResolve(result)
 				.then((ok) => {
-					if (ok) {
+					if (ok && !this.isSettled) {
 						if (!this.isClosed) {
 							this.close();
 						}
