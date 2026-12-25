@@ -75,16 +75,20 @@ export class ShareNoteModal extends Modal {
 		contentEl.addClass('gitweave-modal');
 
 		const updatesPublicShare = updatingExisting && this.activeExistingIsPublic;
+		const [titleKey, noticeKey] = updatesPublicShare
+			? (['shareTitlePublic', 'sharePublicWarning'] as const)
+			: updatingExisting
+				? (['shareTitleUpdate', 'shareKeepsVisibility'] as const)
+				: (['shareTitle', 'shareUnlistedNotice'] as const);
 		contentEl.createEl('h2', {
 			cls: 'gitweave-modal-title',
-			text: translate(locale, updatesPublicShare ? 'shareTitlePublic' : 'shareTitle'),
+			text: translate(locale, titleKey),
 		});
 
-		contentEl.createDiv(
-			updatesPublicShare
-				? { cls: 'gitweave-alert is-danger', text: translate(locale, 'sharePublicWarning') }
-				: { cls: 'gitweave-muted', text: translate(locale, 'shareUnlistedNotice') },
-		);
+		contentEl.createDiv({
+			cls: updatesPublicShare ? 'gitweave-alert is-danger' : 'gitweave-muted',
+			text: translate(locale, noticeKey),
+		});
 
 		new Setting(contentEl).setName(translate(locale, 'shareAccount')).addDropdown((dd) => {
 			dd.selectEl.setAttribute('data-focus-key', 'share-account');
@@ -101,7 +105,7 @@ export class ShareNoteModal extends Modal {
 		new Setting(contentEl).setName(translate(locale, 'shareDescription')).addText((text) => {
 			text.inputEl.setAttribute('data-focus-key', 'share-description');
 			text.setValue(this.description).onChange((val) => {
-				this.description = val.trim();
+				this.description = val;
 			});
 		});
 
@@ -172,7 +176,7 @@ export class ShareNoteModal extends Modal {
 			void this.opts
 				.onShare({
 					accountId: submittedAccountId,
-					description: this.description,
+					description: this.description.trim(),
 					isPublic: submittedAsPublic,
 				})
 				.then((res) => {
@@ -180,7 +184,8 @@ export class ShareNoteModal extends Modal {
 					this.resultUrl = res.url;
 					this.activeExistingShareId = res.id;
 					this.activeExistingAccountId = submittedAccountId;
-					this.activeExistingIsPublic = res.updated ? this.activeExistingIsPublic : submittedAsPublic;
+					this.activeExistingIsPublic =
+						res.isPublic ?? (res.updated ? this.activeExistingIsPublic : submittedAsPublic);
 					this.isPublic = false;
 					new Notice(
 						translate(locale, res.updated ? 'shareDoneUpdated' : 'shareDoneCreated', {

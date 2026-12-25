@@ -211,35 +211,34 @@ export function decodeFallbackSecretScanText(relPath: string, bytes: Uint8Array)
 		}
 	}
 
-	let hasNulAtEven = false;
-	let hasNulAtOdd = false;
-	for (let i = 0; i < bytes.byteLength; i += 1) {
-		if (bytes[i] === 0) {
-			if ((i & 1) === 0) {
-				hasNulAtEven = true;
-			} else {
-				hasNulAtOdd = true;
-			}
-		}
-	}
-	if (!hasNulAtEven && !hasNulAtOdd) {
+	if (!bytes.includes(0)) {
 		return new TextDecoder('iso-8859-1', { fatal: false }).decode(bytes);
 	}
 
+	const isAsciiText = (b: number): boolean => (b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d;
+	const isExplicitText = isEnvFile || TEXT_LIKE_EXTENSIONS.has(ext);
 	const sampleLen = Math.min(bytes.byteLength, 1024);
-	let printable = 0;
-	for (let i = 0; i < sampleLen; i += 1) {
-		const b = bytes[i] ?? 0;
-		if ((b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d) {
-			printable += 1;
+	const isMostlyAscii = bytes.subarray(0, sampleLen).filter(isAsciiText).length / sampleLen >= 0.85;
+	if (!isMostlyAscii && (bytes.byteLength & 1) === 0) {
+		// UTF-16 text in Cyrillic, Greek or CJK has few ASCII characters, and CJK characters such as U+6700 look
+		// like ASCII in the wrong byte order. Spaces and line breaks tell the two apart.
+		const little = { ascii: 0, blank: 0 };
+		const big = { ascii: 0, blank: 0 };
+		for (let i = 0; i < bytes.byteLength; i += 2) {
+			const [first, second] = [bytes[i] ?? 0, bytes[i + 1] ?? 0];
+			const [order, char] = second === 0 ? [little, first] : [big, second];
+			if ((first === 0 || second === 0) && isAsciiText(char)) {
+				order.ascii += 1;
+				order.blank += char <= 0x20 ? 1 : 0;
+			}
+		}
+		const isLittle = little.blank === big.blank ? little.ascii >= big.ascii : little.blank > big.blank;
+		const { ascii } = isLittle ? little : big;
+		if (ascii > 0 && (isExplicitText || ascii / (bytes.byteLength / 2) >= 0.02)) {
+			return new TextDecoder(isLittle ? 'utf-16le' : 'utf-16be', { fatal: false }).decode(bytes);
 		}
 	}
-	const isMostlyAscii = printable / sampleLen >= 0.85;
-	// UTF-16 text in Cyrillic, Greek or CJK has few ASCII characters, but their zero bytes are all on one side.
-	if (!isMostlyAscii && (bytes.byteLength & 1) === 0 && hasNulAtEven !== hasNulAtOdd) {
-		return new TextDecoder(hasNulAtOdd ? 'utf-16le' : 'utf-16be', { fatal: false }).decode(bytes);
-	}
-	if (!isMostlyAscii && !isEnvFile && !TEXT_LIKE_EXTENSIONS.has(ext)) {
+	if (!isMostlyAscii && !isExplicitText) {
 		return undefined;
 	}
 

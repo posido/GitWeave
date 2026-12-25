@@ -119,6 +119,16 @@ export const RECOVERY_ACTION_KEYS: Readonly<Record<JournalRecoveryAction['action
 	'restore-snapshot': 'recoveryRestored',
 };
 
+/** At most `limit` items: the first ones, then some spread evenly over the rest. */
+function pickSpread<T>(items: readonly T[], limit: number): T[] {
+	if (items.length <= limit) {
+		return [...items];
+	}
+	const head = Math.floor(limit / 2);
+	const step = (items.length - head) / (limit - head);
+	return items.filter((_, index) => index < head || Math.floor((index - head) % step) === 0).slice(0, limit);
+}
+
 /** A remote file that may show whether the passphrase is right. */
 interface PassphraseProbe {
 	path: string;
@@ -212,11 +222,18 @@ function syncUnchangedTrackedFiles(
 	trackedFiles: Record<string, TrackedFileState>,
 	operations: readonly PlannedOperation[],
 	localPrepared: Record<string, LocalPreparedFile>,
+	remoteFiles: DryRunContext['remoteByRelativePath'],
 	encryptionEnabled: boolean,
 	nowIso: string,
 ): boolean {
 	let changed = false;
 	for (const op of operations) {
+		if (op.kind === 'excluded-by-gate' && localPrepared[op.path] && !remoteFiles[op.path] && trackedFiles[op.path]) {
+			// The copy on the host is gone and the note stays. Once it is no longer excluded, it is a new note, not
+			// one that somebody deleted on the host.
+			delete trackedFiles[op.path];
+			changed = true;
+		}
 		if (op.kind !== 'unchanged') {
 			continue;
 		}
@@ -558,23 +575,14 @@ export class GitWeaveSyncEngine {
 		/** Whether the passphrase opens one of the files. Throws if it opens none, `false` if none is encrypted. */
 		const opensOneOf = async (files: readonly PassphraseProbe[], maxFailures: number): Promise<boolean> => {
 			// Do not read a whole repository of unencrypted files just to find an encrypted one.
-			const candidates = files.slice(0, mapping.direction === 'push-only' ? 50 : 500);
+			const candidates = pickSpread(files, mapping.direction === 'push-only' ? 50 : 500);
 			let failures = 0;
 			let firstFailure: Error | undefined;
 			for (const file of candidates) {
 				if (this.deps.isDisposed?.()) {
 					throw new Error('GitWeave sync aborted because the plugin instance was unloaded.');
 				}
-				let raw: Uint8Array;
-				try {
-					raw = await provider.readBlob(target.owner, target.repo, file.sha, file.fullRemotePath);
-				} catch (error) {
-					// Without an answer from the host, let the upload itself report the request limit.
-					if (error instanceof ForgeHttpError && error.isRateLimit) {
-						break;
-					}
-					throw error;
-				}
+				const raw = await provider.readBlob(target.owner, target.repo, file.sha, file.fullRemotePath);
 				if (!isEncryptedEnvelope(raw)) {
 					continue;
 				}
@@ -1216,36 +1224,48 @@ export class GitWeaveSyncEngine {
 			const prepared = localPrepared[path];
 			return (
 				mapping.direction !== 'push-only' &&
-				prepared !== undefined &&
+				prepared?.isReplaceable === true &&
 				isUntouchedSinceSync(prepared, targetState.files[path])
 			);
 		};
 		const willBeDeletedOnHost = (path: string): boolean => {
 			const tracked = targetState.files[path];
+			const remote = remoteSnapshots[path];
 			return (
 				mapping.direction !== 'pull-only' &&
 				tracked !== undefined &&
-				(mapping.direction === 'push-only' || tracked.remoteBlobSha === remoteSnapshots[path]?.sha)
+				remote !== undefined &&
+				unmatchedWithheldPaths.size === 0 &&
+				(!options.stagedPaths || options.stagedPaths.has(path)) &&
+				(mapping.direction === 'push-only' || tracked.remoteBlobSha === remote.sha)
 			);
 		};
 		const withholdClash = (localPath: string, remotePath: string): void => {
-			reportWithheld(localPath, 'planFolderClash', { localSha: localSnapshots[localPath]?.sha });
-			withholdLocal(localPath);
-			reportWithheld(remotePath, 'planFolderClash', { remoteSha: remoteSnapshots[remotePath]?.sha });
-			withheldPaths.add(remotePath);
-			delete remoteSnapshots[remotePath];
-			delete remoteByRelativePath[remotePath];
-		};
-		const localFilePaths = Object.keys(localPrepared);
-		const remoteFilePaths = Object.keys(remoteSnapshots);
-		for (const { file, below } of findFolderClashes(localFilePaths, remoteFilePaths)) {
-			if (!willBeTrashedHere(file) && !willBeDeletedOnHost(below)) {
-				withholdClash(file, below);
+			if (localPrepared[localPath]) {
+				reportWithheld(localPath, 'planFolderClash', { localSha: localSnapshots[localPath]?.sha });
+				withholdLocal(localPath);
 			}
-		}
-		for (const { file, below } of findFolderClashes(remoteFilePaths, localFilePaths)) {
-			if (!willBeDeletedOnHost(file) && !willBeTrashedHere(below)) {
-				withholdClash(below, file);
+			const remote = remoteSnapshots[remotePath];
+			if (remote) {
+				reportWithheld(remotePath, 'planFolderClash', { remoteSha: remote.sha });
+				withheldPaths.add(remotePath);
+				delete remoteSnapshots[remotePath];
+				delete remoteByRelativePath[remotePath];
+			}
+		};
+		// Files that are skipped for another reason, such as an ignore rule, are in the way just the same.
+		const allRemotePaths = remoteTree.entries.flatMap((entry) => stripPrefix(entry.path, target.remotePath) || []);
+		const folderClashes = [
+			...findFolderClashes(localPathsSeen, allRemotePaths).map(({ file, below }) => ({ local: file, remote: below })),
+			...findFolderClashes(allRemotePaths, localPathsSeen).map(({ file, below }) => ({ local: below, remote: file })),
+		];
+		// Withholding a new local file also holds deletions on the host, which can turn others into a clash.
+		for (let heldBefore = -1; heldBefore !== unmatchedWithheldPaths.size; ) {
+			heldBefore = unmatchedWithheldPaths.size;
+			for (const { local, remote } of folderClashes) {
+				if (!willBeTrashedHere(local) && !willBeDeletedOnHost(remote)) {
+					withholdClash(local, remote);
+				}
 			}
 		}
 
@@ -1850,6 +1870,7 @@ export class GitWeaveSyncEngine {
 					baselineFiles,
 					plan.operations,
 					ctx.localPrepared,
+					ctx.remoteByRelativePath,
 					mapping.encryption.enabled,
 					nowIso,
 				);
@@ -2019,11 +2040,15 @@ export class GitWeaveSyncEngine {
 					draftEntry.resolvedBaseRemoteSha === (remoteInfo?.sha ?? '__deleted__')
 				) {
 					// Already resolved on the open draft branch against this exact base-branch revision.
+					const mayUpload =
+						mapping.direction !== 'pull-only' &&
+						(localFile.textContent === undefined ||
+							evaluatePrivacyGate(op.path, localFile.textContent, mapping.privacyGate).allowed);
 					resolvedActions.set(op.path, {
 						kind: 'write-bytes',
 						localBytes: localFile.rawBytes,
-						pushBytes: mapping.direction === 'pull-only' ? null : localFile.outboundBytes,
-						pushPlainSha: mapping.direction === 'pull-only' ? null : localFile.outboundSha,
+						pushBytes: mayUpload ? localFile.outboundBytes : null,
+						pushPlainSha: mayUpload ? localFile.outboundSha : null,
 					});
 					continue;
 				}
@@ -2031,7 +2056,7 @@ export class GitWeaveSyncEngine {
 					if (userChoice.kind === 'use-local') {
 						if (!localFile) {
 							resolvedActions.set(op.path, { kind: 'delete-both' });
-						} else if (isBinary || localFile.textContent === undefined) {
+						} else if (localFile.textContent === undefined) {
 							const out = omitRedundantDirectPush({
 								pushBytes: mapping.direction === 'pull-only' ? null : localFile.outboundBytes,
 								pushPlainSha: mapping.direction === 'pull-only' ? null : localFile.outboundSha,
@@ -2152,7 +2177,12 @@ export class GitWeaveSyncEngine {
 					} catch (error) {
 						// Only a version the host no longer has is really gone. Anything else may work on a retry,
 						// which is better than asking the user about a note that would merge cleanly.
-						if (!(error instanceof ForgeHttpError) || error.status !== 404) {
+						const isGone =
+							error instanceof ForgeHttpError &&
+							(error.status === 404 ||
+								// Forgejo and Gitea answer 400 for a blob they do not have.
+								(provider.kind === 'forgejo' && error.status === 400));
+						if (!isGone) {
 							throw error;
 						}
 					}
@@ -2381,6 +2411,7 @@ export class GitWeaveSyncEngine {
 				nextTrackedFiles,
 				plan.operations,
 				ctx.localPrepared,
+				ctx.remoteByRelativePath,
 				mapping.encryption.enabled,
 				nowIso,
 			);
@@ -3121,6 +3152,7 @@ export class GitWeaveSyncEngine {
 					lastSyncedAt: targetStateBefore?.lastSyncedAt ?? null,
 					lastError: null,
 					files: targetStateBefore?.files ?? {},
+					localFolder: mapping.localFolder,
 				};
 				const persistedOwnShas = Array.from(
 					new Set([...(existingTargetForOwn.ownCommitShas ?? []), newCommitSha]),
@@ -3790,6 +3822,7 @@ export class GitWeaveSyncEngine {
 				lastSyncedAt: null,
 				lastError: null,
 				files: {},
+				localFolder: mapping.localFolder,
 			};
 			await this.deps.savePersistedData({
 				...latestData,

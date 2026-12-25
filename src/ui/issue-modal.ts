@@ -104,7 +104,7 @@ export class CreateIssueModal extends Modal {
 		new Setting(contentEl).setName(translate(locale, 'issueTitleField')).addText((text) => {
 			text.inputEl.setAttribute('data-focus-key', 'issue-title');
 			text.setValue(this.title).onChange((val) => {
-				this.title = val.trim();
+				this.title = val;
 				updateCreateBtnState();
 			});
 		});
@@ -169,7 +169,7 @@ export class CreateIssueModal extends Modal {
 				.onCreate({
 					mappingId: this.mappingId,
 					targetId: this.targetId,
-					title: this.title,
+					title: this.title.trim(),
 					body: this.body,
 					labels,
 				})

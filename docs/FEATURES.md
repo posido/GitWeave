@@ -36,7 +36,7 @@ GitWeave batches creates, updates, renames, and deletes into one remote commit p
 - GitLab uses the Commits API with multi-action batches including native `move` actions.
 - Forgejo and Gitea use the batch contents endpoint. Servers older than 1.20 do not have it and get one commit per file instead.
 
-GitWeave does not sync symbolic links, submodules, or files stored with Git LFS. It lists them in Source Control and leaves both sides unchanged.
+GitWeave does not sync symbolic links, submodules, or files stored with Git LFS, and leaves both sides unchanged. Source Control lists skipped LFS files, and local files that lie where the repository has a link.
 
 Matching blob SHA-1 hashes detect local and remote file renames instead of losing history through delete-and-create pairs. Encrypted mappings upload a renamed file as a delete and a create, because the path is part of the encryption.
 

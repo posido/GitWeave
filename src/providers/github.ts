@@ -165,6 +165,7 @@ interface GitHubCompareResponse {
 interface GitHubGistResponse {
 	id: string;
 	html_url: string;
+	public?: boolean;
 }
 
 interface GitHubIssueResponse {
@@ -1037,6 +1038,7 @@ export class GitHubProvider implements GitForgeProvider {
 					id: updated.json.id,
 					url: updated.json.html_url,
 					updated: true,
+					isPublic: updated.json.public,
 				};
 			}
 		}

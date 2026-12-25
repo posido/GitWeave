@@ -116,7 +116,7 @@ export function escapeInlineMarkdownText(input: string): string {
 		.replace(/<!--\s*\/?gitweave:/gi, '&lt;!-- gitweave:')
 		.replace(/([\\`*_~#[\]<>|])/g, '\\$1')
 		.replace(/\$(?=[$=])/g, '\\$')
-		.replace(/%{2,}/g, (run) => run.replace(/%/g, '\\%'))
+		.replace(/%{2,}/g, (run) => '\\%'.repeat(run.length))
 		.trim();
 }
 
@@ -1062,7 +1062,7 @@ export interface CommonMarkStepperState {
 	 */
 	trackHtmlAndFootnotes?: boolean;
 	/** Open raw HTML block. `end` is `null` when the block ends at the next blank line. */
-	htmlBlock?: { end: RegExp | null; containerDepth: number } | null;
+	htmlBlock?: { end: HtmlBlockEnd | null; containerDepth: number } | null;
 }
 
 const HTML_BLOCK_TAGS =
@@ -1074,25 +1074,29 @@ const HTML_SINGLE_TAG_LINE = new RegExp(
 );
 const FOOTNOTE_DEFINITION = /^\[\^[^\]\s]+\]:/;
 
+const HTML_RAW_TAG_END = /<\/(?:script|pre|style|textarea)>/i;
+/** Whether a line ends the raw HTML block it belongs to. This only finds block limits, tags are removed elsewhere. */
+type HtmlBlockEnd = (line: string) => boolean;
+
 /** CommonMark §4.6: how the raw HTML block that starts on this line ends, or `undefined` if none starts. */
-function findHtmlBlockEnd(rest: string, canBeSingleTag: boolean): RegExp | null | undefined {
+function findHtmlBlockEnd(rest: string, canBeSingleTag: boolean): HtmlBlockEnd | null | undefined {
 	if (!rest.startsWith('<')) {
 		return undefined;
 	}
 	if (/^<(?:script|pre|style|textarea)(?:[ \t>]|$)/i.test(rest)) {
-		return /<\/(?:script|pre|style|textarea)>/i;
+		return (line) => HTML_RAW_TAG_END.test(line);
 	}
 	if (rest.startsWith('<!--')) {
-		return /-->/;
+		return (line) => line.includes('-->');
 	}
 	if (rest.startsWith('<?')) {
-		return /\?>/;
+		return (line) => line.includes('?>');
 	}
 	if (rest.startsWith('<![CDATA[')) {
-		return /\]\]>/;
+		return (line) => line.includes(']]>');
 	}
 	if (/^<![A-Za-z]/.test(rest)) {
-		return />/;
+		return (line) => line.includes('>');
 	}
 	if (HTML_BLOCK_TAG_START.test(rest) || (canBeSingleTag && HTML_SINGLE_TAG_LINE.test(rest))) {
 		return null;
@@ -1454,7 +1458,7 @@ export function stepCommonMarkLine(
 	if (state.htmlBlock) {
 		const isBlank = isRestBlankAscii(currentLine, cursor.pos);
 		const { end } = state.htmlBlock;
-		if (end === null ? isBlank : end.test(currentLine.slice(cursor.pos))) {
+		if (end === null ? isBlank : end(currentLine.slice(cursor.pos))) {
 			state.htmlBlock = null;
 		}
 		return isBlank ? 'blank' : 'html';
@@ -1560,7 +1564,7 @@ export function stepCommonMarkLine(
 	if (state.trackHtmlAndFootnotes && bodyWs.cols <= 3) {
 		const end = findHtmlBlockEnd(bodyRest, !state.inParagraph);
 		if (end !== undefined) {
-			if (end === null || !end.test(bodyRest)) {
+			if (end === null || !end(bodyRest)) {
 				state.htmlBlock = { end, containerDepth: containers.length };
 			}
 			state.inParagraph = false;
@@ -1682,7 +1686,7 @@ export function sanitizeUntrustedRemoteMarkdown(markdown: string): string {
 		.replace(/<%/g, '&lt;%')
 		.replace(/%>/g, '%&gt;')
 		.replace(/<!--\s*\/?gitweave:/gi, '&lt;!-- gitweave:')
-		.replace(/%{2,}/g, (run) => run.replace(/%/g, '\\%'));
+		.replace(/%{2,}/g, (run) => '\\%'.repeat(run.length));
 	const preSanitized = sanitizeRawHtmlTags(preNormalized, false).replace(/(`[\s>]*)(\$=|=(?!=))/g, '$1\\$2');
 
 	// Phase A: statefully track container depth across lines and unconditionally neutralize
@@ -1740,7 +1744,7 @@ export function sanitizeUntrustedRemoteMarkdown(markdown: string): string {
 			.replace(/<%/g, '&lt;%')
 			.replace(/%>/g, '%&gt;')
 			.replace(/<!--\s*\/?gitweave:/gi, '&lt;!-- gitweave:')
-			.replace(/%{2,}/g, (run) => run.replace(/%/g, '\\%')),
+			.replace(/%{2,}/g, (run) => '\\%'.repeat(run.length)),
 		true,
 	)
 		.replace(/(`[\s>]*)(\$=|=(?!=))/g, '$1\\$2')

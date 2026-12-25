@@ -74,12 +74,13 @@ function encodeRepoSegment(raw: string, fallback: string): string {
 	if (encoded === '.' || encoded === '..') {
 		return encoded.replace(/\./g, '_x2ez');
 	}
-	// Obsidian does not show folders with a leading dot, and Windows drops a trailing one.
-	return encoded.replace(/^\./, '_x2ez').replace(/\.$/, '_x2ez') || fallback;
+	return encoded.replace(/\.$/, '_x2ez') || fallback;
 }
 
 export function buildIssueRepoFolder(localFolder: string, owner: string, repo: string): string {
-	const repoDir = `${encodeRepoSegment(owner, 'owner')}__${encodeRepoSegment(repo, 'repo')}`;
+	// Obsidian does not show folders with a leading dot.
+	const ownerDir = encodeRepoSegment(owner, 'owner').replace(/^\./, '_x2ez');
+	const repoDir = `${ownerDir}__${encodeRepoSegment(repo, 'repo')}`;
 	return joinPosixPath(localFolder, `${ISSUES_SUBFOLDER}/${repoDir}`);
 }
 
@@ -191,7 +192,12 @@ export function mergeIssueNotePreservingUserContent(
 		}
 	}
 
-	const managedBlock = buildManagedBodyBlock(issue, locale);
+	// Keep a placeholder in the other language, so devices with different languages do not rewrite each other.
+	const noteLocale =
+		(['en', 'de'] as const).find((language) =>
+			existingMarkdown.includes(`_${translate(language, 'issueNoDescription')}_`),
+		) ?? locale;
+	const managedBlock = buildManagedBodyBlock(issue, noteLocale);
 	const endIdx = body.indexOf(ISSUE_END_MARKER);
 	const startIdx = endIdx !== -1 ? body.lastIndexOf(ISSUE_START_MARKER, endIdx) : -1;
 
@@ -433,10 +439,21 @@ export async function syncRepositoryIssues(params: {
 		...unlistedOpenNotes.slice(0, firstChecked),
 	].slice(0, MAX_ISSUES_PER_SYNC);
 	const missingIssuePaths: string[] = [];
+	let repoFullName: string | undefined;
+	/** Hosts answer for a moved issue with the one in its new repository, which can even have the same number. */
+	const isIssueOfTarget = async (issue: RemoteIssue | null, issueNumber: number): Promise<boolean> => {
+		if (issue?.number !== issueNumber) {
+			return false;
+		}
+		// Not the name in the mapping: the repository may have been renamed.
+		repoFullName ??= (await params.provider.getRepositoryInfo(params.target.owner, params.target.repo)).fullName;
+		ensureNotDisposed();
+		return issue.url.toLowerCase().includes(`/${repoFullName.toLowerCase()}/`);
+	};
 	for (const [issueNumber, note] of checkedNotes) {
 		const issue = await params.provider.getIssue(params.target.owner, params.target.repo, issueNumber);
 		ensureNotDisposed();
-		if (issue?.number === issueNumber) {
+		if (issue && (await isIssueOfTarget(issue, issueNumber))) {
 			remoteIssues.push(issue);
 		} else {
 			missingIssuePaths.push(note.path);
@@ -567,7 +584,7 @@ export async function syncRepositoryIssues(params: {
 				// A host can forward the request for a moved issue, which would change an issue of another repository.
 				const current = await params.provider.getIssue(params.target.owner, params.target.repo, issueNumber);
 				ensureNotDisposed();
-				if (current?.number !== issueNumber) {
+				if (!(await isIssueOfTarget(current, issueNumber))) {
 					missingIssuePaths.push(local.path);
 					continue;
 				}

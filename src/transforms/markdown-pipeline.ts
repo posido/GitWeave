@@ -1093,14 +1093,28 @@ function rewriteParagraphOutbound(
 	return out;
 }
 
-/** Position after the line with the closing `$$`, or -1 if there is none or text follows it. */
-function findDisplayMathEnd(body: string, from: number): number {
-	const close = body.indexOf('$$', from);
-	if (close === -1) {
-		return -1;
+/** The formula that a line with only `$$` opens in this block and that ends in a later one, if there is one. */
+function findOpenFormula(body: string, start: number, end: number): { start: number; end: number } | null {
+	let opened = -1;
+	let contentStart = end;
+	for (let pos = start; pos < end; ) {
+		const nl = body.indexOf('\n', pos);
+		const next = nl === -1 ? body.length : nl + 1;
+		if (body.slice(pos, next).trim() === '$$') {
+			opened = opened === -1 ? pos : -1;
+			contentStart = next;
+		}
+		pos = next;
+	}
+	const close = opened === -1 ? -1 : body.indexOf('$$', contentStart);
+	if (close < end) {
+		return null;
 	}
 	const nl = body.indexOf('\n', close);
-	return body.slice(close + 2, nl === -1 ? body.length : nl).trim() === '' ? (nl === -1 ? body.length : nl + 1) : -1;
+	const lineEnd = nl === -1 ? body.length : nl;
+	return body.slice(close + 2, lineEnd).trim() === ''
+		? { start: opened, end: Math.min(lineEnd + 1, body.length) }
+		: null;
 }
 
 function transformBodyOutsideFences(
@@ -1134,24 +1148,19 @@ function transformBodyOutsideFences(
 			continue;
 		}
 
-		// Blank lines end a paragraph, but not a formula that was opened by a line with only `$$`.
-		const mathEnd = line.trim() === '$$' ? findDisplayMathEnd(body, nextPos) : -1;
-		if (mathEnd !== -1) {
-			chunks.push(body.slice(i, mathEnd));
-			for (let pos = nextPos; pos < mathEnd; ) {
-				const mNl = body.indexOf('\n', pos);
-				const mEnd = mNl === -1 ? mathEnd : mNl;
-				stepCommonMarkLine(state, body.slice(pos, mEnd));
-				pos = mEnd + 1;
-			}
-			i = mathEnd;
-			continue;
-		}
-
 		// Clone once per block in O(1) and step mutably to find scopeEnd in O(L).
 		const probe = cloneCommonMarkStepperState(state);
-		const scopeEnd = findInlineBlockScopeEnd(body, i, kind, probe);
-		chunks.push(transformBlock(body, i, scopeEnd, firstLineOpenedQuote));
+		let scopeEnd = findInlineBlockScopeEnd(body, i, kind, probe);
+		// Blank lines end a paragraph, but not a formula that was opened by a line with only `$$`.
+		const formula = findOpenFormula(body, i, scopeEnd);
+		const textEnd = formula?.start ?? scopeEnd;
+		if (textEnd > i) {
+			chunks.push(transformBlock(body, i, textEnd, firstLineOpenedQuote));
+		}
+		if (formula) {
+			chunks.push(body.slice(formula.start, formula.end));
+			scopeEnd = formula.end;
+		}
 
 		// Advance `state` across remaining lines in `(nextPos, scopeEnd)` with zero clones.
 		let replayPos = nextPos;

@@ -194,6 +194,8 @@ export const de: Record<TranslationKey, string> = {
 
 	shareTitle: 'Notiz als privaten Gist oder Snippet teilen',
 	shareTitlePublic: 'Öffentlichen Gist oder Snippet aktualisieren',
+	shareTitleUpdate: 'Geteilten Gist oder Snippet aktualisieren',
+	shareKeepsVisibility: 'Die Sichtbarkeit dieser Freigabe bleibt, wie sie ist. Hast du sie auf dem Host öffentlich gemacht, ist auch der neue Text öffentlich.',
 	shareAccount: 'Git-Konto',
 	shareDescription: 'Beschreibung',
 	sharePublicToggle: 'Gist oder Snippet öffentlich teilen',
@@ -312,7 +314,7 @@ export const de: Record<TranslationKey, string> = {
 	planMissingFolder: 'Der zugeordnete Ordner fehlt, obwohl bereits Dateien synchronisiert wurden. Abgebrochen, damit auf dem Host nichts gelöscht wird.',
 	planUnsafePath: 'Unsicherer relativer Pfad abgelehnt: "{{path}}".',
 	planRemoteCopyRemains: '{{reason}}. Achtung: Diese Notiz liegt auch im Remote-Repository (und in der Git-Historie). Falls du sie früher hochgeladen hast, lösche sie dort.',
-	planDraftCopyRemains: '{{reason}}. Achtung: Eine frühere Version liegt noch im Entwurfs-Branch "{{branch}}". Lösche sie dort, bevor du den Pull Request zusammenführst.',
+	planDraftCopyRemains: '{{reason}}. Achtung: Eine frühere Version liegt noch im Arbeits-Branch "{{branch}}". Lösche sie dort, bevor du den Pull Request zusammenführst.',
 	planGateRemoteChanged: '{{reason}}, deshalb wird sie nicht hochgeladen. Auf dem Host wurde sie geändert, und diese Änderungen werden hier übernommen.',
 	planGateDefault: 'Vom Datenschutz-Filter ausgeschlossen',
 	planGateNotUtf8: 'Die Markdown-Datei ist kein gültiger UTF-8-Text (oder enthält NUL-Bytes) und kann nicht auf private Inhalte geprüft werden.',

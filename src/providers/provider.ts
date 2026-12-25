@@ -35,6 +35,8 @@ export interface NoteShareResult {
 	id: string;
 	url: string;
 	updated: boolean;
+	/** Visibility on the host, if the host reported it. */
+	isPublic?: boolean;
 }
 
 export interface RemoteTreeEntry {

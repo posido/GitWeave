@@ -359,6 +359,7 @@ export class SourceControlView extends ItemView {
 				value: item.id,
 				text: item.enabled ? item.label : `${item.label} (${translate(locale, 'statusPaused')})`,
 			});
+			opt.disabled = item.targets.length === 0;
 			if (item.id === mapping.id) {
 				opt.selected = true;
 			}

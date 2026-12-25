@@ -160,11 +160,27 @@ export function withOriginalLines<T extends { line: number }>(
 		return [...findings];
 	}
 	const originalLines = original.split(/\r?\n/);
+	// Private blocks were not scanned, so an equal line inside one is not the finding.
+	let blockEnd = '';
+	const isPrivate = originalLines.map((line) => {
+		if (blockEnd) {
+			blockEnd = line.includes(blockEnd) ? '' : blockEnd;
+			return true;
+		}
+		const start = /%%private\b|<!--\s*gitweave:private\s*-->/.exec(line);
+		if (start) {
+			const end = start[0].startsWith('%') ? '%%' : '/gitweave:private';
+			blockEnd = line.includes(end, start.index + start[0].length) ? '' : end;
+		}
+		return start !== null && blockEnd !== '';
+	});
 	const lineNumbers: number[] = [];
 	let next = 0;
 	let changedLines = 0;
 	for (const line of scanned.split(/\r?\n/)) {
-		const found = originalLines.indexOf(line, next);
+		const isMatch = (candidate: string, index: number): boolean => index >= next && candidate === line;
+		const visible = originalLines.findIndex((candidate, index) => isMatch(candidate, index) && !isPrivate[index]);
+		const found = visible === -1 ? originalLines.findIndex(isMatch) : visible;
 		if (found === -1) {
 			// A line that was only partly removed or rewritten: count on from the last known one.
 			lineNumbers.push(Math.min(next + changedLines + 1, originalLines.length));

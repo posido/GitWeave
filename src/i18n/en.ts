@@ -192,6 +192,8 @@ export const en = {
 
 	shareTitle: 'Share note as private gist or snippet',
 	shareTitlePublic: 'Update public gist or snippet',
+	shareTitleUpdate: 'Update shared gist or snippet',
+	shareKeepsVisibility: 'The update keeps the visibility of this share. If you made it public on the host, the new text is public too.',
 	shareAccount: 'Forge account',
 	shareDescription: 'Share description',
 	sharePublicToggle: 'Make gist or snippet public',

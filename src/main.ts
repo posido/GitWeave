@@ -62,6 +62,7 @@ import {
 } from './util/settings-healer';
 
 const DEVICE_ID_KEY = 'gitweave-device-id';
+const REMINDER_INTERVAL_MS = 10 * 60 * 1000;
 
 export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPluginHost, SourceControlHost {
 	private persisted: GitWeavePersistedData = createDefaultPersistedData();
@@ -93,7 +94,9 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	/** Targets whose last sync failed or waits for the user, so that a later success elsewhere does not hide them. */
 	private readonly targetProblems = new Map<string, 'error' | 'action-needed'>();
 	/** What a target last asked the user, so scheduled syncs do not keep opening the same dialog. */
-	private readonly askedAutomatically = new Map<string, string>();
+	private readonly askedAutomatically = new Map<string, { question: string; remindedAt: number }>();
+	/** Whether the status bar shows a problem of a target, not of a recovery. */
+	private showsTargetProblem = false;
 
 	async onload(): Promise<void> {
 		const rawData: unknown = await this.loadData();
@@ -1007,6 +1010,10 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				}
 				const candidatePersisted: GitWeavePersistedData = { ...this.persisted, targetStates };
 				await this.saveData(candidatePersisted);
+				if (this.isUnloaded) {
+					// The next plugin instance may have read the settings before this save, so let it start over.
+					return;
+				}
 				this.persisted = candidatePersisted;
 				secretStorage.setSecret(secretKeyId, passphrase);
 				secretStorage.setSecret(waitingPassphraseId(secretKeyId), '');
@@ -1652,6 +1659,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				if (requireEnabled && !livePair.mapping.enabled) {
 					return { result: null, pausedLabel: livePair.mapping.label, missingTarget: false };
 				}
+				this.showsTargetProblem = false;
 				this.updateStatusBar('syncing');
 				const syncResult = await this.engine.executeSync(livePair.mapping, livePair.target, options);
 				return { result: syncResult, pausedLabel: null as string | null, missingTarget: false };
@@ -1684,12 +1692,13 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				]);
 				if (
 					trigger === 'auto' &&
-					(this.activeTargetModals.has(target.id) || this.askedAutomatically.get(target.id) === question)
+					(this.activeTargetModals.has(target.id) || this.askedAutomatically.get(target.id)?.question === question)
 				) {
 					this.showTargetResult(target.id, 'action-needed');
+					this.remindWithoutStatusBar(target.id, `${mapping.label}: ${result.message}`);
 					return false;
 				}
-				this.askedAutomatically.set(target.id, question);
+				this.askedAutomatically.set(target.id, { question, remindedAt: Date.now() });
 			}
 
 			if (result.status === 'blocked-secret') {
@@ -1889,25 +1898,47 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	}
 
 	/** Forgets problems of paused and removed targets, because no later sync would clear them. */
-	private forgetInactiveProblems(exceptTargetId?: string): void {
-		const activeTargetIds = new Set(
-			this.settings.mappings.filter((m) => m.enabled).flatMap((m) => m.targets.map((t) => t.id)),
+	private forgetInactiveProblems(exceptPausedTargetId?: string): void {
+		const syncedTargetIds = new Set(
+			this.settings.mappings.flatMap((m) =>
+				m.targets.filter((t) => m.enabled || t.id === exceptPausedTargetId).map((t) => t.id),
+			),
 		);
 		for (const id of Array.from(this.targetProblems.keys())) {
-			if (id !== exceptTargetId && !activeTargetIds.has(id)) {
+			if (!syncedTargetIds.has(id)) {
 				this.targetProblems.delete(id);
 			}
 		}
 	}
 
+	/** Mobile has no status bar, so a mapping that waits for an answer says so now and then. */
+	private remindWithoutStatusBar(targetId: string, message: string): void {
+		const asked = this.askedAutomatically.get(targetId);
+		if (!this.statusBar && asked && Date.now() - asked.remindedAt >= REMINDER_INTERVAL_MS) {
+			this.askedAutomatically.set(targetId, { ...asked, remindedAt: Date.now() });
+			this.notify('warn', message);
+		}
+	}
+
 	/** Shows the last status again after the settings changed. */
 	private refreshStatusBar(): void {
-		const hadProblems = this.targetProblems.size > 0;
 		this.forgetInactiveProblems();
-		if (hadProblems && this.targetProblems.size === 0 && this.runningSyncs === 0) {
-			this.updateStatusBar('ready');
+		if (this.showsTargetProblem) {
+			this.showTargetProblems('ready');
 		} else {
 			this.updateStatusBar(this.lastStatusState, this.lastStatusDetail);
+		}
+	}
+
+	private showTargetProblems(otherwise: 'ready' | 'synced'): void {
+		const problems = Array.from(this.targetProblems.values());
+		this.showsTargetProblem = problems.length > 0;
+		if (problems.length > 0) {
+			this.updateStatusBar(problems.includes('error') ? 'error' : 'action-needed');
+		} else if (otherwise === 'synced') {
+			this.updateStatusBar('synced', formatLocalTime(new Date(), this.settings.locale));
+		} else {
+			this.updateStatusBar('ready');
 		}
 	}
 
@@ -1919,12 +1950,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			this.targetProblems.set(targetId, result);
 		}
 		this.forgetInactiveProblems(targetId);
-		const problems = Array.from(this.targetProblems.values());
-		if (problems.length === 0) {
-			this.updateStatusBar('synced', formatLocalTime(new Date(), this.settings.locale));
-		} else {
-			this.updateStatusBar(problems.includes('error') ? 'error' : 'action-needed');
-		}
+		this.showTargetProblems(result === 'synced' ? 'synced' : 'ready');
 	}
 
 	// ---- Note Share, Changelog & Issues ----
@@ -2141,7 +2167,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				currentAccountId = accountId;
 				currentFilename = file.name;
 				// An update keeps the visibility the share was created with.
-				currentIsPublic = shareResult.updated ? currentIsPublic : isPublic;
+				currentIsPublic = shareResult.isPublic ?? (shareResult.updated ? currentIsPublic : isPublic);
 				const isPublicShare = currentIsPublic;
 				const cacheEntry = {
 					id: shareResult.id,

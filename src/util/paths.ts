@@ -242,12 +242,14 @@ export function findFolderClashes(
 	filePaths: readonly string[],
 	otherPaths: readonly string[],
 ): Array<{ file: string; below: string }> {
-	const files = new Set(filePaths);
+	// Without regard to case, because most file systems of desktop and mobile devices ignore it.
+	const files = new Map(filePaths.map((path) => [path.toLowerCase(), path]));
 	const clashes: Array<{ file: string; below: string }> = [];
 	for (const below of otherPaths) {
 		for (let parent = getParentDirectory(below); parent; parent = getParentDirectory(parent)) {
-			if (files.has(parent)) {
-				clashes.push({ file: parent, below });
+			const file = files.get(parent.toLowerCase());
+			if (file !== undefined) {
+				clashes.push({ file, below });
 			}
 		}
 	}
@@ -345,7 +347,8 @@ export function isPathExcluded(
 	if (isHardExcludedPath(filePath, configDir)) {
 		return true;
 	}
-	const rules: Array<{ pattern: string; excludes: boolean; namesPath: boolean }> = [];
+	/** `reach`: how many folders an exception names before its first wildcard, 0 if it has no path. */
+	const rules: Array<{ pattern: string; excludes: boolean; reach: number }> = [];
 	for (const rawLine of patterns) {
 		const trimmed = rawLine.trim();
 		if (!trimmed || trimmed.startsWith('#')) {
@@ -353,30 +356,37 @@ export function isPathExcluded(
 		}
 		if (trimmed.startsWith('!')) {
 			const pattern = trimmed.slice(1).trim();
-			// `!**/*.md` and `!*/a.md` name no folder either, although they contain a slash.
 			const parts = normalizePosixPath(pattern).split('/');
-			rules.push({ pattern, excludes: false, namesPath: parts.length > 1 && !/[*?]/.test(parts[0] ?? '') });
+			const firstWildcard = parts.findIndex((part) => /[*?]/.test(part));
+			const reach = parts.length === 1 ? 0 : firstWildcard === -1 ? parts.length : firstWildcard;
+			rules.push({ pattern, excludes: false, reach });
 		} else {
 			// Unescape leading \# or \! literal filename prefixes per gitignore rules.
-			rules.push({ pattern: /^\\[#!]/.test(trimmed) ? trimmed.slice(1) : trimmed, excludes: true, namesPath: true });
+			rules.push({ pattern: /^\\[#!]/.test(trimmed) ? trimmed.slice(1) : trimmed, excludes: true, reach: 0 });
 		}
 	}
 	const segments = normalizePosixPath(filePath).split('/');
-	let excluded = false;
+	const hasExceptions = rules.some((rule) => !rule.excludes);
+	/** Depth of the innermost level that a rule excluded, 0 while the path is not excluded. */
+	let excludedAt = 0;
 	for (let depth = 1; depth <= segments.length; depth += 1) {
 		const level = segments.slice(0, depth);
-		const isParentExcluded = excluded;
+		const excludedFolder = excludedAt;
 		for (const rule of rules) {
-			// Inside an excluded folder only a rule with its path counts: `!*.md` must not open `Private/`.
-			if (isParentExcluded && !rule.namesPath) {
+			// Inside an excluded folder only an exception that names this folder counts. `!*.md`, `!**/*.md` and
+			// `!Work/**/*.md` must not open `Work/Private/`.
+			if (!rule.excludes && (excludedAt === 0 || rule.reach < excludedFolder)) {
 				continue;
 			}
-			if (rule.excludes !== excluded && matchesGlobExactly(level, depth < segments.length, rule.pattern)) {
-				excluded = rule.excludes;
+			if (matchesGlobExactly(level, depth < segments.length, rule.pattern)) {
+				excludedAt = rule.excludes ? depth : 0;
+				if (rule.excludes && !hasExceptions) {
+					return true;
+				}
 			}
 		}
 	}
-	return excluded;
+	return excludedAt > 0;
 }
 
 /**

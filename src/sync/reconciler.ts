@@ -172,6 +172,11 @@ export function computePlanSummary(operations: readonly PlannedOperation[]): Dry
 	return summary;
 }
 
+/** `todo/a.md` and `todo` cannot be renamed into each other: one needs a folder where the other is a file. */
+function isNestedPath(a: string, b: string): boolean {
+	return a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
 function detectRenames(operations: PlannedOperation[]): PlannedOperation[] {
 	const pushDeletesBySha = new Map<string, PlannedOperation[]>();
 	const pullDeletesBySha = new Map<string, PlannedOperation[]>();
@@ -194,7 +199,7 @@ function detectRenames(operations: PlannedOperation[]): PlannedOperation[] {
 	for (const op of operations) {
 		if (op.kind === 'push-create' && op.localSha) {
 			const candidates = pushDeletesBySha.get(op.localSha);
-			const matchedDelete = candidates?.find((del) => !consumedDeletes.has(del));
+			const matchedDelete = candidates?.find((del) => !consumedDeletes.has(del) && !isNestedPath(del.path, op.path));
 			if (matchedDelete) {
 				consumedDeletes.add(matchedDelete);
 				result.push({
@@ -208,7 +213,7 @@ function detectRenames(operations: PlannedOperation[]): PlannedOperation[] {
 		}
 		if (op.kind === 'pull-create' && op.remoteSha) {
 			const candidates = pullDeletesBySha.get(op.remoteSha);
-			const matchedDelete = candidates?.find((del) => !consumedDeletes.has(del));
+			const matchedDelete = candidates?.find((del) => !consumedDeletes.has(del) && !isNestedPath(del.path, op.path));
 			if (matchedDelete) {
 				consumedDeletes.add(matchedDelete);
 				result.push({

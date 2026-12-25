@@ -96,6 +96,7 @@ interface GitLabMergeRequestResponse {
 interface GitLabSnippetResponse {
 	id: number;
 	web_url: string;
+	visibility?: string;
 }
 
 interface GitLabIssueResponse {
@@ -999,6 +1000,8 @@ export class GitLabProvider implements GitForgeProvider {
 					id: String(updated.json.id),
 					url: updated.json.web_url,
 					updated: true,
+					// `internal` snippets are readable by every user of the server.
+					isPublic: updated.json.visibility === undefined ? undefined : updated.json.visibility !== 'private',
 				};
 			}
 		}
