@@ -1,4 +1,4 @@
-import { Modal, type App } from 'obsidian';
+import { Modal, Notice, type App } from 'obsidian';
 import type { DryRunPlan, LocalePreference, OversizedFileEntry, PlannedOperation } from '../types';
 import { getOperationBadgeLabel, translate } from '../i18n';
 import type { LineDiffResult } from '../merge/diff';
@@ -7,13 +7,26 @@ export interface DryRunModalOptions {
 	app: App;
 	locale: LocalePreference;
 	plan: DryRunPlan;
+	hasPendingDraftWork?: boolean;
+	mappingEnabled?: boolean;
+	additionalPullCount?: number;
 	loadDiff: (op: PlannedOperation) => Promise<LineDiffResult>;
 	onExecute: () => Promise<void>;
 	onIgnoreLargeFile?: (file: OversizedFileEntry) => void;
+	onModalClose?: () => void;
 }
 
-function renderDiffBox(container: HTMLElement, diff: LineDiffResult, emptyText: string): void {
+function renderDiffBox(
+	container: HTMLElement,
+	diff: LineDiffResult,
+	emptyText: string,
+	binaryText: string,
+): void {
 	container.empty();
+	if (diff.isBinary) {
+		container.createDiv({ cls: 'gitweave-muted', text: binaryText });
+		return;
+	}
 	if (diff.identical || diff.hunks.length === 0) {
 		container.createDiv({ cls: 'gitweave-muted', text: emptyText });
 		return;
@@ -103,7 +116,26 @@ export class DryRunModal extends Modal {
 		});
 
 		const visibleOps = plan.operations.filter((op) => op.kind !== 'unchanged');
-		const excludedWithRemote = visibleOps.filter((op) => op.kind === 'excluded-by-gate' && Boolean(op.remoteSha));
+		const actionableOps = visibleOps.filter(
+			(op) => op.kind !== 'excluded-by-gate' && op.kind !== 'unstaged-skip' && op.kind !== 'blocked-by-secret',
+		);
+		const canExecute =
+			this.opts.mappingEnabled !== false &&
+			(actionableOps.length > 0 || Boolean(this.opts.hasPendingDraftWork)) &&
+			plan.summary.blockedBySecret === 0;
+
+		const extraPulls = this.opts.additionalPullCount ?? 0;
+		if (canExecute && extraPulls > 0) {
+			contentEl.createDiv({
+				cls: 'gitweave-alert is-warning',
+				text: translate(locale, 'dryRunSingleFilePullNotice', { count: extraPulls }),
+			});
+		}
+
+		// Only notes that GitWeave uploaded before; other excluded entries are explained by their own reason.
+		const excludedWithRemote = visibleOps.filter(
+			(op) => op.kind === 'excluded-by-gate' && Boolean(op.remoteSha && op.localSha && op.baseSha),
+		);
 		if (excludedWithRemote.length > 0) {
 			contentEl.createDiv({
 				cls: 'gitweave-alert is-warning',
@@ -131,18 +163,25 @@ export class DryRunModal extends Modal {
 					const diffBtn = headerEl.createEl('button', {
 						cls: 'gitweave-inline-btn',
 						text: translate(locale, 'dryRunViewDiff'),
+						attr: { 'aria-expanded': 'false' },
 					});
 					let loaded = false;
 					diffBtn.addEventListener('click', () => {
 						const hidden = diffContainer.hasClass('is-hidden');
 						diffContainer.toggleClass('is-hidden', !hidden);
+						diffBtn.setAttribute('aria-expanded', String(hidden));
 						if (hidden && !loaded) {
 							loaded = true;
 							diffContainer.setText(translate(locale, 'dryRunDiffLoading'));
 							void this.opts
 								.loadDiff(op)
 								.then((diff) => {
-									renderDiffBox(diffContainer, diff, translate(locale, 'dryRunDiffIdentical'));
+									renderDiffBox(
+										diffContainer,
+										diff,
+										translate(locale, 'dryRunDiffIdentical'),
+										translate(locale, 'dryRunDiffBinary'),
+									);
 								})
 								.catch((error: unknown) => {
 									loaded = false;
@@ -190,22 +229,24 @@ export class DryRunModal extends Modal {
 		const cancelBtn = footer.createEl('button', { text: translate(locale, 'dryRunCancel') });
 		cancelBtn.addEventListener('click', () => this.close());
 
-		const actionableOps = visibleOps.filter(
-			(op) => op.kind !== 'excluded-by-gate' && op.kind !== 'unstaged-skip' && op.kind !== 'blocked-by-secret',
-		);
-		const canExecute = actionableOps.length > 0 && plan.summary.blockedBySecret === 0;
 		const execBtn = footer.createEl('button', {
 			cls: 'mod-cta',
 			text: translate(locale, 'dryRunExecute'),
 		});
 		execBtn.disabled = !canExecute;
 		execBtn.addEventListener('click', () => {
+			if (!canExecute) {
+				return;
+			}
 			this.close();
-			void this.opts.onExecute();
+			void this.opts.onExecute().catch((error: unknown) => {
+				new Notice(error instanceof Error ? error.message : String(error));
+			});
 		});
 	}
 
 	onClose(): void {
 		this.contentEl.empty();
+		this.opts.onModalClose?.();
 	}
 }

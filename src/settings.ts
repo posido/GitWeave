@@ -1,6 +1,7 @@
 import {
 	PluginSettingTab,
 	type App,
+	type Plugin,
 	type SettingDefinitionItem,
 	type SettingGroupItem,
 } from 'obsidian';
@@ -12,19 +13,21 @@ import type {
 } from './types';
 import { translate } from './i18n';
 import { AccountModal } from './ui/account-modal';
+import { ConfirmModal } from './ui/confirm-modal';
 import { MappingModal } from './ui/mapping-modal';
 import { buildSafetyExcludes } from './util/settings-healer';
 
 export interface GitWeaveSettingsPluginHost {
 	readonly settings: GitWeaveSettings;
 	updateSettings(patch: Partial<GitWeaveSettings>): Promise<void>;
-	saveAccount(account: ProviderAccount, tokenInput: string): Promise<void>;
-	deleteAccountAt(index: number): Promise<void>;
-	saveMapping(mapping: FolderMapping, e2eePassphraseInput: string): Promise<void>;
-	deleteMappingAt(index: number): Promise<void>;
+	saveAccount(account: ProviderAccount, tokenInput: string, openedFrom?: ProviderAccount): Promise<void>;
+	deleteAccount(accountId: string): Promise<void>;
+	saveMapping(mapping: FolderMapping, e2eePassphraseInput: string, openedFrom?: FolderMapping): Promise<void>;
+	deleteMapping(mappingId: string): Promise<void>;
 	reorderMappings(oldIndex: number, newIndex: number): Promise<void>;
 	openSourceControlView(): Promise<void>;
 	scanAllMappedFoldersForSecrets(): Promise<void>;
+	runUserAction(action: () => Promise<void>): void;
 }
 
 function directionLabel(locale: GitWeaveSettings['locale'], direction: SyncDirection): string {
@@ -46,7 +49,7 @@ function directionLabel(locale: GitWeaveSettings['locale'], direction: SyncDirec
 export class GitWeaveSettingTab extends PluginSettingTab {
 	private readonly host: GitWeaveSettingsPluginHost;
 
-	constructor(app: App, plugin: GitWeaveSettingsPluginHost & import('obsidian').Plugin) {
+	constructor(app: App, plugin: GitWeaveSettingsPluginHost & Plugin) {
 		super(app, plugin);
 		this.host = plugin;
 	}
@@ -113,10 +116,30 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 					await this.host.updateSettings({
 						globalExcludes: Array.from(new Set([...safety, ...userLines])),
 					});
-					this.update();
 				}
 				break;
 		}
+	}
+
+	private confirmDelete(
+		messageKey: 'confirmDeleteAccount' | 'confirmDeleteMapping',
+		label: string,
+		remove: () => Promise<void>,
+	): void {
+		const { locale } = this.host.settings;
+		new ConfirmModal({
+			app: this.app,
+			title: translate(locale, 'confirmDeleteTitle', { label }),
+			message: translate(locale, messageKey),
+			confirmText: translate(locale, 'confirmDelete'),
+			cancelText: translate(locale, 'dryRunCancel'),
+			onConfirm: () => {
+				this.host.runUserAction(async () => {
+					await remove();
+					this.update();
+				});
+			},
+		}).open();
 	}
 
 	getSettingDefinitions(): SettingDefinitionItem[] {
@@ -135,7 +158,7 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 						locale,
 						existing: account,
 						onSave: async (updated, tokenInput) => {
-							await this.host.saveAccount(updated, tokenInput);
+							await this.host.saveAccount(updated, tokenInput, account);
 							this.update();
 						},
 					}).open();
@@ -167,7 +190,7 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 						accounts: settings.accounts,
 						existing: mapping,
 						onSave: async (updated, passphrase) => {
-							await this.host.saveMapping(updated, passphrase);
+							await this.host.saveMapping(updated, passphrase, mapping);
 							this.update();
 						},
 					}).open();
@@ -178,7 +201,6 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 		return [
 			{
 				type: 'group',
-				heading: translate(locale, 'settingsGroupGeneral'),
 				items: [
 					{
 						name: translate(locale, 'settingsLanguage'),
@@ -213,6 +235,8 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 							type: 'text',
 							key: 'commitMessageTemplate',
 							placeholder: 'Vault sync: {{summary}} ({{timestamp}})',
+							validate: (value: string) =>
+								value.trim().length > 0 ? undefined : translate(locale, 'settingsCommitTemplateRequired'),
 						},
 					},
 				],
@@ -236,7 +260,12 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 					},
 				},
 				onDelete: (index) => {
-					void this.host.deleteAccountAt(index).then(() => this.update());
+					// Resolve the row now: a second quick press must not hit the entry that moves up.
+					const account = settings.accounts[index];
+					if (!account) {
+						return;
+					}
+					this.confirmDelete('confirmDeleteAccount', account.label, () => this.host.deleteAccount(account.id));
 				},
 			},
 			{
@@ -259,10 +288,17 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 					},
 				},
 				onDelete: (index) => {
-					void this.host.deleteMappingAt(index).then(() => this.update());
+					const mapping = settings.mappings[index];
+					if (!mapping) {
+						return;
+					}
+					this.confirmDelete('confirmDeleteMapping', mapping.label, () => this.host.deleteMapping(mapping.id));
 				},
 				onReorder: (oldIndex, newIndex) => {
-					void this.host.reorderMappings(oldIndex, newIndex).then(() => this.update());
+					this.host.runUserAction(async () => {
+						await this.host.reorderMappings(oldIndex, newIndex);
+						this.update();
+					});
 				},
 			},
 			{
@@ -309,7 +345,7 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 					{
 						name: translate(locale, 'settingsOpenSourceControl'),
 						action: () => {
-							void this.host.openSourceControlView();
+							this.host.runUserAction(() => this.host.openSourceControlView());
 						},
 					},
 					{

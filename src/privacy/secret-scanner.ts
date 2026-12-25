@@ -54,6 +54,26 @@ const SECRET_RULES: readonly SecretRule[] = [
 		regex: /\bxox[baprs]-[A-Za-z0-9-]{16,}\b/g,
 	},
 	{
+		id: 'npm-token',
+		label: 'npm access token',
+		regex: /\bnpm_[A-Za-z0-9]{36}\b/g,
+	},
+	{
+		id: 'huggingface-token',
+		label: 'Hugging Face access token',
+		regex: /\bhf_[A-Za-z0-9]{34,}\b/g,
+	},
+	{
+		id: 'sendgrid-key',
+		label: 'SendGrid API key',
+		regex: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{30,}\b/g,
+	},
+	{
+		id: 'jwt-token',
+		label: 'JSON Web Token',
+		regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{16,}\b/g,
+	},
+	{
 		id: 'private-key-pem',
 		label: 'Private key header',
 		regex: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----/g,
@@ -61,23 +81,14 @@ const SECRET_RULES: readonly SecretRule[] = [
 	{
 		id: 'generic-secret-assignment',
 		label: 'Inline credential assignment',
-		regex: /(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9_.-]*?(?:api[_-]?key|secret[_-]?key|access[_-]?token|private[_-]?key|client[_-]?secret|auth[_-]?token|db[_-]?password|secret[_-]?access[_-]?key))["']?\s*[:=]\s*["']?([A-Za-z0-9_/+=-]{20,})["']?/gi,
+		regex: /(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9_.-]{0,48}?(?:api[_-]?key|secret[_-]?key|access[_-]?token|private[_-]?key|client[_-]?secret|auth[_-]?token|db[_-]?password|password|passwd|secret[_-]?access[_-]?key))["']?\s*[:=]\s*["']?([A-Za-z0-9_/+=-]{20,})["']?/gi,
 		checkValueEntropy: true,
 	},
 ];
 
-const PLACEHOLDER_EXACT = new Set([
-	'example',
-	'placeholder',
-	'your_api_key',
-	'your-api-key',
-	'replace_me',
-	'replace-me',
-	'changeme',
-	'dummy',
-	'sample',
-	'redacted',
-]);
+const MAX_SCAN_WINDOW = 16_384;
+// Longer than common JSON Web Tokens, so one is always seen whole by at least one window.
+const SCAN_WINDOW_OVERLAP = 8192;
 
 const PLACEHOLDER_DELIMITED_WORDS = new Set([
 	'example',
@@ -106,10 +117,7 @@ function shannonEntropy(input: string): number {
 
 function isPlaceholderValue(value: string): boolean {
 	const lower = value.toLowerCase();
-	if (PLACEHOLDER_EXACT.has(lower)) {
-		return true;
-	}
-	if (/^(?:x+|0+|\*+|\.+)$/.test(lower)) {
+	if (/^(?:x+|0+)$/.test(lower)) {
 		return true;
 	}
 	// Match whole delimited segments (e.g. YOUR_API_KEY_EXAMPLE_PLACEHOLDER_123) without skipping real secrets containing substrings.
@@ -139,6 +147,80 @@ export function redactSecret(rawValue: string): string {
 	return `${head}***${tail}`;
 }
 
+/**
+ * Gives findings the line numbers of the note itself. The scanned text can lack private blocks and frontmatter,
+ * so its lines are looked up in the note one after another.
+ */
+export function withOriginalLines<T extends { line: number }>(
+	findings: readonly T[],
+	original: string,
+	scanned: string,
+): T[] {
+	if (findings.length === 0 || original === scanned) {
+		return [...findings];
+	}
+	const originalLines = original.split(/\r?\n/);
+	// Private blocks were not scanned, so an equal line inside one is not the finding.
+	let blockEnd = '';
+	const isPrivate = originalLines.map((line) => {
+		if (blockEnd) {
+			blockEnd = line.includes(blockEnd) ? '' : blockEnd;
+			return true;
+		}
+		const start = /%%private\b|<!--\s*gitweave:private\s*-->/.exec(line);
+		if (start) {
+			const end = start[0].startsWith('%') ? '%%' : '/gitweave:private';
+			blockEnd = line.includes(end, start.index + start[0].length) ? '' : end;
+		}
+		return start !== null && blockEnd !== '';
+	});
+	const scannedLines = scanned.split(/\r?\n/);
+	/** 0-based line in the note, or -1 for a line that was rewritten or only partly removed. */
+	const exact: number[] = [];
+	let next = 0;
+	for (const line of scannedLines) {
+		const isMatch = (candidate: string, index: number): boolean => index >= next && candidate === line;
+		const visible = originalLines.findIndex((candidate, index) => isMatch(candidate, index) && !isPrivate[index]);
+		const found = visible === -1 ? originalLines.findIndex(isMatch) : visible;
+		exact.push(found);
+		next = found === -1 ? next : found + 1;
+	}
+	const lineOf = (index: number): number => {
+		const known = exact[index];
+		if (known === undefined || known !== -1) {
+			return (known ?? index) + 1;
+		}
+		// Of the lines between its known neighbors, a rewritten line comes from the most similar one.
+		const from = Math.max(-1, ...exact.slice(0, index)) + 1;
+		const to = exact.slice(index + 1).find((line) => line !== -1) ?? originalLines.length;
+		let best = Math.min(from, originalLines.length - 1);
+		let bestScore = -1;
+		for (let i = from; i < to; i += 1) {
+			const score = isPrivate[i] ? 0 : commonEnds(originalLines[i] ?? '', scannedLines[index] ?? '');
+			if (score > bestScore) {
+				best = i;
+				bestScore = score;
+			}
+		}
+		return best + 1;
+	};
+	return findings.map((finding) => ({ ...finding, line: lineOf(finding.line - 1) }));
+}
+
+/** Number of equal characters at the start and the end of both texts. */
+function commonEnds(a: string, b: string): number {
+	const max = Math.min(a.length, b.length);
+	let start = 0;
+	while (start < max && a[start] === b[start]) {
+		start += 1;
+	}
+	let end = 0;
+	while (end < max - start && a[a.length - 1 - end] === b[b.length - 1 - end]) {
+		end += 1;
+	}
+	return start + end;
+}
+
 export function scanForSecrets(
 	path: string,
 	content: string,
@@ -155,34 +237,48 @@ export function scanForSecrets(
 		}
 
 		const matchedCandidatesOnLine = new Set<string>();
+		const step = MAX_SCAN_WINDOW - SCAN_WINDOW_OVERLAP;
 
-		for (const rule of SECRET_RULES) {
-			if (allowed.has(rule.id)) {
-				continue;
-			}
-			const matcher = new RegExp(rule.regex.source, rule.regex.flags);
-			let match = matcher.exec(line);
-			while (match !== null) {
-				const rawCandidate = (match[1] ?? match[0]).trim();
-				if (rule.checkValueEntropy) {
+		for (let offset = 0; offset < line.length; offset += step) {
+			const windowText = line.length > MAX_SCAN_WINDOW ? line.slice(offset, offset + MAX_SCAN_WINDOW) : line;
+			for (const rule of SECRET_RULES) {
+				if (allowed.has(rule.id)) {
+					continue;
+				}
+				const matcher = new RegExp(rule.regex.source, rule.regex.flags);
+				let match = matcher.exec(windowText);
+				while (match !== null) {
+					// A match cut off by the window end that starts in the overlap is seen whole by the next window.
 					if (
-						isPlaceholderValue(rawCandidate) ||
-						shannonEntropy(rawCandidate) < 3.3 ||
-						matchedCandidatesOnLine.has(rawCandidate)
+						offset + MAX_SCAN_WINDOW < line.length &&
+						match.index >= step &&
+						match.index + match[0].length === windowText.length
 					) {
-						match = matcher.exec(line);
+						match = matcher.exec(windowText);
 						continue;
 					}
+					const rawCandidate = (match[1] ?? match[0]).trim();
+					if (rule.checkValueEntropy) {
+						if (isPlaceholderValue(rawCandidate) || shannonEntropy(rawCandidate) < 3.3) {
+							match = matcher.exec(windowText);
+							continue;
+						}
+					}
+					if (!matchedCandidatesOnLine.has(rawCandidate)) {
+						matchedCandidatesOnLine.add(rawCandidate);
+						findings.push({
+							path,
+							line: lineIdx + 1,
+							ruleId: rule.id,
+							ruleLabel: rule.label,
+							redactedPreview: redactSecret(rawCandidate),
+						});
+					}
+					match = matcher.exec(windowText);
 				}
-				matchedCandidatesOnLine.add(rawCandidate);
-				findings.push({
-					path,
-					line: lineIdx + 1,
-					ruleId: rule.id,
-					ruleLabel: rule.label,
-					redactedPreview: redactSecret(rawCandidate),
-				});
-				match = matcher.exec(line);
+			}
+			if (offset + MAX_SCAN_WINDOW >= line.length) {
+				break;
 			}
 		}
 	}

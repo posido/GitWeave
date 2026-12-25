@@ -33,9 +33,9 @@ Use [BRAT](https://github.com/TfTHacker/obsidian42-brat) to install and auto-upd
 
 GitWeave syncs over HTTPS and needs a scoped personal access token from your Git host.
 
-- GitHub (fine-grained token): Open **GitHub Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens**. Grant **Contents: Read and write**, plus **Pull requests: Read and write** for draft PR mode and **Issues: Read and write** for issue sync. Add **Administration: Read and write** if you create new repositories from inside Obsidian. For secret gists, a classic token with the `gist` scope works as well.
-- GitLab: Create a **Project access token** or **Personal access token** with the `api` scope.
-- Forgejo / Gitea: Open **Settings -> Applications** and create a token with **repository (read and write)** permission.
+- GitHub (fine-grained token): Open **GitHub Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens**. Grant **Contents: Read and write**, plus **Pull requests: Read and write** for draft PR mode and **Issues: Read and write** for issue sync. Add **Administration: Read and write** if you create new repositories from inside Obsidian, and the account permission **Gists: Read and write** if you share notes. A classic token needs the `repo` scope, plus `gist` for sharing notes.
+- GitLab: Create a **Project access token** or **Personal access token** with the `api` scope. Give a project access token the Maintainer role. Developer is enough if you only use draft branches or the target branch is not protected. To share notes or create repositories, use a personal access token: a snippet made with a project access token belongs to its bot user, and you cannot open it.
+- Forgejo / Gitea: Open **Settings -> Applications** and create a token with **repository: read and write** and **user: read**. Add **issue: read and write** for issue sync. To create repositories from inside Obsidian, set **user** to read and write. For organization labels add **organization: read**, and to create repositories in an organization set it to read and write.
 
 ## 3. Connect your forge account
 
@@ -49,7 +49,7 @@ GitWeave syncs over HTTPS and needs a scoped personal access token from your Git
 1. Under **Settings -> GitWeave -> Folder mappings**, click **Add mapping**.
 2. Enter a **Mapping label** and set **Vault folder**. Leave **Vault folder** empty to sync the entire vault, or enter a subfolder such as `Notes/Work`.
 3. Pick your **Forge account** and click **Load repositories**, or click **Create repository** to create a private repository right from Obsidian.
-4. Select your repository (`[Private]` or `[Public]` badge shown), then click **Load branches** and pick your target branch (for example `main`).
+4. Select your repository (`[Private]` or `[Not private]` badge shown), then click **Load branches** and pick your target branch (for example `main`).
 5. Keep **Require private repository** turned on unless you intentionally publish this folder to a public repository.
 6. Choose **Sync direction** (`Bidirectional`, `Push only`, or `Pull only`) and **Auto-sync schedule** (`Manual only`, `On interval`, `On file change`, or `On startup`).
 7. Choose **Commit mode** (`Direct commit to target branch` or `Draft branch and pull request`).

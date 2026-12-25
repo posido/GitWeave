@@ -1,13 +1,15 @@
 import type {
 	DryRunPlan,
+	LocalePreference,
 	PlannedOperation,
 	PrivacyGateConfig,
 	SecretFinding,
 	SyncDirection,
 	TrackedFileState,
 } from '../types';
+import { translate, type TranslationKey } from '../i18n';
 import { evaluatePrivacyGate } from '../privacy/frontmatter-gate';
-import { scanForSecrets } from '../privacy/secret-scanner';
+import { scanForSecrets, withOriginalLines } from '../privacy/secret-scanner';
 import { isSafeRelativePath, normalizePosixPath } from '../util/paths';
 
 export interface LocalFileSnapshot {
@@ -15,6 +17,9 @@ export interface LocalFileSnapshot {
 	sha: string;
 	byteLength: number;
 	textContent?: string;
+	/** Optional fallback text decoded from non-UTF-8 text-like files strictly for secret scanning. */
+	secretScanText?: string;
+	hasLossyOutboundTransform?: boolean;
 }
 
 export interface RemoteFileSnapshot {
@@ -37,6 +42,64 @@ export interface ReconcileInput {
 	stagedPaths?: ReadonlySet<string> | null;
 	privacyGate: PrivacyGateConfig;
 	allowSecretsOverride?: boolean;
+	approvedSecretFingerprints?: ReadonlySet<string>;
+	/** Language of the reasons shown in the plan. Defaults to English. */
+	locale?: LocalePreference;
+}
+
+type Translate = (key: TranslationKey, vars?: Record<string, string | number>) => string;
+
+/** The privacy gate reports fixed English reasons; show them in the interface language. */
+function translateGateReason(reason: string, t: Translate): string {
+	if (reason === 'Excluded because frontmatter could not be parsed safely') {
+		return t('planGateUnparsable');
+	}
+	if (reason === 'Skipped because frontmatter "publish: true" is required') {
+		return t('planGatePublishRequired');
+	}
+	if (reason === 'Unclosed or ambiguous private block marker detected') {
+		return t('planGateOpenPrivateBlock');
+	}
+	const duplicate = /^Excluded because frontmatter contains conflicting duplicate "([\s\S]*)" keys$/.exec(reason);
+	if (duplicate) {
+		return t('planGateDuplicateKey', { key: duplicate[1] ?? '' });
+	}
+	const complex = /^Excluded because frontmatter "([\s\S]*)" uses multi-line or tagged YAML syntax/.exec(reason);
+	if (complex) {
+		return t('planGateComplexKey', { key: complex[1] ?? '' });
+	}
+	const entry = /^Excluded by frontmatter "([\s\S]*)"$/.exec(reason);
+	if (entry) {
+		return t('planGateFrontmatter', { entry: entry[1] ?? '' });
+	}
+	return reason;
+}
+
+function hashTextDual32Hex(input: string): string {
+	let h1 = 0x811c9dc5;
+	let h2 = 0x9e3779b9;
+	for (let i = 0; i < input.length; i += 1) {
+		const ch = input.charCodeAt(i);
+		h1 ^= ch;
+		h1 = Math.imul(h1, 0x01000193) >>> 0;
+		h2 ^= ch + (i & 0xff);
+		h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+	}
+	return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+/**
+ * Computes a deterministic, secret-free approval fingerprint binding a secret finding
+ * to its path, rule, line, redacted preview, and the full outbound content hash so
+ * "Override once" never silently approves unseen or newly added secrets.
+ */
+export function computeSecretFindingFingerprint(
+	path: string,
+	finding: Pick<SecretFinding, 'ruleId' | 'line' | 'redactedPreview'>,
+	transformedText: string,
+): string {
+	const contentHash = hashTextDual32Hex(transformedText);
+	return `${path}\0${finding.ruleId}\0${finding.line}\0${finding.redactedPreview}\0${contentHash}`;
 }
 
 function emptySummary(): DryRunPlan['summary'] {
@@ -109,16 +172,21 @@ export function computePlanSummary(operations: readonly PlannedOperation[]): Dry
 	return summary;
 }
 
+/** `todo/a.md` and `todo` cannot be renamed into each other: one needs a folder where the other is a file. */
+function isNestedPath(a: string, b: string): boolean {
+	return a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
 function detectRenames(operations: PlannedOperation[]): PlannedOperation[] {
 	const pushDeletesBySha = new Map<string, PlannedOperation[]>();
 	const pullDeletesBySha = new Map<string, PlannedOperation[]>();
 
 	for (const op of operations) {
-		if (op.kind === 'push-delete' && op.baseSha) {
+		if (op.kind === 'push-delete' && op.baseSha && op.remoteSha === op.baseSha) {
 			const list = pushDeletesBySha.get(op.baseSha) ?? [];
 			list.push(op);
 			pushDeletesBySha.set(op.baseSha, list);
-		} else if (op.kind === 'pull-delete' && op.baseSha) {
+		} else if (op.kind === 'pull-delete' && op.baseSha && op.localSha === op.baseSha) {
 			const list = pullDeletesBySha.get(op.baseSha) ?? [];
 			list.push(op);
 			pullDeletesBySha.set(op.baseSha, list);
@@ -131,7 +199,7 @@ function detectRenames(operations: PlannedOperation[]): PlannedOperation[] {
 	for (const op of operations) {
 		if (op.kind === 'push-create' && op.localSha) {
 			const candidates = pushDeletesBySha.get(op.localSha);
-			const matchedDelete = candidates?.find((del) => !consumedDeletes.has(del));
+			const matchedDelete = candidates?.find((del) => !consumedDeletes.has(del) && !isNestedPath(del.path, op.path));
 			if (matchedDelete) {
 				consumedDeletes.add(matchedDelete);
 				result.push({
@@ -145,7 +213,7 @@ function detectRenames(operations: PlannedOperation[]): PlannedOperation[] {
 		}
 		if (op.kind === 'pull-create' && op.remoteSha) {
 			const candidates = pullDeletesBySha.get(op.remoteSha);
-			const matchedDelete = candidates?.find((del) => !consumedDeletes.has(del));
+			const matchedDelete = candidates?.find((del) => !consumedDeletes.has(del) && !isNestedPath(del.path, op.path));
 			if (matchedDelete) {
 				consumedDeletes.add(matchedDelete);
 				result.push({
@@ -168,11 +236,12 @@ function detectRenames(operations: PlannedOperation[]): PlannedOperation[] {
  * Guarantees:
  * 1. Missing mapped local folder with existing base history aborts instead of wiping remote.
  * 2. Unsafe raw paths (leading '/', '..', control chars, reserved Windows names) abort before normalization.
- * 3. Concurrent divergent edits never emit silent overwrites (always three-way-merge or conflict).
+ * 3. In bidirectional sync, concurrent divergent edits never emit silent overwrites (always three-way-merge or conflict); one-way push-only and pull-only mappings disclose divergent replacements via operation reasons.
  * 4. push-only never emits pull operations; pull-only never emits push operations.
  * 5. Files failing privacy gate or staged secret guard never enter outbound push operations.
  */
 export function planSync(input: ReconcileInput): DryRunPlan {
+	const t: Translate = (key, vars) => translate(input.locale ?? 'en', key, vars);
 	const trackedCount = Object.keys(input.baseFiles).length;
 	const localCount = Object.keys(input.localFiles).length;
 
@@ -187,7 +256,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 			secretFindings: [],
 			aborted: {
 				code: 'MISSING_LOCAL_FOLDER',
-				message: 'Mapped local folder is missing while tracked files exist. Aborting to prevent remote deletion.',
+				message: t('planMissingFolder'),
 			},
 			summary: emptySummary(),
 		};
@@ -209,7 +278,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		secretFindings: [],
 		aborted: {
 			code: 'INVALID_PATH',
-			message: `Unsafe relative path rejected: "${rawPath}".`,
+			message: t('planUnsafePath', { path: rawPath }),
 		},
 		summary: emptySummary(),
 	});
@@ -253,15 +322,17 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 	const attachRemoteRetentionNote = (
 		op: PlannedOperation,
 		remote: RemoteFileSnapshot | undefined,
+		base: TrackedFileState | undefined,
 	): PlannedOperation => {
 		if (!remote) {
 			return op;
 		}
-		const baseReason = op.reason ?? 'Excluded by privacy gate';
+		const reason = (op.reason ?? t('planGateDefault')).replace(/\.$/, '');
 		return {
 			...op,
 			remoteSha: remote.sha,
-			reason: `${baseReason}. Warning: a previously synced copy still exists on the remote repository (and in Git history).`,
+			...(base ? { baseSha: base.baseBlobSha } : {}),
+			reason: t(base ? 'planRemoteCopyRemains' : 'planRemoteTwinExists', { reason }),
 		};
 	};
 
@@ -270,6 +341,19 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		local: LocalFileSnapshot,
 	): { excludedOp: PlannedOperation | null; transformedText: string | undefined; strippedBlocks: number } => {
 		if (local.textContent === undefined) {
+			if (input.privacyGate.enabled && path.toLowerCase().endsWith('.md')) {
+				return {
+					excludedOp: {
+						kind: 'excluded-by-gate',
+						path,
+						localSha: local.sha,
+						byteDelta: 0,
+						reason: t('planGateNotUtf8'),
+					},
+					transformedText: undefined,
+					strippedBlocks: 0,
+				};
+			}
 			return { excludedOp: null, transformedText: undefined, strippedBlocks: 0 };
 		}
 		const gateResult = evaluatePrivacyGate(path, local.textContent, input.privacyGate);
@@ -280,7 +364,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 					path,
 					localSha: local.sha,
 					byteDelta: 0,
-					reason: gateResult.reason,
+					reason: gateResult.reason === undefined ? undefined : translateGateReason(gateResult.reason, t),
 				},
 				transformedText: undefined,
 				strippedBlocks: 0,
@@ -299,29 +383,61 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		transformedText: string | undefined,
 		strippedBlocks: number,
 	): PlannedOperation | null => {
+		const scanText = transformedText ?? local.secretScanText;
 		if (
-			transformedText === undefined ||
-			!input.privacyGate.enabled ||
+			scanText === undefined ||
 			!input.privacyGate.secretScanEnabled ||
 			input.allowSecretsOverride
 		) {
 			return null;
 		}
-		const findings = scanForSecrets(path, transformedText, input.privacyGate.allowedRuleIds);
-		if (findings.length > 0) {
-			allSecretFindings.push(...findings);
+		const rawFindings = scanForSecrets(path, scanText, input.privacyGate.allowedRuleIds);
+		const unapproved = rawFindings
+			.map((finding) => ({
+				...finding,
+				fingerprint: computeSecretFindingFingerprint(path, finding, scanText),
+			}))
+			.filter((finding) => !input.approvedSecretFingerprints?.has(finding.fingerprint));
+		if (unapproved.length > 0) {
+			const shown = withOriginalLines(unapproved, local.textContent ?? scanText, scanText);
+			allSecretFindings.push(...shown);
 			return {
 				kind: 'blocked-by-secret',
 				path,
 				localSha: local.sha,
 				byteDelta: 0,
-				reason: `Blocked ${findings.length} potential secret finding(s).`,
-				secretFindings: findings,
+				reason: t('planSecretBlocked', { count: unapproved.length }),
+				secretFindings: shown,
 				strippedBlocks,
 			};
 		}
 		return null;
 	};
+
+	/**
+	 * The privacy gate decides about uploads. If nobody edited an excluded note since the last sync, changes from
+	 * the host still have to arrive. A deletion on the host does not count: the note may be excluded for good and
+	 * its old copy cleaned up there.
+	 */
+	const mergeIntoExcluded = (
+		excludedOp: PlannedOperation,
+		local: LocalFileSnapshot,
+		remote: RemoteFileSnapshot,
+		base: TrackedFileState | undefined,
+		kind: 'three-way-merge' | 'conflict',
+	): PlannedOperation | null =>
+		base && local.textContent !== undefined
+			? {
+					...excludedOp,
+					kind,
+					remoteSha: remote.sha,
+					baseSha: base.baseBlobSha,
+					byteDelta: remote.byteLength - local.byteLength,
+					reason: t('planGateRemoteChanged', {
+						reason: (excludedOp.reason ?? t('planGateDefault')).replace(/\.$/, ''),
+					}),
+				}
+			: null;
 
 	for (const path of sortedPaths) {
 		const base = baseMap.get(path);
@@ -336,6 +452,14 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		const remoteChanged = remoteSha !== baseSha;
 
 		if (localSha === remoteSha) {
+			if (local && base && input.direction !== 'pull-only') {
+				// A changed privacy setting can exclude a note that is already on the host.
+				const { excludedOp } = checkPrivacyOnly(path, local);
+				if (excludedOp) {
+					rawOperations.push(attachRemoteRetentionNote(excludedOp, remote, base));
+					continue;
+				}
+			}
 			rawOperations.push({
 				kind: 'unchanged',
 				path,
@@ -352,7 +476,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 			if (local && (!remote || localSha !== remoteSha)) {
 				const privacy = checkPrivacyOnly(path, local);
 				if (privacy.excludedOp) {
-					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
+					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote, base));
 					continue;
 				}
 				if (!isStaged(path)) {
@@ -379,6 +503,13 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 					baseSha: baseSha ?? undefined,
 					byteDelta: local.byteLength - (remote?.byteLength ?? 0),
 					strippedBlocks: privacy.strippedBlocks,
+					...(remote && remoteChanged
+						? {
+								reason: localChanged
+									? t('planPushOnlyOverwriteDiverged')
+									: t('planPushOnlyOverwrite'),
+							}
+						: {}),
 				});
 			} else if (!local && base && remote) {
 				if (!isStaged(path)) {
@@ -397,6 +528,9 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 					remoteSha: remote.sha,
 					baseSha: baseSha ?? undefined,
 					byteDelta: -remote.byteLength,
+					...(remoteChanged
+						? { reason: t('planPushOnlyDelete') }
+						: {}),
 				});
 			} else {
 				rawOperations.push({
@@ -416,10 +550,24 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 				if (local) {
 					const privacy = checkPrivacyOnly(path, local);
 					if (privacy.excludedOp) {
-						rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
+						rawOperations.push(
+							(!localChanged ? mergeIntoExcluded(privacy.excludedOp, local, remote, base, 'conflict') : null) ??
+								attachRemoteRetentionNote(privacy.excludedOp, remote, base),
+						);
 						continue;
 					}
-					if (privacy.strippedBlocks > 0) {
+					if (!remoteChanged && base?.localBlobSha === local.sha) {
+						rawOperations.push({
+							kind: 'unchanged',
+							path,
+							localSha: local.sha,
+							remoteSha: remote.sha,
+							baseSha: baseSha ?? undefined,
+							byteDelta: 0,
+						});
+						continue;
+					}
+					if (privacy.strippedBlocks > 0 || local.hasLossyOutboundTransform) {
 						rawOperations.push({
 							kind: 'conflict',
 							path,
@@ -427,12 +575,18 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 							remoteSha: remote.sha,
 							baseSha: baseSha ?? undefined,
 							byteDelta: remote.byteLength - local.byteLength,
-							strippedBlocks: privacy.strippedBlocks,
-							reason: 'Remote note changed while local note contains private blocks; review to avoid losing private text.',
+							strippedBlocks: privacy.strippedBlocks > 0 ? privacy.strippedBlocks : undefined,
+							reason:
+								privacy.strippedBlocks > 0
+									? t('planPrivateBlocksRemoteChanged')
+									: t('planNativeSyntaxRemoteChanged'),
 						});
 						continue;
 					}
 				}
+				const localUserModified =
+					local !== undefined &&
+					(base === undefined || (base.localBlobSha !== local.sha && base.remoteBlobSha !== local.sha));
 				rawOperations.push({
 					kind: local ? 'pull-update' : 'pull-create',
 					path,
@@ -440,6 +594,13 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 					remoteSha: remote.sha,
 					baseSha: baseSha ?? undefined,
 					byteDelta: remote.byteLength - (local?.byteLength ?? 0),
+					...(local && localUserModified
+						? {
+								reason: remoteChanged
+									? t('planPullOnlyOverwriteChanged')
+									: t('planPullOnlyReset'),
+							}
+						: {}),
 				});
 			} else if (!remote && base && local) {
 				const privacy = checkPrivacyOnly(path, local);
@@ -447,24 +608,34 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 					rawOperations.push(privacy.excludedOp);
 					continue;
 				}
-				if (privacy.strippedBlocks > 0) {
+				if (privacy.strippedBlocks > 0 || local.hasLossyOutboundTransform) {
 					rawOperations.push({
 						kind: 'conflict',
 						path,
 						localSha: local.sha,
 						baseSha: baseSha ?? undefined,
 						byteDelta: -local.byteLength,
-						strippedBlocks: privacy.strippedBlocks,
-						reason: 'Remote note was deleted while local note contains private blocks.',
+						strippedBlocks: privacy.strippedBlocks > 0 ? privacy.strippedBlocks : undefined,
+						reason:
+							privacy.strippedBlocks > 0
+								? t('planPrivateBlocksRemoteDeleted')
+								: t('planNativeSyntaxRemoteDeletedPullOnly'),
 					});
 					continue;
 				}
+				const localUserModified = base.localBlobSha !== local.sha && base.remoteBlobSha !== local.sha;
 				rawOperations.push({
 					kind: 'pull-delete',
 					path,
 					localSha: local.sha,
 					baseSha: baseSha ?? undefined,
 					byteDelta: -local.byteLength,
+					...(localUserModified
+						? {
+								reason:
+									t('planPullOnlyTrash'),
+							}
+						: {}),
 				});
 			} else {
 				rawOperations.push({
@@ -483,7 +654,7 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 			if (local) {
 				const privacy = checkPrivacyOnly(path, local);
 				if (privacy.excludedOp) {
-					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
+					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote, base));
 					continue;
 				}
 				if (!isStaged(path)) {
@@ -537,10 +708,13 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 			if (local) {
 				const privacy = checkPrivacyOnly(path, local);
 				if (privacy.excludedOp) {
-					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
+					rawOperations.push(
+						(remote ? mergeIntoExcluded(privacy.excludedOp, local, remote, base, 'three-way-merge') : null) ??
+							attachRemoteRetentionNote(privacy.excludedOp, remote, base),
+					);
 					continue;
 				}
-				if (privacy.strippedBlocks > 0) {
+				if (privacy.strippedBlocks > 0 || local.hasLossyOutboundTransform) {
 					if (remote) {
 						rawOperations.push({
 							kind: 'three-way-merge',
@@ -549,8 +723,11 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 							remoteSha: remote.sha,
 							baseSha: baseSha ?? undefined,
 							byteDelta: remote.byteLength - local.byteLength,
-							strippedBlocks: privacy.strippedBlocks,
-							reason: 'Remote note changed while local note contains private blocks; merging to preserve private text.',
+							strippedBlocks: privacy.strippedBlocks > 0 ? privacy.strippedBlocks : undefined,
+							reason:
+								privacy.strippedBlocks > 0
+									? t('planPrivateBlocksMerge')
+									: t('planNativeSyntaxMerge'),
 						});
 					} else {
 						rawOperations.push({
@@ -559,8 +736,11 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 							localSha: local.sha,
 							baseSha: baseSha ?? undefined,
 							byteDelta: -local.byteLength,
-							strippedBlocks: privacy.strippedBlocks,
-							reason: 'Remote note was deleted while local note contains private blocks.',
+							strippedBlocks: privacy.strippedBlocks > 0 ? privacy.strippedBlocks : undefined,
+							reason:
+								privacy.strippedBlocks > 0
+									? t('planPrivateBlocksRemoteDeleted')
+									: t('planNativeSyntaxRemoteDeleted'),
 						});
 					}
 					continue;
@@ -591,13 +771,18 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 		if (local) {
 			const privacy = checkPrivacyOnly(path, local);
 			if (privacy.excludedOp) {
-				rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote));
+				rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote, base));
 				continue;
 			}
-			const secretOp = checkSecretGuard(path, local, privacy.transformedText, privacy.strippedBlocks);
-			if (secretOp) {
-				rawOperations.push(secretOp);
-				continue;
+			// Intentionally only scan diverged files when staged so unstaged diverged notes never block pushing
+			// staged clean files (Round-2 L-3). Unstaged merge/conflict ops stay visible for Source Control staging
+			// (reconciler.check.mjs `no-silent-overwrite-on-divergence`) and are skipped in engine.ts executeSync (RECHECK-21).
+			if (isStaged(path)) {
+				const secretOp = checkSecretGuard(path, local, privacy.transformedText, privacy.strippedBlocks);
+				if (secretOp) {
+					rawOperations.push(secretOp);
+					continue;
+				}
 			}
 		}
 
@@ -611,8 +796,8 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 				baseSha: baseSha ?? undefined,
 				byteDelta: remote.byteLength - local.byteLength,
 				reason: isText
-					? 'Both local and remote changed since last sync; 3-way merge required.'
-					: 'Binary file changed on both local and remote.',
+					? t('planBothChangedText')
+					: t('planBothChangedBinary'),
 			});
 		} else {
 			rawOperations.push({
@@ -623,8 +808,8 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 				baseSha: baseSha ?? undefined,
 				byteDelta: 0,
 				reason: local
-					? 'File was modified locally and deleted remotely.'
-					: 'File was deleted locally and modified remotely.',
+					? t('planLocalEditRemoteDelete')
+					: t('planLocalDeleteRemoteEdit'),
 			});
 		}
 	}

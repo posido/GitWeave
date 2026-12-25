@@ -46,10 +46,10 @@ See [docs/FEATURES.md](docs/FEATURES.md) for the complete reference of every fea
 
 - Private-first repository creation and public-repo safety lock: create private repositories directly inside Obsidian (default private, danger warning for public). Every new mapping enables `Require private repository` by default and aborts outbound sync if the target repo is public.
 - Multi-forge fan-out and per-folder mappings: sync one folder or your entire vault across multiple GitHub, GitLab, and Forgejo/Gitea targets at once. Per-folder ignore rules live in `gitweave.ignore`.
-- Atomic single-commit sync: GitWeave uses the GitHub Git Data API, GitLab batch commits API, and Forgejo/Gitea 1.18+ batch contents API. Each sync lands as one commit with rename detection.
+- Atomic single-commit sync: GitWeave uses the GitHub Git Data API, GitLab batch commits API, and Forgejo/Gitea batch contents API (1.20 or newer). Each sync lands as one commit with rename detection.
 - Sidebar source control, dry-run diffs, and smart large-file assistant: stage individual notes, inspect unified diffs, and exclude oversized files in one click via `gitweave.ignore`.
 - Note history and signature verification without `.git`: browse remote commit history per note on desktop and mobile with `Verified` signature badges. Optionally enforce signed commits or trusted commit authors on pull.
-- Share private gists or snippets, vault changelogs, and issue sync: share single notes as GitHub Secret Gists (unlisted link) or GitLab Private Snippets (account-protected) after secret scanning. Generate API-native vault changelogs with wikilinks and sync repository issues bidirectionally as Markdown notes.
+- Share private gists or snippets, vault changelogs, and issue sync: share single notes as GitHub Secret Gists (unlisted link) or GitLab Private Snippets (visible only to your own account) after secret scanning. Generate API-native vault changelogs with wikilinks and sync repository issues bidirectionally as Markdown notes.
 - Pre-push secret guard and privacy gate: block leaked tokens, API keys, and PEM keys before upload. Exclude private notes via YAML frontmatter (`sync: false`, `private: true`, optional `publish: true`) and strip `%%private ... %%` blocks on upload.
 - Crash-safe sync journal, backups, and 3-way merge: recover interrupted syncs cleanly, snapshot local files to `_gitweave-backups/` before writes, and resolve overlapping edits interactively.
 - Client-side end-to-end encryption (`GWV2`): optionally encrypt mapped file contents with WebCrypto PBKDF2-SHA-256 (600,000 iterations) and AES-256-GCM bound to each file path. File names, folders, and approximate sizes remain visible on the remote host.
@@ -59,10 +59,12 @@ See [docs/FEATURES.md](docs/FEATURES.md) for the complete reference of every fea
 
 GitWeave follows Obsidian Developer Policies and Community Scorecard rules:
 
-- Network access: GitWeave calls Obsidian `requestUrl` only against the provider endpoints you configure (`https://api.github.com`, `https://gitlab.com/api/v4`, or your self-hosted Forgejo/Gitea/GitLab HTTPS API URL). It sends no telemetry, analytics, or third-party requests.
+- Account required: you need an account and an access token on GitHub, GitLab, or a Forgejo/Gitea server. GitWeave itself is free and has no accounts of its own.
+- Network access: GitWeave calls Obsidian `requestUrl` only against the API of the accounts you add, to read and write your repositories, issues, and shared notes. The preset addresses are `https://api.github.com`, `https://gitlab.com/api/v4`, and `https://codeberg.org/api/v1` for Forgejo/Gitea. For a self-hosted server, enter its HTTPS address. Plain HTTP works only for localhost, after you turn it on. GitWeave sends no telemetry, analytics, or third-party requests.
 - Credential storage: GitWeave stores personal access tokens and E2EE passphrases per device in the operating system keychain through Obsidian `SecretStorage` (`minAppVersion: 1.13.0`). It never writes secrets to `data.json` or vault files.
-- Vault access: GitWeave reads and writes files only through Obsidian `Vault` and `FileManager` APIs inside your mappings and `_gitweave-backups/`. Expired backups and pulled deletions use `FileManager.trashFile()`.
-- Zero system execution: GitWeave avoids `child_process`, Node `fs`, `eval`, `new Function`, `localStorage`, `atob`, `btoa`, and clipboard APIs.
+- Device ID: GitWeave keeps a random ID in Obsidian's per-device app storage (`App.saveLocalStorage`) and in `data.json`, so devices that share plugin settings do not mix up their sync states. GitWeave never sends it to a host.
+- Vault access: GitWeave reads and writes files only through Obsidian `Vault` and `FileManager` APIs inside your mappings, `_gitweave-backups/`, and `_gitweave-changelogs/`. Sharing a note or creating an issue from it adds link metadata to that note's frontmatter. Expired backups and pulled deletions use `FileManager.trashFile()`.
+- Zero system execution: GitWeave avoids `child_process`, Node `fs`, `eval`, `new Function`, direct `localStorage` access, `atob`, `btoa`, and clipboard APIs.
 
 ## Installation
 

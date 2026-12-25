@@ -1,4 +1,4 @@
-import { computeLineDiff } from './diff';
+import { computeRawLineDiff } from './diff';
 
 export interface ConflictHunk {
 	id: string;
@@ -26,8 +26,17 @@ function splitLines(text: string): string[] {
 	return text.replace(/\r\n/g, '\n').split('\n');
 }
 
+function pushLines(target: string[], lines: readonly string[]): void {
+	for (let i = 0; i < lines.length; i += 1) {
+		const line = lines[i];
+		if (line !== undefined) {
+			target.push(line);
+		}
+	}
+}
+
 function extractEditSpans(baseText: string, modifiedText: string): EditSpan[] {
-	const diff = computeLineDiff(baseText, modifiedText, 0);
+	const diff = computeRawLineDiff(baseText, modifiedText, 0);
 	const spans: EditSpan[] = [];
 
 	let baseCursor = 0;
@@ -153,7 +162,7 @@ export function mergeThreeWay(baseText: string, localText: string, remoteText: s
 				mergedLines.push(baseLines[baseCursor] ?? '');
 				baseCursor += 1;
 			}
-			mergedLines.push(...lSpan.replacement);
+			pushLines(mergedLines, lSpan.replacement);
 			baseCursor = lSpan.baseEnd;
 			li += 1;
 			continue;
@@ -164,7 +173,7 @@ export function mergeThreeWay(baseText: string, localText: string, remoteText: s
 				mergedLines.push(baseLines[baseCursor] ?? '');
 				baseCursor += 1;
 			}
-			mergedLines.push(...rSpan.replacement);
+			pushLines(mergedLines, rSpan.replacement);
 			baseCursor = rSpan.baseEnd;
 			ri += 1;
 			continue;
@@ -211,21 +220,32 @@ export function mergeThreeWay(baseText: string, localText: string, remoteText: s
 		const remoteOut = applySpansToRegion(baseLines, regionStart, regionEnd, clusterRemote);
 
 		if (arraysEqual(localOut, remoteOut)) {
-			mergedLines.push(...localOut);
+			pushLines(mergedLines, localOut);
 		} else {
+			const sharedTrailingEol =
+				regionEnd === baseLines.length &&
+				localOut.length >= 2 &&
+				remoteOut.length >= 2 &&
+				localOut[localOut.length - 1] === '' &&
+				remoteOut[remoteOut.length - 1] === '';
+			const conflictLocal = sharedTrailingEol ? localOut.slice(0, -1) : localOut;
+			const conflictRemote = sharedTrailingEol ? remoteOut.slice(0, -1) : remoteOut;
 			const conflictId = `conflict-${conflicts.length + 1}`;
 			const baseRegion = baseLines.slice(regionStart, regionEnd);
 			conflicts.push({
 				id: conflictId,
 				baseLines: baseRegion,
-				localLines: localOut,
-				remoteLines: remoteOut,
+				localLines: conflictLocal,
+				remoteLines: conflictRemote,
 			});
 			mergedLines.push('<<<<<<< LOCAL');
-			mergedLines.push(...localOut);
+			pushLines(mergedLines, conflictLocal);
 			mergedLines.push('=======');
-			mergedLines.push(...remoteOut);
+			pushLines(mergedLines, conflictRemote);
 			mergedLines.push('>>>>>>> REMOTE');
+			if (sharedTrailingEol) {
+				mergedLines.push('');
+			}
 		}
 
 		baseCursor = regionEnd;

@@ -1,4 +1,4 @@
-import { Notice, Platform, Plugin, TFile, TFolder, type TAbstractFile } from 'obsidian';
+import { Modal, Notice, Platform, Plugin, TFile, TFolder, type TAbstractFile } from 'obsidian';
 import type {
 	FolderMapping,
 	GitWeavePersistedData,
@@ -16,12 +16,20 @@ import { CHANGELOG_FOLDER, generateVaultChangelogNote } from './changelog/change
 import { clearEncryptionKeyCache } from './crypto/e2ee';
 import { formatLocalTime, translate } from './i18n';
 import { buildIssueRepoFolder, syncRepositoryIssues } from './issues/issue-sync';
-import { evaluatePrivacyGate } from './privacy/frontmatter-gate';
-import { scanForSecrets } from './privacy/secret-scanner';
+import { evaluatePrivacyGate, stripLeadingFrontmatter } from './privacy/frontmatter-gate';
+import { scanForSecrets, withOriginalLines } from './privacy/secret-scanner';
 import { createForgeProvider } from './providers/factory';
+import { validateApiBaseUrl } from './providers/http';
 import type { GitForgeProvider } from './providers/provider';
 import { GitWeaveSettingTab, type GitWeaveSettingsPluginHost } from './settings';
-import { GitWeaveSyncEngine, type DryRunContext, type SyncRunOptions } from './sync/engine';
+import {
+	DRAFT_PASSPHRASE_CHANGED,
+	GitWeaveSyncEngine,
+	RECOVERY_ACTION_KEYS,
+	type DryRunContext,
+	type SyncRunOptions,
+} from './sync/engine';
+import type { JournalRecoveryAction } from './sync/journal';
 import { computePlanSummary } from './sync/reconciler';
 import { IGNORE_FILE_NAME, ObsidianVaultAdapter } from './sync/snapshots';
 import { transformMarkdownOutbound } from './transforms/markdown-pipeline';
@@ -35,7 +43,7 @@ import { ShareNoteModal } from './ui/share-note-modal';
 import { SourceControlView, VIEW_TYPE_SOURCE_CONTROL, type SourceControlHost } from './ui/source-control-view';
 import { GitWeaveStatusBar, type StatusBarState } from './ui/status-bar';
 import { TimeMachineModal } from './ui/time-machine-modal';
-import { bytesToUtf8, isLikelyBinary } from './util/encoding';
+import { bytesToHex, decodeFallbackSecretScanText, tryDecodeStrictUtf8Text } from './util/encoding';
 import {
 	isHardExcludedPath,
 	isPathExcludedByLayers,
@@ -44,7 +52,17 @@ import {
 	parseIgnoreFile,
 	stripPrefix,
 } from './util/paths';
-import { createDefaultPersistedData, DEFAULT_PRIVACY_GATE, healPersistedData } from './util/settings-healer';
+import {
+	createDefaultPersistedData,
+	DEFAULT_PRIVACY_GATE,
+	healPersistedData,
+	isSameSettings,
+	sanitizeSecretKeyId,
+	waitingPassphraseId,
+} from './util/settings-healer';
+
+const DEVICE_ID_KEY = 'gitweave-device-id';
+const REMINDER_INTERVAL_MS = 10 * 60 * 1000;
 
 export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPluginHost, SourceControlHost {
 	private persisted: GitWeavePersistedData = createDefaultPersistedData();
@@ -57,64 +75,200 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	private readonly onSaveTimers = new Map<string, number>();
 	private readonly lastIntervalRunMs = new Map<string, number>();
 	private syncQueue: Promise<void> = Promise.resolve();
+	private persistedSaveQueue: Promise<void> = Promise.resolve();
 	private readonly suppressedScopes = new Map<string, number>();
+	private readonly recentNoteShares = new Map<
+		TFile,
+		{ id: string; accountId: string; filename: string; url: string; isPublic: boolean; savedToNote: boolean }
+	>();
+	private readonly activeTargetModals = new Map<string, Modal>();
+	private readonly activeDryRunModals = new Map<string, Set<Modal>>();
+	private readonly activeLargeFileModals = new Map<string, Set<Modal>>();
+	private readonly activeTimeMachineModals = new Map<string, Set<Modal>>();
+	private isUnloaded = false;
+	private runningSyncs = 0;
+	private readonly pendingIntervalRuns = new Set<string>();
+	/** Mappings whose change-triggered sync waits for other syncs and will still see the latest edits. */
+	private readonly waitingOnSaveRuns = new Set<string>();
+	private settingTab: GitWeaveSettingTab | null = null;
+	/** Targets whose last sync failed or waits for the user, so that a later success elsewhere does not hide them. */
+	private readonly targetProblems = new Map<string, 'error' | 'action-needed'>();
+	/** What a target last asked the user, so scheduled syncs do not keep opening the same dialog. */
+	private readonly askedAutomatically = new Map<string, { question: string; remindedAt: number }>();
+	/** Whether the status bar shows a problem of a target, not of a recovery. */
+	private showsTargetProblem = false;
 
 	async onload(): Promise<void> {
 		const rawData: unknown = await this.loadData();
-		this.persisted = healPersistedData(rawData, this.app.vault.configDir);
+		if (this.isUnloaded) {
+			return;
+		}
+		this.persisted = healPersistedData(rawData, this.app.vault.configDir, this.resolveDeviceId());
 		this.settings = this.persisted.settings;
 
-		this.vaultAdapter = new ObsidianVaultAdapter(this.app);
+		this.vaultAdapter = new ObsidianVaultAdapter(
+			this.app,
+			(paths, fn) => this.withSuppressedWatchers(paths, fn),
+			() => this.settings.locale,
+		);
 		this.engine = new GitWeaveSyncEngine({
 			vault: this.vaultAdapter,
 			getProvider: (accountId) => this.resolveProvider(accountId),
 			getE2eePassphrase: (mapping) => Promise.resolve(this.app.secretStorage.getSecret(mapping.encryption.secretKeyId)),
 			getPersistedData: () => this.persisted,
-			savePersistedData: async (next) => {
-				this.persisted = next;
-				this.settings = next.settings;
-				await this.saveData(next);
-				this.refreshOpenSourceControlViews();
-			},
+			savePersistedData: (next) =>
+				this.enqueuePersistedSave(async () => {
+					if (this.isUnloaded) {
+						throw new Error('GitWeave plugin instance was unloaded.');
+					}
+					// Drop states of targets that were deleted or retargeted while a sync was still running.
+					const liveTargetIds = new Set(
+						this.persisted.settings.mappings.flatMap((m) => m.targets.map((t) => t.id)),
+					);
+					const merged: GitWeavePersistedData = {
+						...next,
+						settings: this.persisted.settings,
+						targetStates: this.keepRenamedFolders(
+							Object.fromEntries(
+								Object.entries(next.targetStates).filter(
+									([targetId]) => liveTargetIds.has(targetId) || targetId in this.persisted.targetStates,
+								),
+							),
+						),
+					};
+					await this.saveData(merged);
+					this.persisted = merged;
+					this.settings = merged.settings;
+					if (!this.isUnloaded) {
+						this.refreshOpenSourceControlViews();
+					}
+				}),
 			getConfigDir: () => this.app.vault.configDir,
+			isDisposed: () => this.isUnloaded,
+			resolveLinkpath: (linkpath, sourcePath) =>
+				this.app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath)?.path ?? null,
 		});
 
 		this.registerView(VIEW_TYPE_SOURCE_CONTROL, (leaf) => new SourceControlView(leaf, this));
 
-		this.addSettingTab(new GitWeaveSettingTab(this.app, this));
+		this.settingTab = new GitWeaveSettingTab(this.app, this);
+		this.addSettingTab(this.settingTab);
 
 		this.addRibbonIcon('git-branch', translate(this.settings.locale, 'ribbonTooltip'), () => {
-			void this.openSourceControlView();
+			this.runUserAction(() => this.openSourceControlView());
 		});
 
 		if (!Platform.isMobile) {
 			const statusEl = this.addStatusBarItem();
 			this.statusBar = new GitWeaveStatusBar(statusEl, () => {
-				void this.openSourceControlView();
+				this.runUserAction(() => this.openSourceControlView());
 			});
 			this.updateStatusBar('ready');
 		}
 
 		this.registerCommands();
-		this.registerVaultWatchers();
-		this.registerScheduler();
 
 		this.app.workspace.onLayoutReady(() => {
+			if (this.isUnloaded) {
+				return;
+			}
+			this.registerVaultWatchers();
 			void this.onWorkspaceReady();
+			// Not before the vault is loaded: files Obsidian has not listed yet would look deleted.
+			this.registerScheduler();
 		});
 	}
 
 	onunload(): void {
+		this.isUnloaded = true;
 		for (const timerId of this.onSaveTimers.values()) {
 			window.clearTimeout(timerId);
 		}
 		this.onSaveTimers.clear();
+		for (const modal of this.activeTargetModals.values()) {
+			modal.close();
+		}
+		this.activeTargetModals.clear();
+		for (const modalSet of this.activeDryRunModals.values()) {
+			for (const modal of Array.from(modalSet)) {
+				modal.close();
+			}
+		}
+		this.activeDryRunModals.clear();
+		for (const modalSet of this.activeLargeFileModals.values()) {
+			for (const modal of Array.from(modalSet)) {
+				modal.close();
+			}
+		}
+		this.activeLargeFileModals.clear();
+		for (const modalSet of this.activeTimeMachineModals.values()) {
+			for (const modal of Array.from(modalSet)) {
+				modal.close();
+			}
+		}
+		this.activeTimeMachineModals.clear();
+		this.recentNoteShares.clear();
 		clearEncryptionKeyCache();
 	}
 
+	/** Random ID kept in this device's app storage, never in the synced settings file. */
+	private resolveDeviceId(): string {
+		const stored: unknown = this.app.loadLocalStorage(DEVICE_ID_KEY);
+		if (typeof stored === 'string' && stored.length > 0) {
+			return stored;
+		}
+		const random = new Uint8Array(8);
+		crypto.getRandomValues(random);
+		const created = bytesToHex(random);
+		this.app.saveLocalStorage(DEVICE_ID_KEY, created);
+		return created;
+	}
+
+	/** Another program, usually a file sync service, replaced `data.json` while Obsidian was running. */
+	async onExternalSettingsChange(): Promise<void> {
+		await this.enqueuePersistedSave(async () => {
+			const raw: unknown = await this.loadData();
+			if (this.isUnloaded || raw === null || typeof raw !== 'object') {
+				return;
+			}
+			const incoming = healPersistedData(raw, this.app.vault.configDir, this.persisted.deviceId);
+			// Take over the settings, but keep the sync states and logs that describe this running device.
+			this.persisted = {
+				...this.persisted,
+				settings: incoming.settings,
+				targetStates: this.computePrunedTargetStates(incoming.settings.mappings),
+				otherDevices: incoming.otherDevices ?? this.persisted.otherDevices,
+			};
+			this.settings = incoming.settings;
+			this.closeOrphanedTargetModals(incoming.settings.mappings);
+			this.refreshStatusBar();
+			this.refreshOpenSourceControlViews();
+			// Rows of an open settings tab would otherwise save the old values back.
+			this.settingTab?.update();
+		});
+	}
+
 	private enqueueSync<T>(task: () => Promise<T>): Promise<T> {
-		const run = this.syncQueue.then(task, task);
+		const tracked = async (): Promise<T> => {
+			this.runningSyncs += 1;
+			try {
+				await this.applyWaitingPassphrases();
+				return await task();
+			} finally {
+				this.runningSyncs -= 1;
+			}
+		};
+		const run = this.syncQueue.then(tracked, tracked);
 		this.syncQueue = run.then(
+			() => undefined,
+			() => undefined,
+		);
+		return run;
+	}
+
+	private enqueuePersistedSave<T>(task: () => Promise<T>): Promise<T> {
+		const run = this.persistedSaveQueue.then(task, task);
+		this.persistedSaveQueue = run.then(
 			() => undefined,
 			() => undefined,
 		);
@@ -161,34 +315,67 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	}
 
 	private async onWorkspaceReady(): Promise<void> {
+		if (this.isUnloaded) {
+			return;
+		}
 		if (this.persisted.activeJournal) {
 			try {
-				const journalMapping = this.settings.mappings.find(
-					(m) => m.id === this.persisted.activeJournal?.mappingId,
-				);
-				const scope = this.folderScope(journalMapping?.localFolder ?? '');
-				const recovered = await this.enqueueSync(() =>
-					this.withSuppressedWatchers(scope, () => this.engine.recoverPendingJournal()),
-				);
-				if (recovered) {
+				const recovered = await this.enqueueSync(() => {
+					if (this.isUnloaded) {
+						return Promise.resolve(null);
+					}
+					return this.engine.recoverPendingJournal();
+				});
+				if (this.isUnloaded) {
+					return;
+				}
+				if (recovered?.failure) {
+					this.tell(this.describeRecoveryFailure(recovered.failure));
+				} else if (recovered) {
 					this.notify(
 						'warn',
 						translate(this.settings.locale, 'noticeRecovered', {
-							action: recovered.recovery.action,
+							action: this.describeRecoveryAction(recovered.recovery.action),
 							count: recovered.restoredFiles,
 						}),
 					);
 				}
 			} catch (error) {
+				if (this.isUnloaded) {
+					return;
+				}
 				this.notify('error', error instanceof Error ? error.message : String(error));
 			}
 		}
 
 		for (const mapping of this.settings.mappings) {
+			if (this.isUnloaded) {
+				return;
+			}
 			if (mapping.enabled && mapping.schedule === 'on-startup') {
-				await this.syncMapping(mapping);
+				await this.syncMapping(mapping, 'auto', true);
 			}
 		}
+	}
+
+	private describeRecoveryAction(action: JournalRecoveryAction['action']): string {
+		return translate(this.settings.locale, RECOVERY_ACTION_KEYS[action]);
+	}
+
+	private describeRecoveryFailure(failure: { message: string; snapshotDir: string }): string {
+		return translate(this.settings.locale, 'noticeRecoveryFailed', {
+			error: failure.message,
+			backup: failure.snapshotDir,
+		});
+	}
+
+	runUserAction(action: () => Promise<void>): void {
+		void action().catch((err: unknown) => {
+			if (this.isUnloaded) {
+				return;
+			}
+			this.tell(err instanceof Error ? err.message : String(err));
+		});
 	}
 
 	private registerCommands(): void {
@@ -196,7 +383,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			id: 'sync-all-active-mappings',
 			name: translate(this.settings.locale, 'cmdSyncAll'),
 			callback: () => {
-				void this.syncAllEnabledMappings();
+				this.runUserAction(() => this.syncAllEnabledMappings());
 			},
 		});
 
@@ -207,10 +394,10 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				const first = this.settings.mappings.find((m) => m.enabled && m.targets.length > 0);
 				const firstTarget = first?.targets[0];
 				if (!first || !firstTarget) {
-					this.notify('warn', translate(this.settings.locale, 'scNoMappingsTitle'));
+					this.tellNoActiveMapping();
 					return;
 				}
-				void this.openDryRunModal(first.id, firstTarget.id, null);
+				this.runUserAction(() => this.openDryRunModal(first.id, firstTarget.id, null));
 			},
 		});
 
@@ -218,7 +405,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			id: 'open-source-control',
 			name: translate(this.settings.locale, 'cmdOpenSourceControl'),
 			callback: () => {
-				void this.openSourceControlView();
+				this.runUserAction(() => this.openSourceControlView());
 			},
 		});
 
@@ -233,7 +420,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				if (checking) {
 					return true;
 				}
-				void this.openTimeMachineForFile(activeFile);
+				this.runUserAction(() => this.openTimeMachineForFile(activeFile));
 				return true;
 			},
 		});
@@ -242,7 +429,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			id: 'scan-mapped-secrets',
 			name: translate(this.settings.locale, 'cmdScanSecrets'),
 			callback: () => {
-				void this.scanAllMappedFoldersForSecrets();
+				this.runUserAction(() => this.scanAllMappedFoldersForSecrets());
 			},
 		});
 
@@ -250,12 +437,12 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			id: 'recover-interrupted-sync',
 			name: translate(this.settings.locale, 'cmdRecoverJournal'),
 			checkCallback: (checking: boolean) => {
-				const hasPending = Boolean(this.persisted.activeJournal);
+				const hasPending = Boolean(this.getActiveJournal());
 				if (checking) {
 					return hasPending;
 				}
 				if (hasPending) {
-					void this.recoverJournalFromView();
+					this.runUserAction(() => this.recoverJournalFromView());
 				}
 				return hasPending;
 			},
@@ -266,13 +453,13 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			name: translate(this.settings.locale, 'cmdShareNote'),
 			checkCallback: (checking: boolean) => {
 				const activeFile = this.app.workspace.getActiveFile();
-				if (!activeFile) {
+				if (activeFile?.extension !== 'md') {
 					return false;
 				}
 				if (checking) {
 					return true;
 				}
-				void this.openShareNoteModalForFile(activeFile);
+				this.runUserAction(() => this.openShareNoteModalForFile(activeFile));
 				return true;
 			},
 		});
@@ -298,13 +485,13 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			name: translate(this.settings.locale, 'cmdCreateIssue'),
 			checkCallback: (checking: boolean) => {
 				const activeFile = this.app.workspace.getActiveFile();
-				if (!activeFile) {
+				if (activeFile?.extension !== 'md') {
 					return false;
 				}
 				if (checking) {
 					return true;
 				}
-				void this.openCreateIssueModalForFile(activeFile);
+				this.runUserAction(() => this.openCreateIssueModalForFile(activeFile));
 				return true;
 			},
 		});
@@ -329,10 +516,21 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			const mappingId = mapping.id;
 			const timerId = window.setTimeout(() => {
 				this.onSaveTimers.delete(mappingId);
-				const current = this.settings.mappings.find((m) => m.id === mappingId);
-				if (current && current.enabled && current.schedule === 'on-save') {
-					void this.syncMapping(current);
+				if (this.isUnloaded) {
+					return;
 				}
+				if (this.waitingOnSaveRuns.has(mappingId)) {
+					return;
+				}
+				this.waitingOnSaveRuns.add(mappingId);
+				void this.syncQueue.then(() => {
+					this.waitingOnSaveRuns.delete(mappingId);
+					const current = this.settings.mappings.find((m) => m.id === mappingId);
+					if (!this.isUnloaded && current && current.enabled && current.schedule === 'on-save') {
+						return this.syncMapping(current, 'auto', true);
+					}
+					return undefined;
+				});
 			}, 4000);
 			this.onSaveTimers.set(mappingId, timerId);
 		}
@@ -342,27 +540,35 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		// Auto-heal folder mapping paths when the user renames a mapped folder or parent folder inside Obsidian.
 		this.registerEvent(
 			this.app.vault.on('rename', (file: TAbstractFile, oldPath: string) => {
+				if (this.isUnloaded) {
+					return;
+				}
 				if (file instanceof TFolder) {
 					const cleanOld = normalizePosixPath(oldPath);
 					const cleanNew = normalizePosixPath(file.path);
-					let changed = false;
-					const nextMappings = this.settings.mappings.map((mapping) => {
-						if (!mapping.localFolder) {
-							return mapping;
-						}
-						if (mapping.localFolder === cleanOld) {
-							changed = true;
-							return { ...mapping, localFolder: cleanNew };
-						}
-						const nested = stripPrefix(mapping.localFolder, cleanOld);
-						if (nested !== null) {
-							changed = true;
-							return { ...mapping, localFolder: joinPosixPath(cleanNew, nested) };
-						}
-						return mapping;
-					});
-					if (changed) {
-						void this.updateSettings({ mappings: nextMappings }).then(() => {
+					this.runUserAction(async () => {
+						let mutated = false;
+						const changed = await this.updateSettingsWith((current) => {
+							const nextMappings = current.mappings.map((mapping) => {
+								if (!mapping.localFolder) {
+									return mapping;
+								}
+								if (mapping.localFolder === cleanOld) {
+									mutated = true;
+									return { ...mapping, localFolder: cleanNew };
+								}
+								const nested = stripPrefix(mapping.localFolder, cleanOld);
+								if (nested !== null) {
+									mutated = true;
+									return { ...mapping, localFolder: joinPosixPath(cleanNew, nested) };
+								}
+								return mapping;
+							});
+							return mutated ? { mappings: nextMappings } : null;
+						}, { from: cleanOld, to: cleanNew });
+						if (changed && mutated && !this.isUnloaded) {
+							// Rows of an open settings tab still hold the old folder and could not be saved anymore.
+							this.settingTab?.update();
 							this.notify(
 								'info',
 								translate(this.settings.locale, 'noticeFolderRenamed', {
@@ -370,8 +576,8 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 									newPath: cleanNew,
 								}),
 							);
-						});
-					}
+						}
+					});
 					return;
 				}
 				if (file instanceof TFile) {
@@ -383,7 +589,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 
 		this.registerEvent(
 			this.app.vault.on('modify', (file: TAbstractFile) => {
-				if (file instanceof TFile) {
+				if (!this.isUnloaded && file instanceof TFile) {
 					this.scheduleOnSaveForPath(file.path);
 				}
 			}),
@@ -391,7 +597,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 
 		this.registerEvent(
 			this.app.vault.on('create', (file: TAbstractFile) => {
-				if (file instanceof TFile) {
+				if (!this.isUnloaded && file instanceof TFile) {
 					this.scheduleOnSaveForPath(file.path);
 				}
 			}),
@@ -399,8 +605,19 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 
 		this.registerEvent(
 			this.app.vault.on('delete', (file: TAbstractFile) => {
+				if (this.isUnloaded) {
+					return;
+				}
 				if (file instanceof TFile) {
+					this.recentNoteShares.delete(file);
 					this.scheduleOnSaveForPath(file.path);
+				} else if (file instanceof TFolder) {
+					const prefix = `${normalizePosixPath(file.path)}/`;
+					for (const cachedFile of this.recentNoteShares.keys()) {
+						if (normalizePosixPath(cachedFile.path).startsWith(prefix)) {
+							this.recentNoteShares.delete(cachedFile);
+						}
+					}
 				}
 			}),
 		);
@@ -409,6 +626,9 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	private registerScheduler(): void {
 		this.registerInterval(
 			window.setInterval(() => {
+				if (this.isUnloaded) {
+					return;
+				}
 				const nowMs = Date.now();
 				for (const mapping of this.settings.mappings) {
 					if (!mapping.enabled || mapping.schedule !== 'interval') {
@@ -416,9 +636,13 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 					}
 					const last = this.lastIntervalRunMs.get(mapping.id) ?? 0;
 					const intervalMs = Math.max(1, mapping.intervalMinutes) * 60 * 1000;
-					if (nowMs - last >= intervalMs) {
+					// Skip a tick while the previous run still waits or works, so slow syncs do not pile up.
+					if (nowMs - last >= intervalMs && !this.pendingIntervalRuns.has(mapping.id)) {
 						this.lastIntervalRunMs.set(mapping.id, nowMs);
-						void this.syncMapping(mapping);
+						this.pendingIntervalRuns.add(mapping.id);
+						void this.syncMapping(mapping, 'auto', true).finally(() => {
+							this.pendingIntervalRuns.delete(mapping.id);
+						});
 					}
 				}
 			}, 30000),
@@ -458,6 +682,22 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		new Notice(`GitWeave: ${message}`);
 	}
 
+	/** Answers a direct user command. Unlike sync notices, these always appear. */
+	private tell(message: string): void {
+		new Notice(`GitWeave: ${message}`);
+	}
+
+	/** Tells the user when a manual command comes before Obsidian has listed all files. */
+	private isVaultReady(announce: boolean): boolean {
+		if (this.app.workspace.layoutReady) {
+			return true;
+		}
+		if (announce) {
+			this.tell(translate(this.settings.locale, 'noticeVaultLoading'));
+		}
+		return false;
+	}
+
 	private refreshOpenSourceControlViews(): void {
 		const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_SOURCE_CONTROL);
 		for (const leaf of leaves) {
@@ -469,51 +709,209 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 
 	// ---- Settings Host API ----
 
+	private async updateSettingsWith(
+		updater: (current: GitWeaveSettings) => Partial<GitWeaveSettings> | null,
+		/** A folder that was renamed with all its files, so the sync states stay valid. */
+		renamedFolder?: { from: string; to: string },
+	): Promise<boolean> {
+		return this.enqueuePersistedSave(async () => {
+			if (this.isUnloaded) {
+				return false;
+			}
+			const patch = updater(this.settings);
+			const targetStates = renamedFolder
+				? this.moveTargetStates(patch?.mappings ?? this.settings.mappings, renamedFolder)
+				: this.persisted.targetStates;
+			if (patch === null && targetStates === this.persisted.targetStates) {
+				return false;
+			}
+			const nextSettings: GitWeaveSettings = {
+				...this.settings,
+				...patch,
+			};
+			const candidatePersisted: GitWeavePersistedData = {
+				...this.persisted,
+				settings: nextSettings,
+				targetStates,
+			};
+			await this.saveData(candidatePersisted);
+			this.settings = nextSettings;
+			this.persisted = candidatePersisted;
+			if (this.isUnloaded) {
+				return true;
+			}
+			this.refreshStatusBar();
+			this.refreshOpenSourceControlViews();
+			return true;
+		});
+	}
+
+	/**
+	 * The engine prepares its data before a save waits in the queue. If the user renamed the mapped folder in
+	 * between, the stored state already names the new folder, and the older copy must not undo that.
+	 */
+	private keepRenamedFolders(
+		targetStates: GitWeavePersistedData['targetStates'],
+	): GitWeavePersistedData['targetStates'] {
+		const next = { ...targetStates };
+		for (const mapping of this.persisted.settings.mappings) {
+			for (const target of mapping.targets) {
+				const state = next[target.id];
+				if (state && this.persisted.targetStates[target.id]?.localFolder === mapping.localFolder) {
+					next[target.id] = { ...state, localFolder: mapping.localFolder };
+				}
+			}
+		}
+		return next;
+	}
+
+	/**
+	 * Lets sync states follow a renamed folder. The mapping may name the new folder already, if another device
+	 * renamed it and shared its settings, and the user now does the same here.
+	 */
+	private moveTargetStates(
+		nextMappings: readonly FolderMapping[],
+		renamed: { from: string; to: string },
+	): GitWeavePersistedData['targetStates'] {
+		const moved: GitWeavePersistedData['targetStates'] = {};
+		for (const mapping of nextMappings) {
+			const oldFolder = this.settings.mappings.find((m) => m.id === mapping.id)?.localFolder;
+			for (const target of mapping.targets) {
+				const state = this.persisted.targetStates[target.id];
+				const stateFolder = state?.localFolder ?? oldFolder;
+				const inside = stateFolder ? stripPrefix(stateFolder, renamed.from) : null;
+				if (
+					state &&
+					inside !== null &&
+					stateFolder !== mapping.localFolder &&
+					joinPosixPath(renamed.to, inside) === mapping.localFolder
+				) {
+					moved[target.id] = { ...state, localFolder: mapping.localFolder };
+				}
+			}
+		}
+		return Object.keys(moved).length > 0
+			? { ...this.persisted.targetStates, ...moved }
+			: this.persisted.targetStates;
+	}
+
 	async updateSettings(patch: Partial<GitWeaveSettings>): Promise<void> {
-		const nextSettings: GitWeaveSettings = {
-			...this.settings,
-			...patch,
-		};
-		this.settings = nextSettings;
-		this.persisted = {
-			...this.persisted,
-			settings: nextSettings,
-		};
-		await this.saveData(this.persisted);
-		this.updateStatusBar(this.lastStatusState, this.lastStatusDetail);
-		this.refreshOpenSourceControlViews();
+		await this.updateSettingsWith(() => patch);
 	}
 
-	async saveAccount(account: ProviderAccount, tokenInput: string): Promise<void> {
-		if (tokenInput) {
-			this.app.secretStorage.setSecret(account.secretKeyId, tokenInput);
+	async saveAccount(account: ProviderAccount, tokenInput: string, openedFrom?: ProviderAccount): Promise<void> {
+		await this.enqueuePersistedSave(async () => {
+			if (this.isUnloaded) {
+				throw new Error('GitWeave plugin instance was unloaded; reopen settings to save.');
+			}
+			const prevAccount = this.settings.accounts.find((a) => a.id === account.id);
+			if (openedFrom && !isSameSettings(prevAccount, openedFrom)) {
+				throw new Error(translate(this.settings.locale, 'accountChangedMeanwhile'));
+			}
+			const normalizedPrevUrl = prevAccount
+				? prevAccount.apiBaseUrl.trim().replace(/\/+$/, '')
+				: '';
+			const normalizedNextUrl = validateApiBaseUrl(account.apiBaseUrl, account.allowInsecureLocalhost);
+			const accountRetargeted = Boolean(
+				prevAccount &&
+					(prevAccount.kind !== account.kind || normalizedPrevUrl !== normalizedNextUrl),
+			);
+			// Never carry a stored token over to a different host or provider.
+			if (accountRetargeted && !tokenInput) {
+				throw new Error(translate(this.settings.locale, 'accountTokenRequiredOnRetarget'));
+			}
+			// A new key ID also protects other devices that share these settings but still hold the old token.
+			const savedAccount: ProviderAccount = accountRetargeted
+				? {
+						...account,
+						secretKeyId: sanitizeSecretKeyId(
+							`gitweave-token-${account.id}-${Date.now().toString(36)}`,
+							account.secretKeyId,
+						),
+					}
+				: account;
+			const nextAccounts = prevAccount
+				? this.settings.accounts.map((a) => (a.id === account.id ? savedAccount : a))
+				: [...this.settings.accounts, savedAccount];
+			let nextMappings = this.settings.mappings;
+			if (accountRetargeted) {
+				const reservedIds = new Set<string>(Object.keys(this.persisted.targetStates));
+				for (const existing of this.settings.mappings) {
+					for (const target of existing.targets) {
+						reservedIds.add(target.id);
+					}
+				}
+				let freshCounter = 1;
+				nextMappings = this.settings.mappings.map((mapping) => {
+					let mappingChanged = false;
+					const rotatedTargets = mapping.targets.map((target) => {
+						if (target.accountId !== account.id) {
+							return target;
+						}
+						mappingChanged = true;
+						let candidate = `tgt-${Date.now().toString(36)}-${freshCounter++}`;
+						while (reservedIds.has(candidate)) {
+							candidate = `tgt-${Date.now().toString(36)}-${freshCounter++}`;
+						}
+						reservedIds.add(candidate);
+						return { ...target, id: candidate };
+					});
+					return mappingChanged ? { ...mapping, targets: rotatedTargets } : mapping;
+				});
+			}
+			const nextTargetStates = accountRetargeted
+				? this.computePrunedTargetStates(nextMappings)
+				: this.persisted.targetStates;
+			const nextSettings: GitWeaveSettings = {
+				...this.settings,
+				accounts: nextAccounts,
+				mappings: nextMappings,
+			};
+			const candidatePersisted: GitWeavePersistedData = {
+				...this.persisted,
+				settings: nextSettings,
+				targetStates: nextTargetStates,
+			};
+			await this.saveData(candidatePersisted);
+			this.settings = nextSettings;
+			this.persisted = candidatePersisted;
+			if (tokenInput) {
+				this.app.secretStorage.setSecret(savedAccount.secretKeyId, tokenInput);
+			}
+			if (prevAccount && prevAccount.secretKeyId !== savedAccount.secretKeyId) {
+				this.forgetToken(prevAccount.secretKeyId);
+			}
+			if (this.isUnloaded) {
+				return;
+			}
+			if (accountRetargeted) {
+				this.closeOrphanedTargetModals(nextMappings);
+			}
+			this.refreshStatusBar();
+			this.refreshOpenSourceControlViews();
+		});
+	}
+
+	async deleteAccount(accountId: string): Promise<void> {
+		const removed = this.settings.accounts.find((a) => a.id === accountId);
+		const saved = await this.updateSettingsWith((current) => ({
+			accounts: current.accounts.filter((a) => a.id !== accountId),
+		}));
+		if (saved && removed) {
+			this.forgetToken(removed.secretKeyId);
 		}
-		const exists = this.settings.accounts.some((a) => a.id === account.id);
-		const nextAccounts = exists
-			? this.settings.accounts.map((a) => (a.id === account.id ? account : a))
-			: [...this.settings.accounts, account];
-		await this.updateSettings({ accounts: nextAccounts });
 	}
 
-	async deleteAccountAt(index: number): Promise<void> {
-		const nextAccounts = this.settings.accounts.filter((_, i) => i !== index);
-		await this.updateSettings({ accounts: nextAccounts });
-	}
-
-	async saveMapping(mapping: FolderMapping, e2eePassphraseInput: string): Promise<void> {
-		if (e2eePassphraseInput) {
-			this.app.secretStorage.setSecret(mapping.encryption.secretKeyId, e2eePassphraseInput);
-			clearEncryptionKeyCache();
+	/** Obsidian's secret storage has no delete, so overwrite the token unless another account still uses it. */
+	private forgetToken(secretKeyId: string): void {
+		if (!this.settings.accounts.some((a) => a.secretKeyId === secretKeyId)) {
+			this.app.secretStorage.setSecret(secretKeyId, '');
 		}
-		const exists = this.settings.mappings.some((m) => m.id === mapping.id);
-		const nextMappings = exists
-			? this.settings.mappings.map((m) => (m.id === mapping.id ? mapping : m))
-			: [...this.settings.mappings, mapping];
-		await this.updateSettings({ mappings: nextMappings });
 	}
 
-	async deleteMappingAt(index: number): Promise<void> {
-		const nextMappings = this.settings.mappings.filter((_, i) => i !== index);
+	private computePrunedTargetStates(
+		nextMappings: readonly FolderMapping[],
+	): GitWeavePersistedData['targetStates'] {
 		const remainingTargetIds = new Set<string>();
 		for (const mapping of nextMappings) {
 			for (const target of mapping.targets) {
@@ -526,28 +924,298 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				nextTargetStates[targetId] = state;
 			}
 		}
-		const nextSettings: GitWeaveSettings = {
-			...this.settings,
-			mappings: nextMappings,
-		};
-		this.settings = nextSettings;
-		this.persisted = {
-			...this.persisted,
-			settings: nextSettings,
-			targetStates: nextTargetStates,
-		};
-		await this.saveData(this.persisted);
-		this.refreshOpenSourceControlViews();
+		return nextTargetStates;
+	}
+
+	private closeOrphanedTargetModals(nextMappings: readonly FolderMapping[]): void {
+		const remainingTargetIds = new Set<string>();
+		const remainingMappingIds = new Set<string>();
+		for (const mapping of nextMappings) {
+			remainingMappingIds.add(mapping.id);
+			for (const target of mapping.targets) {
+				remainingTargetIds.add(target.id);
+			}
+		}
+		for (const [targetId, modal] of Array.from(this.activeTargetModals.entries())) {
+			if (!remainingTargetIds.has(targetId)) {
+				this.activeTargetModals.delete(targetId);
+				modal.close();
+			}
+		}
+		for (const [targetId, modalSet] of Array.from(this.activeDryRunModals.entries())) {
+			if (!remainingTargetIds.has(targetId)) {
+				this.activeDryRunModals.delete(targetId);
+				for (const modal of Array.from(modalSet)) {
+					modal.close();
+				}
+			}
+		}
+		for (const [mappingId, modalSet] of Array.from(this.activeLargeFileModals.entries())) {
+			if (!remainingMappingIds.has(mappingId)) {
+				this.activeLargeFileModals.delete(mappingId);
+				for (const modal of Array.from(modalSet)) {
+					modal.close();
+				}
+			}
+		}
+		for (const [targetId, modalSet] of Array.from(this.activeTimeMachineModals.entries())) {
+			if (!remainingTargetIds.has(targetId)) {
+				this.activeTimeMachineModals.delete(targetId);
+				for (const modal of Array.from(modalSet)) {
+					modal.close();
+				}
+			}
+		}
+	}
+
+	async saveMapping(
+		mapping: FolderMapping,
+		e2eePassphraseInput: string,
+		openedFrom?: FolderMapping,
+	): Promise<void> {
+		const replacesPassphrase = await this.persistMapping(mapping, e2eePassphraseInput, openedFrom);
+		if (!replacesPassphrase) {
+			return;
+		}
+		// A running sync would record its files as encrypted with the old passphrase and undo the change, so the
+		// new one waits for it. The dialog need not. Every queued sync applies waiting passphrases first.
+		const isSyncRunning = this.runningSyncs > 0;
+		const change = this.enqueueSync(() => Promise.resolve());
+		if (isSyncRunning) {
+			this.tell(translate(this.settings.locale, 'noticePassphraseWaiting'));
+			this.runUserAction(() => change);
+		} else {
+			await change;
+		}
+	}
+
+	/** Takes over new passphrases that waited for a sync. They are stored, so they also survive a restart. */
+	private async applyWaitingPassphrases(): Promise<void> {
+		const { secretStorage } = this.app;
+		const secretKeyIds = new Set(this.settings.mappings.map((m) => m.encryption.secretKeyId));
+		for (const secretKeyId of secretKeyIds) {
+			if (!secretStorage.getSecret(waitingPassphraseId(secretKeyId))) {
+				continue;
+			}
+			await this.enqueuePersistedSave(async () => {
+				const passphrase = secretStorage.getSecret(waitingPassphraseId(secretKeyId));
+				if (this.isUnloaded || !passphrase) {
+					return;
+				}
+				let { targetStates } = this.persisted;
+				for (const mapping of this.settings.mappings) {
+					if (mapping.encryption.secretKeyId === secretKeyId) {
+						targetStates = this.markForReencryption(targetStates, mapping);
+					}
+				}
+				const candidatePersisted: GitWeavePersistedData = { ...this.persisted, targetStates };
+				await this.saveData(candidatePersisted);
+				if (this.isUnloaded) {
+					// The next plugin instance may have read the settings before this save, so let it start over.
+					return;
+				}
+				this.persisted = candidatePersisted;
+				secretStorage.setSecret(secretKeyId, passphrase);
+				secretStorage.setSecret(waitingPassphraseId(secretKeyId), '');
+				clearEncryptionKeyCache();
+			});
+		}
+	}
+
+	/** Returns whether the passphrase replaces another one, and therefore waits until no sync is running. */
+	private storePassphrase(secretKeyId: string, passphrase: string): boolean {
+		const { secretStorage } = this.app;
+		const stored = secretStorage.getSecret(secretKeyId);
+		if (stored && stored !== passphrase) {
+			secretStorage.setSecret(waitingPassphraseId(secretKeyId), passphrase);
+			return true;
+		}
+		secretStorage.setSecret(secretKeyId, passphrase);
+		// Entering the current passphrase again takes back a change that is still waiting.
+		if (secretStorage.getSecret(waitingPassphraseId(secretKeyId))) {
+			secretStorage.setSecret(waitingPassphraseId(secretKeyId), '');
+		}
+		clearEncryptionKeyCache();
+		return false;
+	}
+
+	private async persistMapping(
+		mapping: FolderMapping,
+		e2eePassphraseInput: string,
+		openedFrom: FolderMapping | undefined,
+	): Promise<boolean> {
+		return this.enqueuePersistedSave(async () => {
+			if (this.isUnloaded) {
+				throw new Error('GitWeave plugin instance was unloaded; reopen settings to save.');
+			}
+			const prevMapping = this.settings.mappings.find((m) => m.id === mapping.id);
+			if (openedFrom && !isSameSettings(prevMapping, openedFrom)) {
+				throw new Error(translate(this.settings.locale, 'mappingChangedMeanwhile'));
+			}
+			const reservedIds = new Set<string>(Object.keys(this.persisted.targetStates));
+			const otherMappingTargetIds = new Set<string>();
+			for (const existing of this.settings.mappings) {
+				for (const target of existing.targets) {
+					reservedIds.add(target.id);
+					if (existing.id !== mapping.id) {
+						otherMappingTargetIds.add(target.id);
+					}
+				}
+			}
+			const localFolderChanged = Boolean(
+				prevMapping && normalizePosixPath(mapping.localFolder) !== normalizePosixPath(prevMapping.localFolder),
+			);
+			let freshCounter = 1;
+			const seenTargetIds = new Set<string>();
+			const safeTargets = mapping.targets.map((target) => {
+				const prevTarget = prevMapping?.targets.find((t) => t.id === target.id);
+				const retargeted = Boolean(
+					prevTarget &&
+						(localFolderChanged ||
+							target.accountId !== prevTarget.accountId ||
+							target.owner.trim().toLowerCase() !== prevTarget.owner.trim().toLowerCase() ||
+							target.repo.trim().toLowerCase() !== prevTarget.repo.trim().toLowerCase() ||
+							(target.branch.trim() || 'main') !== (prevTarget.branch.trim() || 'main') ||
+							normalizePosixPath(target.remotePath) !== normalizePosixPath(prevTarget.remotePath)),
+				);
+				const collides =
+					otherMappingTargetIds.has(target.id) ||
+					seenTargetIds.has(target.id) ||
+					(!prevTarget && Object.prototype.hasOwnProperty.call(this.persisted.targetStates, target.id));
+				let targetId = target.id;
+				if (retargeted || collides) {
+					let candidate = `tgt-${Date.now().toString(36)}-${freshCounter++}`;
+					while (reservedIds.has(candidate) || seenTargetIds.has(candidate)) {
+						candidate = `tgt-${Date.now().toString(36)}-${freshCounter++}`;
+					}
+					targetId = candidate;
+				}
+				reservedIds.add(targetId);
+				seenTargetIds.add(targetId);
+				return targetId === target.id ? target : { ...target, id: targetId };
+			});
+			const sanitizedMapping: FolderMapping = {
+				...mapping,
+				targets: safeTargets,
+			};
+			const nextMappings = prevMapping
+				? this.settings.mappings.map((m) => (m.id === mapping.id ? sanitizedMapping : m))
+				: [...this.settings.mappings, sanitizedMapping];
+			const nextTargetStates = this.computePrunedTargetStates(nextMappings);
+			const nextSettings: GitWeaveSettings = {
+				...this.settings,
+				mappings: nextMappings,
+			};
+			const candidatePersisted: GitWeavePersistedData = {
+				...this.persisted,
+				settings: nextSettings,
+				targetStates: nextTargetStates,
+			};
+			await this.saveData(candidatePersisted);
+			this.settings = nextSettings;
+			this.persisted = candidatePersisted;
+			const replacesPassphrase = e2eePassphraseInput
+				? this.storePassphrase(mapping.encryption.secretKeyId, e2eePassphraseInput)
+				: false;
+			if (this.isUnloaded) {
+				return replacesPassphrase;
+			}
+			this.closeOrphanedTargetModals(nextMappings);
+			this.refreshStatusBar();
+			this.refreshOpenSourceControlViews();
+			return replacesPassphrase;
+		});
+	}
+
+	/** After a passphrase change the next sync uploads every file again, so one passphrase opens them all. */
+	private markForReencryption(
+		targetStates: GitWeavePersistedData['targetStates'],
+		mapping: FolderMapping,
+	): GitWeavePersistedData['targetStates'] {
+		const next = { ...targetStates };
+		for (const target of mapping.targets) {
+			const state = next[target.id];
+			if (!state) {
+				continue;
+			}
+			next[target.id] = {
+				...state,
+				files: Object.fromEntries(
+					Object.entries(state.files).map(([path, file]) => [
+						path,
+						file.encrypted ? { ...file, reencrypt: true } : file,
+					]),
+				),
+				...(state.draftBranches
+					? {
+							draftBranches: Object.fromEntries(
+								Object.entries(state.draftBranches).map(([branch, entries]) => [
+									branch,
+									Object.fromEntries(
+										Object.entries(entries).map(([path, entry]) => [
+											path,
+											entry.deleted
+												? entry
+												: { ...entry, localPlainSha: DRAFT_PASSPHRASE_CHANGED, localRawKey: undefined },
+										]),
+									),
+								]),
+							),
+						}
+					: {}),
+			};
+		}
+		return next;
+	}
+
+	async deleteMapping(mappingId: string): Promise<void> {
+		await this.enqueuePersistedSave(async () => {
+			if (this.isUnloaded) {
+				return;
+			}
+			const removed = this.settings.mappings.find((m) => m.id === mappingId);
+			const nextMappings = this.settings.mappings.filter((m) => m.id !== mappingId);
+			const nextTargetStates = this.computePrunedTargetStates(nextMappings);
+			const nextSettings: GitWeaveSettings = {
+				...this.settings,
+				mappings: nextMappings,
+			};
+			const candidatePersisted: GitWeavePersistedData = {
+				...this.persisted,
+				settings: nextSettings,
+				targetStates: nextTargetStates,
+			};
+			await this.saveData(candidatePersisted);
+			this.settings = nextSettings;
+			this.persisted = candidatePersisted;
+			if (removed && !nextMappings.some((m) => m.encryption.secretKeyId === removed.encryption.secretKeyId)) {
+				// Nothing else can use this passphrase: a new mapping gets a new ID.
+				const { secretKeyId } = removed.encryption;
+				for (const id of [secretKeyId, waitingPassphraseId(secretKeyId)]) {
+					if (this.app.secretStorage.getSecret(id)) {
+						this.app.secretStorage.setSecret(id, '');
+					}
+				}
+			}
+			if (this.isUnloaded) {
+				return;
+			}
+			this.closeOrphanedTargetModals(nextMappings);
+			this.refreshStatusBar();
+			this.refreshOpenSourceControlViews();
+		});
 	}
 
 	async reorderMappings(oldIndex: number, newIndex: number): Promise<void> {
-		const copy = [...this.settings.mappings];
-		const [moved] = copy.splice(oldIndex, 1);
-		if (!moved) {
-			return;
-		}
-		copy.splice(newIndex, 0, moved);
-		await this.updateSettings({ mappings: copy });
+		await this.updateSettingsWith((current) => {
+			const copy = [...current.mappings];
+			const [moved] = copy.splice(oldIndex, 1);
+			if (!moved) {
+				return null;
+			}
+			copy.splice(newIndex, 0, moved);
+			return { mappings: copy };
+		});
 	}
 
 	openPluginSettings(): void {
@@ -576,7 +1244,8 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	}
 
 	getActiveJournal(): SyncJournalEntry | null {
-		return this.persisted.activeJournal;
+		// While a sync runs here, its own journal is unfinished but not interrupted.
+		return this.runningSyncs > 0 ? null : this.persisted.activeJournal;
 	}
 
 	getRecentLogs(): SyncLogEntry[] {
@@ -584,6 +1253,9 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	}
 
 	async openSourceControlView(): Promise<void> {
+		if (this.isUnloaded) {
+			return;
+		}
 		const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE_SOURCE_CONTROL)[0];
 		if (existing) {
 			await this.app.workspace.revealLeaf(existing);
@@ -592,8 +1264,16 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		const leaf = this.app.workspace.getRightLeaf(false);
 		if (leaf) {
 			await leaf.setViewState({ type: VIEW_TYPE_SOURCE_CONTROL, active: true });
+			if (this.isUnloaded) {
+				return;
+			}
 			await this.app.workspace.revealLeaf(leaf);
 		}
+	}
+
+	private missingMappingError(mappings: readonly FolderMapping[], mappingId: string): Error {
+		const label = mappings.find((m) => m.id === mappingId)?.label ?? mappingId;
+		return new Error(translate(this.settings.locale, 'syncMappingRemoved', { mapping: label }));
 	}
 
 	private findMappingAndTarget(mappingId: string, targetId: string): { mapping: FolderMapping; target: MappingTarget } | null {
@@ -609,15 +1289,26 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		mappingId: string,
 		targetId: string,
 		stagedPaths: ReadonlySet<string> | null,
+		pullRequestMode?: boolean,
 	): Promise<DryRunContext | null> {
+		if (this.isUnloaded || !this.isVaultReady(true)) {
+			return null;
+		}
 		const pair = this.findMappingAndTarget(mappingId, targetId);
 		if (!pair) {
 			return null;
 		}
 		try {
-			return await this.engine.computeDryRun(pair.mapping, pair.target, { stagedPaths });
+			const overrideBranchMode =
+				pullRequestMode === undefined ? undefined : pullRequestMode ? 'pull-request' : 'direct';
+			return await this.engine.computeDryRun(pair.mapping, pair.target, {
+				stagedPaths,
+				overrideBranchMode,
+			});
 		} catch (error) {
-			this.notify('error', error instanceof Error ? error.message : String(error));
+			if (!this.isUnloaded) {
+				this.tell(error instanceof Error ? error.message : String(error));
+			}
 			return null;
 		}
 	}
@@ -626,48 +1317,149 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		mappingId: string,
 		targetId: string,
 		stagedPaths: ReadonlySet<string> | null,
+		pullRequestMode?: boolean,
+		commitMessage?: string,
+		onSyncCompleted?: () => void,
+		shouldOpen?: () => boolean,
 	): Promise<void> {
+		if (this.isUnloaded) {
+			return;
+		}
 		const pair = this.findMappingAndTarget(mappingId, targetId);
 		if (!pair) {
 			return;
 		}
-		const ctx = await this.computeDryRunForView(mappingId, targetId, stagedPaths);
-		if (!ctx) {
+		const ctx = await this.computeDryRunForView(mappingId, targetId, stagedPaths, pullRequestMode);
+		if (!ctx || this.isUnloaded || (shouldOpen && !shouldOpen())) {
 			return;
 		}
-		new DryRunModal({
+		const livePair = this.findMappingAndTarget(mappingId, targetId);
+		if (!livePair) {
+			return;
+		}
+		const overrideBranchMode =
+			pullRequestMode === undefined ? undefined : pullRequestMode ? 'pull-request' : 'direct';
+		const remappedOps =
+			stagedPaths === null
+				? ctx.plan.operations
+				: ctx.plan.operations.map((op) =>
+						(op.kind === 'conflict' ||
+							op.kind === 'three-way-merge' ||
+							op.kind === 'blocked-by-secret') &&
+						!stagedPaths.has(op.path)
+							? { ...op, kind: 'unstaged-skip' as const, byteDelta: 0 }
+							: op,
+					);
+		const displayPlan =
+			stagedPaths === null
+				? ctx.plan
+				: {
+						...ctx.plan,
+						operations: remappedOps,
+						secretFindings: ctx.plan.secretFindings.filter((f) => stagedPaths.has(f.path)),
+						summary: computePlanSummary(remappedOps),
+					};
+		const modal = new DryRunModal({
 			app: this.app,
 			locale: this.settings.locale,
-			plan: ctx.plan,
-			loadDiff: (op) => this.engine.previewOperationDiff(pair.mapping, pair.target, ctx, op),
-			onExecute: () => this.executeTargetWithModals(pair.mapping, pair.target, { stagedPaths }),
+			plan: displayPlan,
+			hasPendingDraftWork: ctx.hasPendingDraftWork,
+			mappingEnabled: livePair.mapping.enabled,
+			loadDiff: (op) => {
+				if (this.isUnloaded) {
+					return Promise.reject(new Error('GitWeave plugin instance was unloaded.'));
+				}
+				const currentPair = this.findMappingAndTarget(mappingId, targetId);
+				if (!currentPair) {
+					return Promise.reject(new Error(translate(this.settings.locale, 'scNoMappingsTitle')));
+				}
+				return this.engine.previewOperationDiff(currentPair.mapping, currentPair.target, ctx, op);
+			},
+			onExecute: async () => {
+				const ok = await this.executeTargetWithModals(
+					livePair.mapping,
+					livePair.target,
+					{
+						stagedPaths,
+						confirmedPlan: true,
+						overrideBranchMode,
+						...(commitMessage ? { commitMessage } : {}),
+					},
+					'manual',
+					true,
+				);
+				if (ok) {
+					onSyncCompleted?.();
+				}
+			},
 			onIgnoreLargeFile: (file) => {
-				this.openLargeFileModal(pair.mapping.id, file, () => {
+				this.openLargeFileModal(livePair.mapping.id, file, () => {
 					this.refreshOpenSourceControlViews();
 				});
 			},
-		}).open();
+			onModalClose: () => {
+				const set = this.activeDryRunModals.get(targetId);
+				if (set) {
+					set.delete(modal);
+					if (set.size === 0) {
+						this.activeDryRunModals.delete(targetId);
+					}
+				}
+			},
+		});
+		let dryRunSet = this.activeDryRunModals.get(targetId);
+		if (!dryRunSet) {
+			dryRunSet = new Set<Modal>();
+			this.activeDryRunModals.set(targetId, dryRunSet);
+		}
+		dryRunSet.add(modal);
+		modal.open();
 	}
 
 	openLargeFileModal(mappingId: string, file: OversizedFileEntry, onRuleAdded: () => void): void {
+		if (this.isUnloaded) {
+			return;
+		}
 		const mapping = this.settings.mappings.find((m) => m.id === mappingId);
 		if (!mapping) {
 			return;
 		}
-		new LargeFileModal({
+		const modal = new LargeFileModal({
 			app: this.app,
 			locale: this.settings.locale,
 			file,
 			maxFileSizeMb: this.settings.maxFileSizeMb,
 			onAddIgnoreRule: async (pattern) => {
-				const ignoreScope = joinPosixPath(mapping.localFolder, IGNORE_FILE_NAME);
-				const result = await this.withSuppressedWatchers(ignoreScope, () =>
-					this.engine.addIgnoreRuleForMapping(mapping, pattern),
-				);
-				onRuleAdded();
+				if (this.isUnloaded) {
+					throw new Error('GitWeave plugin instance was unloaded.');
+				}
+				const liveMapping = this.settings.mappings.find((m) => m.id === mappingId);
+				if (!liveMapping) {
+					throw new Error(translate(this.settings.locale, 'scNoMappingsTitle'));
+				}
+				const result = await this.engine.addIgnoreRuleForMapping(liveMapping, pattern);
+				if (!this.isUnloaded) {
+					onRuleAdded();
+				}
 				return result;
 			},
-		}).open();
+			onModalClose: () => {
+				const set = this.activeLargeFileModals.get(mappingId);
+				if (set) {
+					set.delete(modal);
+					if (set.size === 0) {
+						this.activeLargeFileModals.delete(mappingId);
+					}
+				}
+			},
+		});
+		let largeSet = this.activeLargeFileModals.get(mappingId);
+		if (!largeSet) {
+			largeSet = new Set<Modal>();
+			this.activeLargeFileModals.set(mappingId, largeSet);
+		}
+		largeSet.add(modal);
+		modal.open();
 	}
 
 	async openFileDiffFromView(
@@ -675,27 +1467,82 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		targetId: string,
 		ctx: DryRunContext,
 		op: PlannedOperation,
+		pullRequestMode?: boolean,
+		commitMessage?: string,
+		onSyncCompleted?: () => void,
 	): Promise<void> {
+		if (this.isUnloaded) {
+			return;
+		}
 		const pair = this.findMappingAndTarget(mappingId, targetId);
 		if (!pair) {
 			return;
 		}
-		const singleOpPlan = {
-			...ctx.plan,
-			operations: [op],
-			summary: computePlanSummary([op]),
-		};
 		const stagedSet = new Set<string>([op.path]);
 		if (op.previousPath) {
 			stagedSet.add(op.previousPath);
 		}
-		new DryRunModal({
+		const singleOpPlan = {
+			...ctx.plan,
+			operations: [op],
+			secretFindings: ctx.plan.secretFindings.filter((f) => stagedSet.has(f.path)),
+			oversizedFiles: (ctx.plan.oversizedFiles ?? []).filter((f) => stagedSet.has(f.path)),
+			summary: computePlanSummary([op]),
+		};
+		const overrideBranchMode =
+			pullRequestMode === undefined ? undefined : pullRequestMode ? 'pull-request' : 'direct';
+		const additionalPullCount = ctx.plan.operations.filter(
+			(item) => item !== op && item.kind.startsWith('pull-'),
+		).length;
+		const modal = new DryRunModal({
 			app: this.app,
 			locale: this.settings.locale,
 			plan: singleOpPlan,
-			loadDiff: (targetOp) => this.engine.previewOperationDiff(pair.mapping, pair.target, ctx, targetOp),
-			onExecute: () => this.executeTargetWithModals(pair.mapping, pair.target, { stagedPaths: stagedSet }),
-		}).open();
+			mappingEnabled: pair.mapping.enabled,
+			additionalPullCount,
+			loadDiff: (targetOp) => {
+				if (this.isUnloaded) {
+					return Promise.reject(new Error('GitWeave plugin instance was unloaded.'));
+				}
+				const currentPair = this.findMappingAndTarget(mappingId, targetId);
+				if (!currentPair) {
+					return Promise.reject(new Error(translate(this.settings.locale, 'scNoMappingsTitle')));
+				}
+				return this.engine.previewOperationDiff(currentPair.mapping, currentPair.target, ctx, targetOp);
+			},
+			onExecute: async () => {
+				const ok = await this.executeTargetWithModals(
+					pair.mapping,
+					pair.target,
+					{
+						stagedPaths: stagedSet,
+						overrideBranchMode,
+						...(commitMessage ? { commitMessage } : {}),
+					},
+					'manual',
+					true,
+				);
+				if (ok) {
+					onSyncCompleted?.();
+				}
+			},
+			onModalClose: () => {
+				const set = this.activeDryRunModals.get(targetId);
+				if (set) {
+					set.delete(modal);
+					if (set.size === 0) {
+						this.activeDryRunModals.delete(targetId);
+					}
+				}
+			},
+		});
+		let dryRunSet = this.activeDryRunModals.get(targetId);
+		if (!dryRunSet) {
+			dryRunSet = new Set<Modal>();
+			this.activeDryRunModals.set(targetId, dryRunSet);
+		}
+		dryRunSet.add(modal);
+		modal.open();
 	}
 
 	async runSyncFromView(params: {
@@ -704,59 +1551,88 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		stagedPaths: ReadonlySet<string> | null;
 		commitMessage: string;
 		pullRequestMode: boolean;
-	}): Promise<void> {
+	}): Promise<boolean> {
 		const pair = this.findMappingAndTarget(params.mappingId, params.targetId);
 		if (!pair) {
-			return;
+			return false;
 		}
-		await this.executeTargetWithModals(pair.mapping, pair.target, {
-			stagedPaths: params.stagedPaths,
-			commitMessage: params.commitMessage,
-			overrideBranchMode: params.pullRequestMode ? 'pull-request' : 'direct',
-		});
+		return this.executeTargetWithModals(
+			pair.mapping,
+			pair.target,
+			{
+				stagedPaths: params.stagedPaths,
+				commitMessage: params.commitMessage,
+				overrideBranchMode: params.pullRequestMode ? 'pull-request' : 'direct',
+			},
+			'manual',
+			true,
+		);
 	}
 
 	async recoverJournalFromView(): Promise<void> {
+		if (this.isUnloaded || !this.isVaultReady(true)) {
+			return;
+		}
 		try {
-			const journalMapping = this.settings.mappings.find(
-				(m) => m.id === this.persisted.activeJournal?.mappingId,
-			);
-			const scope = this.folderScope(journalMapping?.localFolder ?? '');
-			const res = await this.enqueueSync(() =>
-				this.withSuppressedWatchers(scope, () => this.engine.recoverPendingJournal()),
-			);
-			if (res) {
-				this.notify(
-					'info',
+			const res = await this.enqueueSync(() => {
+				if (this.isUnloaded) {
+					return Promise.resolve(null);
+				}
+				return this.engine.recoverPendingJournal();
+			});
+			if (this.isUnloaded) {
+				return;
+			}
+			if (res?.failure) {
+				this.updateStatusBar('error');
+				this.tell(this.describeRecoveryFailure(res.failure));
+			} else if (res) {
+				this.tell(
 					translate(this.settings.locale, 'noticeRecoveryComplete', {
-						action: res.recovery.action,
+						action: this.describeRecoveryAction(res.recovery.action),
 						count: res.restoredFiles,
 					}),
 				);
 				this.updateStatusBar('ready');
 			}
 		} catch (error) {
+			if (this.isUnloaded) {
+				return;
+			}
 			this.updateStatusBar('error');
-			this.notify('error', error instanceof Error ? error.message : String(error));
+			this.tell(error instanceof Error ? error.message : String(error));
 		}
 	}
 
 	// ---- Sync Execution Orchestration ----
 
+	private tellNoActiveMapping(): void {
+		this.tell(
+			translate(
+				this.settings.locale,
+				this.settings.mappings.length > 0 ? 'noticeAllMappingsPaused' : 'scNoMappingsTitle',
+			),
+		);
+	}
+
 	async syncAllEnabledMappings(): Promise<void> {
 		const enabled = this.settings.mappings.filter((m) => m.enabled);
 		if (enabled.length === 0) {
-			this.notify('warn', translate(this.settings.locale, 'scNoMappingsTitle'));
+			this.tellNoActiveMapping();
 			return;
 		}
 		for (const mapping of enabled) {
-			await this.syncMapping(mapping);
+			await this.syncMapping(mapping, 'manual', true);
 		}
 	}
 
-	async syncMapping(mapping: FolderMapping): Promise<void> {
+	async syncMapping(
+		mapping: FolderMapping,
+		trigger: 'manual' | 'auto' = 'manual',
+		requireEnabled = trigger === 'auto',
+	): Promise<void> {
 		for (const target of mapping.targets) {
-			await this.executeTargetWithModals(mapping, target, {});
+			await this.executeTargetWithModals(mapping, target, {}, trigger, requireEnabled);
 		}
 	}
 
@@ -764,52 +1640,242 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		mapping: FolderMapping,
 		target: MappingTarget,
 		options: SyncRunOptions,
-	): Promise<void> {
+		trigger: 'manual' | 'auto' = 'manual',
+		requireEnabled = trigger === 'auto',
+	): Promise<boolean> {
 		try {
-			const scope = this.folderScope(mapping.localFolder);
-			const result = await this.enqueueSync(async () => {
+			if (this.isUnloaded || !this.isVaultReady(trigger === 'manual')) {
+				return false;
+			}
+			// Always resolve fresh mapping/target inside the queue so privacy/E2EE/folder updates apply immediately.
+			const queued = await this.enqueueSync(async () => {
+				if (this.isUnloaded) {
+					return { result: null, pausedLabel: null as string | null, missingTarget: false };
+				}
+				const livePair = this.findMappingAndTarget(mapping.id, target.id);
+				if (!livePair) {
+					return { result: null, pausedLabel: null as string | null, missingTarget: true };
+				}
+				if (requireEnabled && !livePair.mapping.enabled) {
+					return { result: null, pausedLabel: livePair.mapping.label, missingTarget: false };
+				}
+				this.showsTargetProblem = false;
 				this.updateStatusBar('syncing');
-				return this.withSuppressedWatchers(scope, () => this.engine.executeSync(mapping, target, options));
+				const syncResult = await this.engine.executeSync(livePair.mapping, livePair.target, options);
+				return { result: syncResult, pausedLabel: null as string | null, missingTarget: false };
 			});
+			const { result, pausedLabel, missingTarget } = queued;
+
+			if (!result || this.isUnloaded) {
+				if (!this.isUnloaded && missingTarget && trigger === 'manual') {
+					this.tell(translate(this.settings.locale, 'syncMappingRemoved', { mapping: mapping.label }));
+				} else if (!this.isUnloaded && pausedLabel && trigger === 'manual') {
+					this.tell(`${pausedLabel}: ${translate(this.settings.locale, 'statusPaused')}`);
+				}
+				return false;
+			}
+
+			if (
+				(result.status === 'blocked-secret' || result.status === 'needs-conflict-resolution') &&
+				!this.findMappingAndTarget(mapping.id, target.id)
+			) {
+				this.updateStatusBar('ready');
+				return false;
+			}
+
+			// If the user closed the dialog, scheduled syncs do not open it again for the same files.
+			if (result.status === 'blocked-secret' || result.status === 'needs-conflict-resolution') {
+				const question = JSON.stringify([
+					result.status,
+					...result.conflicts,
+					...result.secretFindings.map((finding) => `${finding.path}\n${finding.ruleId}\n${finding.redactedPreview}`),
+				]);
+				if (
+					trigger === 'auto' &&
+					(this.activeTargetModals.has(target.id) || this.askedAutomatically.get(target.id)?.question === question)
+				) {
+					this.showTargetResult(target.id, 'action-needed');
+					this.remindWithoutStatusBar(target.id, `${mapping.label}: ${result.message}`);
+					return false;
+				}
+				this.askedAutomatically.set(target.id, { question, remindedAt: Date.now() });
+			}
 
 			if (result.status === 'blocked-secret') {
-				this.updateStatusBar('action-needed');
-				new SecretGuardModal({
-					app: this.app,
-					locale: this.settings.locale,
-					findings: result.secretFindings,
-					onOverrideOnce: () =>
-						this.executeTargetWithModals(mapping, target, {
-							...options,
-							allowSecretsOverride: true,
-						}),
-				}).open();
-				return;
+				this.showTargetResult(target.id, 'action-needed');
+				this.activeTargetModals.get(target.id)?.close();
+				const nextApproved = new Set<string>(options.approvedSecretFingerprints ?? []);
+				for (const finding of result.secretFindings) {
+					if (finding.fingerprint) {
+						nextApproved.add(finding.fingerprint);
+					}
+				}
+				const secretFindings = result.secretFindings;
+				if (trigger === 'auto') {
+					const modal = new SecretGuardModal({
+						app: this.app,
+						locale: this.settings.locale,
+						findings: secretFindings,
+						onOverrideOnce: async () => {
+							await this.executeTargetWithModals(
+								mapping,
+								target,
+								{
+									...options,
+									approvedSecretFingerprints: nextApproved,
+								},
+								'manual',
+								requireEnabled,
+							);
+						},
+						onModalClose: () => {
+							if (this.activeTargetModals.get(target.id) === modal) {
+								this.activeTargetModals.delete(target.id);
+							}
+						},
+					});
+					this.activeTargetModals.set(target.id, modal);
+					modal.open();
+					return false;
+				}
+				return await new Promise<boolean>((resolveModal) => {
+					let continued = false;
+					const modal = new SecretGuardModal({
+						app: this.app,
+						locale: this.settings.locale,
+						findings: secretFindings,
+						onOverrideOnce: async () => {
+							continued = true;
+							try {
+								const ok = await this.executeTargetWithModals(
+									mapping,
+									target,
+									{
+										...options,
+										approvedSecretFingerprints: nextApproved,
+									},
+									'manual',
+									requireEnabled,
+								);
+								resolveModal(ok);
+							} catch {
+								resolveModal(false);
+							}
+						},
+						onModalClose: () => {
+							if (this.activeTargetModals.get(target.id) === modal) {
+								this.activeTargetModals.delete(target.id);
+							}
+							queueMicrotask(() => {
+								if (!continued) {
+									resolveModal(false);
+								}
+							});
+						},
+					});
+					this.activeTargetModals.set(target.id, modal);
+					modal.open();
+				});
 			}
 
 			if (result.status === 'needs-conflict-resolution' && result.conflictItems) {
-				this.updateStatusBar('action-needed');
-				new ConflictModal({
-					app: this.app,
-					locale: this.settings.locale,
-					conflicts: result.conflictItems,
-					onResolve: (resolutions) =>
-						this.executeTargetWithModals(mapping, target, {
-							...options,
-							resolvedConflicts: resolutions,
-						}),
-				}).open();
-				return;
+				this.showTargetResult(target.id, 'action-needed');
+				this.activeTargetModals.get(target.id)?.close();
+				const conflictItems = result.conflictItems;
+				if (trigger === 'auto') {
+					const modal = new ConflictModal({
+						app: this.app,
+						locale: this.settings.locale,
+						conflicts: conflictItems,
+						onResolve: async (resolutions) => {
+							return this.executeTargetWithModals(
+								mapping,
+								target,
+								{
+									...options,
+									resolvedConflicts: {
+										...(options.resolvedConflicts ?? {}),
+										...resolutions,
+									},
+								},
+								'manual',
+								requireEnabled,
+							);
+						},
+						onModalClose: () => {
+							if (this.activeTargetModals.get(target.id) === modal) {
+								this.activeTargetModals.delete(target.id);
+							}
+						},
+					});
+					this.activeTargetModals.set(target.id, modal);
+					modal.open();
+					return false;
+				}
+				return await new Promise<boolean>((resolveModal) => {
+					let continued = false;
+					const modal = new ConflictModal({
+						app: this.app,
+						locale: this.settings.locale,
+						conflicts: conflictItems,
+						onResolve: async (resolutions) => {
+							continued = true;
+							try {
+								const ok = await this.executeTargetWithModals(
+									mapping,
+									target,
+									{
+										...options,
+										resolvedConflicts: {
+											...(options.resolvedConflicts ?? {}),
+											...resolutions,
+										},
+									},
+									'manual',
+									requireEnabled,
+								);
+								if (ok) {
+									resolveModal(true);
+									return true;
+								}
+								if (this.activeTargetModals.get(target.id) === modal) {
+									continued = false;
+								} else {
+									resolveModal(false);
+								}
+								return false;
+							} catch (error) {
+								if (this.activeTargetModals.get(target.id) === modal) {
+									continued = false;
+									throw error;
+								}
+								resolveModal(false);
+								return false;
+							}
+						},
+						onModalClose: () => {
+							if (this.activeTargetModals.get(target.id) === modal) {
+								this.activeTargetModals.delete(target.id);
+							}
+							queueMicrotask(() => {
+								if (!continued) {
+									resolveModal(false);
+								}
+							});
+						},
+					});
+					this.activeTargetModals.set(target.id, modal);
+					modal.open();
+				});
 			}
 
 			if (result.status === 'error' || result.status === 'aborted') {
-				this.updateStatusBar('error');
+				this.showTargetResult(target.id, 'error');
 				this.notify('error', result.message);
-				return;
+				return false;
 			}
 
-			const timeText = formatLocalTime(new Date(), this.settings.locale);
-			this.updateStatusBar('synced', timeText);
+			this.showTargetResult(target.id, 'synced');
 			if (result.pullRequest) {
 				this.notify(
 					'info',
@@ -817,18 +1883,80 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				);
 			} else if (result.status === 'synced') {
 				this.notify('info', result.message);
+			} else if (trigger === 'manual') {
+				this.notify('info', `${mapping.label}: ${result.message}`);
 			}
+			return true;
 		} catch (error) {
-			this.updateStatusBar('error');
+			if (this.isUnloaded) {
+				return false;
+			}
+			this.showTargetResult(target.id, 'error');
 			this.notify('error', error instanceof Error ? error.message : String(error));
+			return false;
 		}
+	}
+
+	/** Forgets problems of paused and removed targets, because no later sync would clear them. */
+	private forgetInactiveProblems(exceptPausedTargetId?: string): void {
+		const syncedTargetIds = new Set(
+			this.settings.mappings.flatMap((m) =>
+				m.targets.filter((t) => m.enabled || t.id === exceptPausedTargetId).map((t) => t.id),
+			),
+		);
+		for (const id of Array.from(this.targetProblems.keys())) {
+			if (!syncedTargetIds.has(id)) {
+				this.targetProblems.delete(id);
+			}
+		}
+	}
+
+	/** Mobile has no status bar, so a mapping that waits for an answer says so now and then. */
+	private remindWithoutStatusBar(targetId: string, message: string): void {
+		const asked = this.askedAutomatically.get(targetId);
+		if (!this.statusBar && asked && Date.now() - asked.remindedAt >= REMINDER_INTERVAL_MS) {
+			this.askedAutomatically.set(targetId, { ...asked, remindedAt: Date.now() });
+			this.notify('warn', message);
+		}
+	}
+
+	/** Shows the last status again after the settings changed. */
+	private refreshStatusBar(): void {
+		this.forgetInactiveProblems();
+		if (this.showsTargetProblem) {
+			this.showTargetProblems('ready');
+		} else {
+			this.updateStatusBar(this.lastStatusState, this.lastStatusDetail);
+		}
+	}
+
+	private showTargetProblems(otherwise: 'ready' | 'synced'): void {
+		const problems = Array.from(this.targetProblems.values());
+		this.showsTargetProblem = problems.length > 0;
+		if (problems.length > 0) {
+			this.updateStatusBar(problems.includes('error') ? 'error' : 'action-needed');
+		} else if (otherwise === 'synced') {
+			this.updateStatusBar('synced', formatLocalTime(new Date(), this.settings.locale));
+		} else {
+			this.updateStatusBar('ready');
+		}
+	}
+
+	private showTargetResult(targetId: string, result: 'synced' | 'error' | 'action-needed'): void {
+		if (result === 'synced') {
+			this.targetProblems.delete(targetId);
+			this.askedAutomatically.delete(targetId);
+		} else {
+			this.targetProblems.set(targetId, result);
+		}
+		this.forgetInactiveProblems(targetId);
+		this.showTargetProblems(result === 'synced' ? 'synced' : 'ready');
 	}
 
 	// ---- Note Share, Changelog & Issues ----
 
 	private stripFrontmatterBlock(markdown: string): string {
-		const clean = markdown.startsWith('\uFEFF') ? markdown.slice(1) : markdown;
-		return clean.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/, '').trimStart();
+		return stripLeadingFrontmatter(markdown);
 	}
 
 	private findMatchingMappingsForPath(cleanPath: string): FolderMapping[] {
@@ -837,6 +1965,12 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				m.enabled &&
 				m.targets.length > 0 &&
 				(m.localFolder === '' || stripPrefix(cleanPath, m.localFolder) !== null),
+		);
+	}
+
+	private findAllMappingsContainingPath(cleanPath: string): FolderMapping[] {
+		return this.settings.mappings.filter(
+			(m) => m.localFolder === '' || stripPrefix(cleanPath, m.localFolder) !== null,
 		);
 	}
 
@@ -896,22 +2030,29 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	}
 
 	private async openShareNoteModalForFile(file: TFile): Promise<void> {
+		if (this.isUnloaded) {
+			return;
+		}
 		const supportedAccounts = this.settings.accounts.filter(
 			(a) => a.kind === 'github' || a.kind === 'gitlab',
 		);
 		if (supportedAccounts.length === 0) {
-			this.notify('warn', translate(this.settings.locale, 'shareNoSupportedAccount'));
+			this.tell(translate(this.settings.locale, 'shareNoSupportedAccount'));
 			return;
 		}
 
 		const cleanPath = normalizePosixPath(file.path);
 		const matchingMappings = this.findMatchingMappingsForPath(cleanPath);
-		const primaryMapping = matchingMappings[0];
+		const privacyMappings = this.findAllMappingsContainingPath(cleanPath);
+		const primaryMapping = matchingMappings[0] ?? privacyMappings[0];
 		const rawText = await this.app.vault.cachedRead(file);
+		if (this.isUnloaded) {
+			return;
+		}
 
-		const gate = this.evaluateAllMatchingPrivacyGates(cleanPath, rawText, matchingMappings);
+		const gate = this.evaluateAllMatchingPrivacyGates(cleanPath, rawText, privacyMappings);
 		if (!gate.allowed) {
-			this.notify('warn', translate(this.settings.locale, 'sharePrivacyBlocked'));
+			this.tell(translate(this.settings.locale, 'sharePrivacyBlocked'));
 			return;
 		}
 
@@ -921,9 +2062,16 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			assetRemoteDir: primaryMapping?.assetRemoteDir ?? 'assets',
 		});
 
-		const secrets = scanForSecrets(cleanPath, `${file.name}\n${transformed.content}`, gate.allowedRuleIds);
+		const secrets = [
+			...scanForSecrets(cleanPath, file.name, gate.allowedRuleIds),
+			...withOriginalLines(
+				scanForSecrets(cleanPath, transformed.content, gate.allowedRuleIds),
+				rawText,
+				transformed.content,
+			),
+		];
 		if (secrets.length > 0) {
-			this.notify('warn', translate(this.settings.locale, 'shareSecretBlocked', { count: secrets.length }));
+			this.tell(translate(this.settings.locale, 'shareSecretBlocked', { count: secrets.length }));
 			new SecretGuardModal({
 				app: this.app,
 				locale: this.settings.locale,
@@ -934,20 +2082,44 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		}
 
 		const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
-		const existingShareId =
-			typeof frontmatter?.['gitweave_share_id'] === 'string'
-				? frontmatter['gitweave_share_id']
+		const cachedShare = this.recentNoteShares.get(file);
+		// If the share was written to the note and is gone from it now, the user removed it on purpose.
+		const wasUnlinked = Boolean(
+			cachedShare?.savedToNote &&
+				!rawText
+					.split(/\r?\n/)
+					.some((line) => line.startsWith('gitweave_share_id:') && line.includes(cachedShare.id)),
+		);
+		const validCachedShare =
+			cachedShare && !wasUnlinked && supportedAccounts.some((a) => a.id === cachedShare.accountId)
+				? cachedShare
 				: undefined;
-		const storedAccountId =
+		const fmShareId =
+			typeof frontmatter?.['gitweave_share_id'] === 'string' && frontmatter['gitweave_share_id'].trim().length > 0
+				? frontmatter['gitweave_share_id'].trim()
+				: undefined;
+		const fmAccountId =
 			typeof frontmatter?.['gitweave_share_account'] === 'string' &&
 			supportedAccounts.some((a) => a.id === frontmatter['gitweave_share_account'])
 				? frontmatter['gitweave_share_account']
 				: undefined;
-		const existingFilename =
+		const fmFilename =
 			typeof frontmatter?.['gitweave_share_filename'] === 'string'
 				? frontmatter['gitweave_share_filename']
 				: undefined;
+
+		const existingShareId = fmShareId ?? validCachedShare?.id;
+		const existingIsPublic = fmShareId
+			? frontmatter?.['gitweave_share_public'] === true
+			: (validCachedShare?.isPublic ?? false);
+		const storedAccountId = fmShareId ? fmAccountId : validCachedShare?.accountId;
+		const existingFilename = fmShareId ? fmFilename : validCachedShare?.filename;
 		const defaultAccountId = storedAccountId ?? supportedAccounts[0]?.id ?? '';
+
+		let currentShareId = existingShareId;
+		let currentAccountId = storedAccountId;
+		let currentFilename = existingFilename;
+		let currentIsPublic = existingIsPublic;
 
 		new ShareNoteModal({
 			app: this.app,
@@ -955,10 +2127,14 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			accounts: supportedAccounts,
 			defaultAccountId,
 			defaultDescription: file.basename,
-			existingShareId,
-			existingAccountId: storedAccountId,
+			existingShareId: currentShareId,
+			existingAccountId: currentAccountId,
+			existingIsPublic,
 			requiresPlaintextConfirmation: gate.hasEncryptedMapping,
 			onShare: async ({ accountId, description, isPublic }) => {
+				if (this.isUnloaded) {
+					throw new Error('GitWeave plugin instance was unloaded.');
+				}
 				const effectiveDesc = description || file.basename;
 				const shareSecrets = scanForSecrets(
 					cleanPath,
@@ -970,33 +2146,74 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 						translate(this.settings.locale, 'shareSecretBlocked', { count: shareSecrets.length }),
 					);
 				}
-				const sameAccount = Boolean(existingShareId && storedAccountId && accountId === storedAccountId);
+				const sameAccount = Boolean(currentShareId && currentAccountId && accountId === currentAccountId);
 				const provider = await this.resolveProvider(accountId);
+				if (this.isUnloaded) {
+					throw new Error('GitWeave plugin instance was unloaded.');
+				}
 				const shareResult = await provider.upsertNoteShare({
 					filename: file.name,
-					previousFilename: sameAccount ? existingFilename : undefined,
+					previousFilename: sameAccount ? currentFilename : undefined,
 					content: transformed.content,
 					description: effectiveDesc,
 					isPublic,
-					existingId: sameAccount ? existingShareId : undefined,
+					existingId: sameAccount ? currentShareId : undefined,
 				});
-				await this.withSuppressedWatchers(cleanPath, () =>
-					this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-						fm['gitweave_share_id'] = shareResult.id;
-						fm['gitweave_share_account'] = accountId;
-						fm['gitweave_share_filename'] = file.name;
-						fm['gitweave_share_url'] = shareResult.url;
-					}),
-				);
+				if (this.isUnloaded) {
+					return shareResult;
+				}
+				// Record remote share identity immediately (and in plugin cache) so retries or reopened modals update in place even if local frontmatter fails.
+				currentShareId = shareResult.id;
+				currentAccountId = accountId;
+				currentFilename = file.name;
+				// An update keeps the visibility the share was created with.
+				currentIsPublic = shareResult.isPublic ?? (shareResult.updated ? currentIsPublic : isPublic);
+				const isPublicShare = currentIsPublic;
+				const cacheEntry = {
+					id: shareResult.id,
+					accountId,
+					filename: file.name,
+					url: shareResult.url,
+					isPublic: isPublicShare,
+				};
+				this.recentNoteShares.set(file, { ...cacheEntry, savedToNote: false });
+				try {
+					await this.withSuppressedWatchers(cleanPath, () =>
+						this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+							fm['gitweave_share_id'] = shareResult.id;
+							fm['gitweave_share_account'] = accountId;
+							fm['gitweave_share_filename'] = file.name;
+							fm['gitweave_share_url'] = shareResult.url;
+							if (isPublicShare) {
+								fm['gitweave_share_public'] = true;
+							} else {
+								delete fm['gitweave_share_public'];
+							}
+						}),
+					);
+					this.recentNoteShares.set(file, { ...cacheEntry, savedToNote: true });
+				} catch (fmError: unknown) {
+					if (!this.isUnloaded) {
+						this.tell(
+							translate(this.settings.locale, 'shareFrontmatterWarning', {
+								url: shareResult.url,
+								error: fmError instanceof Error ? fmError.message : String(fmError),
+							}),
+						);
+					}
+				}
 				return shareResult;
 			},
 		}).open();
 	}
 
 	private openChangelogModal(): void {
+		if (this.isUnloaded) {
+			return;
+		}
 		const mappings = this.settings.mappings.filter((m) => m.enabled && m.targets.length > 0);
 		if (mappings.length === 0) {
-			this.notify('warn', translate(this.settings.locale, 'scNoMappingsTitle'));
+			this.tellNoActiveMapping();
 			return;
 		}
 		new ChangelogModal({
@@ -1004,11 +2221,17 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			locale: this.settings.locale,
 			mappings,
 			onGenerate: async (mappingId, targetId, windowDays) => {
+				if (this.isUnloaded) {
+					throw new Error('GitWeave plugin instance was unloaded.');
+				}
 				const pair = this.findMappingAndTarget(mappingId, targetId);
 				if (!pair) {
-					throw new Error(translate(this.settings.locale, 'scNoMappingsTitle'));
+					throw this.missingMappingError(mappings, mappingId);
 				}
 				const provider = await this.resolveProvider(pair.target.accountId);
+				if (this.isUnloaded) {
+					throw new Error('GitWeave plugin instance was unloaded.');
+				}
 				const res = await this.withSuppressedWatchers(this.folderScope(CHANGELOG_FOLDER), () =>
 					generateVaultChangelogNote({
 						vault: this.vaultAdapter,
@@ -1016,18 +2239,25 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 						mapping: pair.mapping,
 						target: pair.target,
 						windowDays,
+						locale: this.settings.locale,
+						isDisposed: () => this.isUnloaded,
 					}),
 				);
-				await this.app.workspace.openLinkText(res.filePath, '', false);
+				if (!this.isUnloaded) {
+					await this.app.workspace.openLinkText(res.filePath, '', false);
+				}
 				return res;
 			},
 		}).open();
 	}
 
 	private openSyncIssuesModal(): void {
+		if (this.isUnloaded || !this.isVaultReady(true)) {
+			return;
+		}
 		const mappings = this.settings.mappings.filter((m) => m.enabled && m.targets.length > 0);
 		if (mappings.length === 0) {
-			this.notify('warn', translate(this.settings.locale, 'scNoMappingsTitle'));
+			this.tellNoActiveMapping();
 			return;
 		}
 		new SyncIssuesModal({
@@ -1036,11 +2266,17 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			mappings,
 			onSync: (mappingId, targetId, includeClosed) =>
 				this.enqueueSync(async () => {
+					if (this.isUnloaded) {
+						throw new Error('GitWeave plugin instance was unloaded.');
+					}
 					const pair = this.findMappingAndTarget(mappingId, targetId);
 					if (!pair) {
-						throw new Error(translate(this.settings.locale, 'scNoMappingsTitle'));
+						throw this.missingMappingError(mappings, mappingId);
 					}
 					const provider = await this.resolveProvider(pair.target.accountId);
+					if (this.isUnloaded) {
+						throw new Error('GitWeave plugin instance was unloaded.');
+					}
 					const issuesScope = this.folderScope(
 						buildIssueRepoFolder(pair.mapping.localFolder, pair.target.owner, pair.target.repo),
 					);
@@ -1051,6 +2287,16 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 							mapping: pair.mapping,
 							target: pair.target,
 							includeClosed,
+							locale: this.settings.locale,
+							isDisposed: () => this.isUnloaded,
+							hasFolderMoved: () => {
+								const live = this.findMappingAndTarget(mappingId, targetId);
+								return (
+									!live ||
+									normalizePosixPath(live.mapping.localFolder) !==
+										normalizePosixPath(pair.mapping.localFolder)
+								);
+							},
 						}),
 					);
 				}),
@@ -1058,33 +2304,48 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	}
 
 	private async openCreateIssueModalForFile(file: TFile): Promise<void> {
+		if (this.isUnloaded) {
+			return;
+		}
 		const mappings = this.settings.mappings.filter((m) => m.enabled && m.targets.length > 0);
 		if (mappings.length === 0) {
-			this.notify('warn', translate(this.settings.locale, 'scNoMappingsTitle'));
+			this.tellNoActiveMapping();
 			return;
 		}
 		const cleanPath = normalizePosixPath(file.path);
 		const matchingMappings = this.findMatchingMappingsForPath(cleanPath);
+		const privacyMappings = this.findAllMappingsContainingPath(cleanPath);
 		const matched = matchingMappings[0];
 		const orderedMappings = matched
 			? [matched, ...mappings.filter((m) => m.id !== matched.id)]
 			: mappings;
 		const rawText = await this.app.vault.cachedRead(file);
-		const gate = this.evaluateAllMatchingPrivacyGates(cleanPath, rawText, matchingMappings);
+		if (this.isUnloaded) {
+			return;
+		}
+		const gate = this.evaluateAllMatchingPrivacyGates(cleanPath, rawText, privacyMappings);
 		if (!gate.allowed) {
-			this.notify('warn', translate(this.settings.locale, 'sharePrivacyBlocked'));
+			this.tell(translate(this.settings.locale, 'sharePrivacyBlocked'));
 			return;
 		}
 		const bodyWithoutFm = this.stripFrontmatterBlock(gate.transformedContent);
 		const transformed = transformMarkdownOutbound(bodyWithoutFm, {
 			profile: 'github-commonmark',
 			noteRelativePath: cleanPath,
-			assetRemoteDir: matched?.assetRemoteDir ?? 'assets',
+			assetRemoteDir: (matched ?? privacyMappings[0])?.assetRemoteDir ?? 'assets',
+			bodyOnly: true,
 		});
 
-		const secrets = scanForSecrets(cleanPath, `${file.basename}\n${transformed.content}`, gate.allowedRuleIds);
+		const secrets = [
+			...scanForSecrets(cleanPath, file.basename, gate.allowedRuleIds),
+			...withOriginalLines(
+				scanForSecrets(cleanPath, transformed.content, gate.allowedRuleIds),
+				rawText,
+				transformed.content,
+			),
+		];
 		if (secrets.length > 0) {
-			this.notify('warn', translate(this.settings.locale, 'shareSecretBlocked', { count: secrets.length }));
+			this.tell(translate(this.settings.locale, 'shareSecretBlocked', { count: secrets.length }));
 			new SecretGuardModal({
 				app: this.app,
 				locale: this.settings.locale,
@@ -1102,23 +2363,36 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			defaultBody: transformed.content,
 			requiresPlaintextConfirmation: gate.hasEncryptedMapping,
 			onCreate: async ({ mappingId, targetId, title, body, labels }) => {
+				if (this.isUnloaded) {
+					throw new Error('GitWeave plugin instance was unloaded.');
+				}
 				const pair = this.findMappingAndTarget(mappingId, targetId);
 				if (!pair) {
-					throw new Error(translate(this.settings.locale, 'scNoMappingsTitle'));
+					throw this.missingMappingError(mappings, mappingId);
 				}
 				const targetRules = pair.mapping.privacyGate.allowedRuleIds.filter((id) =>
 					gate.allowedRuleIds.includes(id),
 				);
-				const editedSecrets = scanForSecrets(cleanPath, `${title}\n${body}`, targetRules);
+				const editedSecrets = scanForSecrets(
+					cleanPath,
+					`${title}\n${labels.join(', ')}\n${body}`,
+					targetRules,
+				);
 				if (editedSecrets.length > 0) {
 					throw new Error(
 						translate(this.settings.locale, 'shareSecretBlocked', { count: editedSecrets.length }),
 					);
 				}
 				const provider = await this.resolveProvider(pair.target.accountId);
+				if (this.isUnloaded) {
+					throw new Error('GitWeave plugin instance was unloaded.');
+				}
 				// Enforce the public-repository safety lock on issue creation too.
 				if (pair.mapping.requirePrivateRepo) {
 					const repoInfo = await provider.getRepositoryInfo(pair.target.owner, pair.target.repo);
+					if (this.isUnloaded) {
+						throw new Error('GitWeave plugin instance was unloaded.');
+					}
 					if (!repoInfo.isPrivate) {
 						throw new Error(
 							translate(this.settings.locale, 'issueRepoNotPrivate', {
@@ -1128,20 +2402,38 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 						);
 					}
 				}
+				if (this.isUnloaded) {
+					throw new Error('GitWeave plugin instance was unloaded.');
+				}
 				const issue = await provider.createIssue(pair.target.owner, pair.target.repo, {
 					title,
 					body,
 					labels,
 				});
-				await this.withSuppressedWatchers(cleanPath, () =>
-					this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-						fm['gitweave_issue'] = issue.number;
-						fm['issue_state'] = issue.state;
-						fm['issue_remote_state'] = issue.state;
-						fm['issue_repo'] = `${pair.target.owner}/${pair.target.repo}`;
-						fm['issue_url'] = issue.url;
-					}),
-				);
+				if (this.isUnloaded) {
+					return issue;
+				}
+				try {
+					await this.withSuppressedWatchers(cleanPath, () =>
+						this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+							fm['gitweave_issue'] = issue.number;
+							fm['issue_state'] = issue.state;
+							fm['issue_remote_state'] = issue.state;
+							fm['issue_repo'] = `${pair.target.owner}/${pair.target.repo}`;
+							fm['issue_url'] = issue.url;
+						}),
+					);
+				} catch (fmError: unknown) {
+					if (!this.isUnloaded) {
+						this.tell(
+							translate(this.settings.locale, 'issueFrontmatterWarning', {
+								number: issue.number,
+								url: issue.url,
+								error: fmError instanceof Error ? fmError.message : String(fmError),
+							}),
+						);
+					}
+				}
 				return issue;
 			},
 		}).open();
@@ -1150,81 +2442,189 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	// ---- Note Time-Machine & Secret Scan ----
 
 	private async openTimeMachineForFile(file: TFile): Promise<void> {
+		if (this.isUnloaded) {
+			return;
+		}
 		const cleanPath = normalizePosixPath(file.path);
 		const mapping = this.settings.mappings.find(
 			(m) => m.enabled && m.targets.length > 0 && (m.localFolder === '' || stripPrefix(cleanPath, m.localFolder) !== null),
 		);
 		const target = mapping?.targets[0];
 		if (!mapping || !target) {
-			this.notify('warn', translate(this.settings.locale, 'historyNoMapping'));
+			this.tell(translate(this.settings.locale, 'historyNoMapping'));
 			return;
 		}
 
 		const currentText = await this.app.vault.cachedRead(file);
-		new TimeMachineModal({
+		if (this.isUnloaded) {
+			return;
+		}
+		const initialLive = this.findMappingAndTarget(mapping.id, target.id);
+		if (!initialLive || !initialLive.mapping.enabled) {
+			this.tell(translate(this.settings.locale, 'historyNoMapping'));
+			return;
+		}
+		const requireLivePair = (): { mapping: FolderMapping; target: MappingTarget } => {
+			if (this.isUnloaded) {
+				throw new Error('GitWeave plugin instance was unloaded.');
+			}
+			const live = this.findMappingAndTarget(mapping.id, target.id);
+			if (!live || !live.mapping.enabled) {
+				throw new Error(translate(this.settings.locale, 'historyNoMapping'));
+			}
+			return live;
+		};
+		const modal = new TimeMachineModal({
 			app: this.app,
 			locale: this.settings.locale,
 			filePath: cleanPath,
-			currentText,
-			loadHistory: () => this.engine.fetchNoteHistory(mapping, target, cleanPath, 25),
-			loadRevisionText: (sha) => this.engine.readNoteRevisionText(mapping, target, sha, cleanPath),
-			restoreRevision: (sha, asCopy) =>
-				this.enqueueSync(() =>
-					this.withSuppressedWatchers(this.folderScope(mapping.localFolder), () =>
-						this.engine.restoreNoteRevision(mapping, target, sha, cleanPath, asCopy),
-					),
-				),
-		}).open();
+			currentText: this.engine.normalizeForHistory(mapping, cleanPath, currentText),
+			loadHistory: async () => {
+				const livePair = requireLivePair();
+				return this.engine.fetchNoteHistory(livePair.mapping, livePair.target, cleanPath, 25);
+			},
+			loadRevisionText: async (sha) => {
+				const livePair = requireLivePair();
+				return this.engine.readNoteRevisionText(livePair.mapping, livePair.target, sha, cleanPath);
+			},
+			restoreRevision: async (sha, asCopy) => {
+				const restored = await this.enqueueSync(() => {
+					const livePair = requireLivePair();
+					return this.engine.restoreNoteRevision(livePair.mapping, livePair.target, sha, cleanPath, asCopy);
+				});
+				// GitWeave ignores its own writes, but a restored note is a change the user wants to sync.
+				this.scheduleOnSaveForPath(restored.targetPath);
+				return restored;
+			},
+			onModalClose: () => {
+				const set = this.activeTimeMachineModals.get(target.id);
+				if (set) {
+					set.delete(modal);
+					if (set.size === 0) {
+						this.activeTimeMachineModals.delete(target.id);
+					}
+				}
+			},
+		});
+		let modalSet = this.activeTimeMachineModals.get(target.id);
+		if (!modalSet) {
+			modalSet = new Set<Modal>();
+			this.activeTimeMachineModals.set(target.id, modalSet);
+		}
+		modalSet.add(modal);
+		modal.open();
 	}
 
 	async scanAllMappedFoldersForSecrets(): Promise<void> {
-		const findings: SecretFinding[] = [];
-		const configDir = this.app.vault.configDir;
-		const maxBytes = this.settings.maxFileSizeMb * 1024 * 1024;
-
-		for (const mapping of this.settings.mappings) {
-			if (!mapping.enabled) continue;
-			const ignorePath = joinPosixPath(mapping.localFolder, IGNORE_FILE_NAME);
-			const folderPatterns: string[] = [];
-			if (this.vaultAdapter.fileExists(ignorePath)) {
-				const rawIgnore = bytesToUtf8(await this.vaultAdapter.readBinary(ignorePath));
-				folderPatterns.push(...parseIgnoreFile(rawIgnore));
-			}
-
-			const files = this.vaultAdapter.listFilesUnder(mapping.localFolder);
-			for (const entry of files) {
-				const relPath = mapping.localFolder ? stripPrefix(entry.path, mapping.localFolder) : entry.path;
-				if (!relPath || relPath === IGNORE_FILE_NAME) continue;
-				if (
-					isPathExcludedByLayers(entry.path, this.settings.globalExcludes, folderPatterns, configDir) ||
-					isPathExcludedByLayers(relPath, this.settings.globalExcludes, folderPatterns, configDir)
-				) {
-					continue;
-				}
-				if (entry.size > maxBytes) continue;
-
-				const bytes = await this.vaultAdapter.readBinary(entry.path);
-				if (isLikelyBinary(bytes)) continue;
-				const rawText = bytesToUtf8(bytes);
-				const gate = evaluatePrivacyGate(relPath, rawText, mapping.privacyGate);
-				if (!gate.allowed) continue;
-
-				const found = scanForSecrets(entry.path, gate.transformedContent, mapping.privacyGate.allowedRuleIds);
-				findings.push(...found);
-			}
-		}
-
-		if (findings.length === 0) {
-			this.notify('info', translate(this.settings.locale, 'secretScanClean'));
+		if (this.isUnloaded || !this.isVaultReady(true)) {
 			return;
 		}
+		try {
+			if (!this.settings.mappings.some((m) => m.enabled)) {
+				this.tellNoActiveMapping();
+				return;
+			}
+			const findings: SecretFinding[] = [];
+			const configDir = this.app.vault.configDir;
+			const maxBytes = this.settings.maxFileSizeMb * 1024 * 1024;
 
-		this.notify('warn', translate(this.settings.locale, 'secretScanFound', { count: findings.length }));
-		new SecretGuardModal({
-			app: this.app,
-			locale: this.settings.locale,
-			findings,
-			auditOnly: true,
-		}).open();
+			for (const mapping of this.settings.mappings) {
+				if (this.isUnloaded) {
+					return;
+				}
+				if (!mapping.enabled) continue;
+				const ignorePath = joinPosixPath(mapping.localFolder, IGNORE_FILE_NAME);
+				const folderPatterns: string[] = [];
+				if (this.vaultAdapter.fileExists(ignorePath)) {
+					const rawIgnore = tryDecodeStrictUtf8Text(await this.vaultAdapter.readBinary(ignorePath));
+					if (this.isUnloaded) {
+						return;
+					}
+					if (rawIgnore === null) {
+						findings.push({
+							path: ignorePath,
+							line: 1,
+							ruleId: 'unreadable-ignore-file',
+							ruleLabel: 'Non-UTF-8 or NUL-containing gitweave.ignore (exclusion rules could not be read)',
+							redactedPreview: translate(this.settings.locale, 'secretPreviewUnreadable'),
+						});
+					} else {
+						folderPatterns.push(...parseIgnoreFile(rawIgnore));
+					}
+				}
+
+				const files = this.vaultAdapter.listFilesUnder(mapping.localFolder);
+				for (const entry of files) {
+					if (this.isUnloaded) {
+						return;
+					}
+					const relPath = mapping.localFolder ? stripPrefix(entry.path, mapping.localFolder) : entry.path;
+					if (!relPath || relPath === IGNORE_FILE_NAME) continue;
+					if (
+						isPathExcludedByLayers(entry.path, this.settings.globalExcludes, [], configDir) ||
+						isPathExcludedByLayers(relPath, this.settings.globalExcludes, folderPatterns, configDir)
+					) {
+						continue;
+					}
+					if (entry.size > maxBytes) continue;
+
+					const bytes = await this.vaultAdapter.readBinary(entry.path);
+					if (this.isUnloaded) {
+						return;
+					}
+					const rawText = tryDecodeStrictUtf8Text(bytes);
+					if (rawText === null) {
+						if (relPath.toLowerCase().endsWith('.md')) {
+							findings.push({
+								path: entry.path,
+								line: 1,
+								ruleId: 'unreadable-markdown-encoding',
+								ruleLabel: 'Non-UTF-8 or NUL-containing Markdown (cannot verify privacy/secrets)',
+								redactedPreview: translate(this.settings.locale, 'secretPreviewUnreadable'),
+							});
+						} else {
+							const fallbackText = decodeFallbackSecretScanText(relPath, bytes);
+							if (fallbackText !== undefined) {
+								findings.push(
+									...scanForSecrets(entry.path, fallbackText, mapping.privacyGate.allowedRuleIds),
+								);
+							}
+						}
+						continue;
+					}
+					const gate = evaluatePrivacyGate(relPath, rawText, mapping.privacyGate);
+					if (!gate.allowed) continue;
+
+					const found = scanForSecrets(entry.path, gate.transformedContent, mapping.privacyGate.allowedRuleIds);
+					findings.push(...withOriginalLines(found, rawText, gate.transformedContent));
+				}
+			}
+
+			if (this.isUnloaded) {
+				return;
+			}
+
+			if (findings.length === 0) {
+				this.tell(translate(this.settings.locale, 'secretScanClean'));
+				return;
+			}
+
+			// Mappings can overlap, and then the same note is scanned more than once.
+			const uniqueFindings = Array.from(
+				new Map(findings.map((f) => [JSON.stringify([f.path, f.line, f.ruleId, f.redactedPreview]), f])).values(),
+			);
+			this.tell(translate(this.settings.locale, 'secretScanFound', { count: uniqueFindings.length }));
+			new SecretGuardModal({
+				app: this.app,
+				locale: this.settings.locale,
+				findings: uniqueFindings,
+				auditOnly: true,
+			}).open();
+		} catch (err: unknown) {
+			if (!this.isUnloaded) {
+				const message = err instanceof Error ? err.message : String(err);
+				this.tell(message);
+			}
+		}
 	}
 }

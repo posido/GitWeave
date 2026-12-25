@@ -1,4 +1,6 @@
 import type {
+	DeviceSyncState,
+	DraftBranchFileState,
 	EncryptionConfig,
 	FolderMapping,
 	GitWeavePersistedData,
@@ -16,7 +18,7 @@ import type {
 	TargetSyncState,
 	TransformProfile,
 } from '../types';
-import { normalizePosixPath } from './paths';
+import { isSafeRelativePath, normalizePosixPath } from './paths';
 
 export const CURRENT_SCHEMA_VERSION = 1;
 
@@ -113,6 +115,22 @@ export function sanitizeSecretKeyId(rawId: string, fallback: string): string {
 	return cleaned || fallback;
 }
 
+/** Where a new passphrase waits until no sync is running that still encrypts with the old one. */
+export function waitingPassphraseId(secretKeyId: string): string {
+	return `${secretKeyId}-next`;
+}
+
+/** Whether two settings objects have the same content, no matter in which order their keys were written. */
+export function isSameSettings(a: unknown, b: unknown): boolean {
+	const serialize = (value: unknown): string =>
+		JSON.stringify(value, (_key, item: unknown) =>
+			item !== null && typeof item === 'object' && !Array.isArray(item)
+				? Object.fromEntries(Object.entries(item).sort(([x], [y]) => (x < y ? -1 : 1)))
+				: item,
+		) ?? '';
+	return serialize(a) === serialize(b);
+}
+
 export function getDefaultApiBaseUrl(kind: ProviderKind): string {
 	switch (kind) {
 		case 'github':
@@ -124,16 +142,65 @@ export function getDefaultApiBaseUrl(kind: ProviderKind): string {
 	}
 }
 
-function healAccount(raw: unknown, index: number): ProviderAccount | null {
+function resolveHealedId(
+	explicitId: string,
+	fallbackBase: string,
+	used: Set<string>,
+	reserved: Set<string>,
+): string {
+	if (explicitId && !used.has(explicitId)) {
+		used.add(explicitId);
+		return explicitId;
+	}
+	const base = explicitId || fallbackBase;
+	if (!explicitId && !used.has(base) && !reserved.has(base)) {
+		used.add(base);
+		return base;
+	}
+	let suffix = 2;
+	while (used.has(`${base}-${suffix}`) || reserved.has(`${base}-${suffix}`)) {
+		suffix += 1;
+	}
+	const candidate = `${base}-${suffix}`;
+	used.add(candidate);
+	return candidate;
+}
+
+function healAccount(
+	raw: unknown,
+	index: number,
+	usedAccountIds: Set<string>,
+	reservedAccountIds: Set<string>,
+	usedSecretKeyIds: Set<string>,
+	reservedSecretKeyIds: ReadonlySet<string>,
+): ProviderAccount | null {
 	if (!isRecord(raw)) {
 		return null;
 	}
 	const kind = asEnum<ProviderKind>(raw.kind, ['github', 'gitlab', 'forgejo'], 'github');
-	const id = asString(raw.id, '').trim() || `acct-${index + 1}`;
+	const explicitId = asString(raw.id, '').trim();
+	const id = resolveHealedId(
+		explicitId,
+		`acct-${index + 1}`,
+		usedAccountIds,
+		reservedAccountIds,
+	);
 	const label = asString(raw.label, '').trim() || `${kind}-${index + 1}`;
 	const apiBaseUrl = asString(raw.apiBaseUrl, '').trim().replace(/\/+$/, '') || getDefaultApiBaseUrl(kind);
 	const fallbackSecretId = sanitizeSecretKeyId(`gitweave-token-${id}`, `gitweave-token-${index + 1}`);
-	const secretKeyId = sanitizeSecretKeyId(asString(raw.secretKeyId, ''), fallbackSecretId);
+	const rawSecretKeyId = sanitizeSecretKeyId(asString(raw.secretKeyId, ''), fallbackSecretId);
+	// Never let two accounts resolve the same stored token: a renamed duplicate may point at another host.
+	const renamedDuplicate = explicitId !== '' && id !== explicitId;
+	let secretKeyId = rawSecretKeyId;
+	if (renamedDuplicate || usedSecretKeyIds.has(rawSecretKeyId)) {
+		secretKeyId = fallbackSecretId;
+		let suffix = 2;
+		while (usedSecretKeyIds.has(secretKeyId) || reservedSecretKeyIds.has(secretKeyId)) {
+			secretKeyId = `${fallbackSecretId}-${suffix}`;
+			suffix += 1;
+		}
+	}
+	usedSecretKeyIds.add(secretKeyId);
 	return {
 		id,
 		kind,
@@ -144,16 +211,87 @@ function healAccount(raw: unknown, index: number): ProviderAccount | null {
 	};
 }
 
-function healTarget(raw: unknown, index: number): MappingTarget | null {
+interface DuplicateExplicitIds {
+	accounts: Set<string>;
+	mappings: Set<string>;
+	targets: Set<string>;
+}
+
+function collectDuplicateExplicitIds(raw: unknown): DuplicateExplicitIds {
+	const dupAccounts = new Set<string>();
+	const dupMappings = new Set<string>();
+	const dupTargets = new Set<string>();
+	if (!isRecord(raw)) {
+		return { accounts: dupAccounts, mappings: dupMappings, targets: dupTargets };
+	}
+
+	const seenAccounts = new Set<string>();
+	if (Array.isArray(raw.accounts)) {
+		for (const entry of raw.accounts) {
+			if (!isRecord(entry)) continue;
+			const id = asString(entry.id, '').trim();
+			if (!id) continue;
+			if (seenAccounts.has(id)) {
+				dupAccounts.add(id);
+			} else {
+				seenAccounts.add(id);
+			}
+		}
+	}
+
+	const seenMappings = new Set<string>();
+	const seenTargets = new Set<string>();
+	if (Array.isArray(raw.mappings)) {
+		for (const entry of raw.mappings) {
+			if (!isRecord(entry)) continue;
+			const mId = asString(entry.id, '').trim();
+			if (mId) {
+				if (seenMappings.has(mId)) {
+					dupMappings.add(mId);
+				} else {
+					seenMappings.add(mId);
+				}
+			}
+			if (Array.isArray(entry.targets)) {
+				for (const rawTarget of entry.targets) {
+					if (!isRecord(rawTarget)) continue;
+					const tId = asString(rawTarget.id, '').trim();
+					if (!tId) continue;
+					if (seenTargets.has(tId)) {
+						dupTargets.add(tId);
+					} else {
+						seenTargets.add(tId);
+					}
+				}
+			}
+		}
+	}
+	return { accounts: dupAccounts, mappings: dupMappings, targets: dupTargets };
+}
+
+function healTarget(
+	raw: unknown,
+	index: number,
+	mappingId: string,
+	usedTargetIds: Set<string>,
+	reservedTargetIds: Set<string>,
+	duplicateAccountIds: ReadonlySet<string>,
+): MappingTarget | null {
 	if (!isRecord(raw)) {
 		return null;
 	}
-	const id = asString(raw.id, '').trim() || `target-${index + 1}`;
-	const accountId = asString(raw.accountId, '').trim();
+	const id = resolveHealedId(
+		asString(raw.id, '').trim(),
+		`${mappingId}-target-${index + 1}`,
+		usedTargetIds,
+		reservedTargetIds,
+	);
+	const rawAccountId = asString(raw.accountId, '').trim();
+	const accountId = duplicateAccountIds.has(rawAccountId) ? '' : rawAccountId;
 	const owner = asString(raw.owner, '').trim();
 	const repo = asString(raw.repo, '').trim();
 	const branch = asString(raw.branch, 'main').trim() || 'main';
-	const remotePath = normalizePosixPath(asString(raw.remotePath, ''));
+	const remotePath = normalizePosixPath(asString(raw.remotePath, '').trim());
 	const branchMode = asEnum(raw.branchMode, ['direct', 'pull-request'] as const, 'direct');
 	const draftBranchPrefix = asString(raw.draftBranchPrefix, 'gitweave/sync').trim().replace(/^\/+|\/+$/g, '') || 'gitweave/sync';
 	const prTitleTemplate = asString(raw.prTitleTemplate, 'Vault sync: {{mapping}}').trim() || 'Vault sync: {{mapping}}';
@@ -176,45 +314,89 @@ function healPrivacyGate(raw: unknown): PrivacyGateConfig {
 		return { ...DEFAULT_PRIVACY_GATE, allowedRuleIds: [] };
 	}
 	const allowedRuleIds = Array.isArray(raw.allowedRuleIds)
-		? raw.allowedRuleIds.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+		? raw.allowedRuleIds
+			.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+			.map((item) => item.trim())
 		: [];
 	return {
 		enabled: asBoolean(raw.enabled, DEFAULT_PRIVACY_GATE.enabled),
 		secretScanEnabled: asBoolean(raw.secretScanEnabled, DEFAULT_PRIVACY_GATE.secretScanEnabled),
 		requirePublishFrontmatter: asBoolean(raw.requirePublishFrontmatter, DEFAULT_PRIVACY_GATE.requirePublishFrontmatter),
-		excludeFrontmatterKey: asString(raw.excludeFrontmatterKey, DEFAULT_PRIVACY_GATE.excludeFrontmatterKey).trim() || 'sync',
+		excludeFrontmatterKey:
+			asString(raw.excludeFrontmatterKey, DEFAULT_PRIVACY_GATE.excludeFrontmatterKey)
+				.trim()
+				.replace(/[\s:]+$/, '') || 'sync',
 		stripPrivateBlocks: asBoolean(raw.stripPrivateBlocks, DEFAULT_PRIVACY_GATE.stripPrivateBlocks),
 		allowedRuleIds,
 	};
 }
 
-function healEncryption(raw: unknown, mappingId: string): EncryptionConfig {
+function healEncryption(
+	raw: unknown,
+	mappingId: string,
+	accountSecretKeyIds: ReadonlySet<string>,
+): { encryption: EncryptionConfig; corruptedEnabled: boolean } {
 	const fallbackSecretId = sanitizeSecretKeyId(`gitweave-e2ee-${mappingId}`, 'gitweave-e2ee-default');
 	if (!isRecord(raw)) {
 		return {
-			...DEFAULT_ENCRYPTION,
-			secretKeyId: fallbackSecretId,
+			encryption: {
+				...DEFAULT_ENCRYPTION,
+				secretKeyId: fallbackSecretId,
+			},
+			corruptedEnabled: false,
 		};
 	}
+	const saltBase64 = asString(raw.saltBase64, '');
+	const hasRawEnabled = raw.enabled !== undefined;
+	const corruptedEnabled = hasRawEnabled && typeof raw.enabled !== 'boolean';
+	const rawSecretKeyId = sanitizeSecretKeyId(asString(raw.secretKeyId, ''), fallbackSecretId);
+	const enabled = corruptedEnabled
+		? (raw.enabled !== 'false' && raw.enabled !== 0 && Boolean(raw.enabled)) || saltBase64.trim().length > 0
+		: asBoolean(raw.enabled, false);
 	return {
-		enabled: asBoolean(raw.enabled, false),
-		secretKeyId: sanitizeSecretKeyId(asString(raw.secretKeyId, ''), fallbackSecretId),
-		saltBase64: asString(raw.saltBase64, ''),
-		kdfIterations: clampNumber(raw.kdfIterations, 100000, 2000000, DEFAULT_ENCRYPTION.kdfIterations),
+		encryption: {
+			enabled,
+			// A forge access token must never double as an encryption passphrase.
+			secretKeyId: accountSecretKeyIds.has(rawSecretKeyId) ? fallbackSecretId : rawSecretKeyId,
+			saltBase64,
+			kdfIterations: clampNumber(raw.kdfIterations, 100000, 2000000, DEFAULT_ENCRYPTION.kdfIterations),
+		},
+		corruptedEnabled,
 	};
 }
 
-function healMapping(raw: unknown, index: number): FolderMapping | null {
+function healMapping(
+	raw: unknown,
+	index: number,
+	usedMappingIds: Set<string>,
+	reservedMappingIds: Set<string>,
+	usedTargetIds: Set<string>,
+	reservedTargetIds: Set<string>,
+	duplicateAccountIds: ReadonlySet<string>,
+	accountSecretKeyIds: ReadonlySet<string>,
+): FolderMapping | null {
 	if (!isRecord(raw)) {
 		return null;
 	}
-	const id = asString(raw.id, '').trim() || `mapping-${index + 1}`;
+	const id = resolveHealedId(
+		asString(raw.id, '').trim(),
+		`mapping-${index + 1}`,
+		usedMappingIds,
+		reservedMappingIds,
+	);
 	const label = asString(raw.label, '').trim() || `Mapping ${index + 1}`;
 	const localFolder = normalizePosixPath(asString(raw.localFolder, ''));
 	const rawTargets = Array.isArray(raw.targets) ? raw.targets : [];
 	const targets: MappingTarget[] = [];
 	for (let i = 0; i < rawTargets.length; i += 1) {
-		const healed = healTarget(rawTargets[i], i);
+		const healed = healTarget(
+			rawTargets[i],
+			i,
+			id,
+			usedTargetIds,
+			reservedTargetIds,
+			duplicateAccountIds,
+		);
 		if (healed) {
 			targets.push(healed);
 		}
@@ -226,26 +408,34 @@ function healMapping(raw: unknown, index: number): FolderMapping | null {
 			.map((item) => item.trim())
 		: [];
 
+	const rawAssetDir = normalizePosixPath(asString(raw.assetRemoteDir, 'assets').trim());
+	const assetRemoteDir = rawAssetDir && isSafeRelativePath(rawAssetDir) ? rawAssetDir : 'assets';
+	const { encryption, corruptedEnabled } = healEncryption(raw.encryption, id, accountSecretKeyIds);
+
 	return {
 		id,
 		label,
-		enabled: asBoolean(raw.enabled, true),
+		enabled: corruptedEnabled ? false : asBoolean(raw.enabled, true),
 		localFolder,
 		targets,
 		direction: asEnum<SyncDirection>(raw.direction, ['bidirectional', 'push-only', 'pull-only'], 'bidirectional'),
 		schedule: asEnum<SyncSchedule>(raw.schedule, ['manual', 'interval', 'on-save', 'on-startup'], 'manual'),
 		intervalMinutes: clampNumber(raw.intervalMinutes, 1, 1440, 15),
 		transformProfile: asEnum<TransformProfile>(raw.transformProfile, ['none', 'github-commonmark', 'quartz-astro'], 'none'),
-		assetRemoteDir: normalizePosixPath(asString(raw.assetRemoteDir, 'assets')) || 'assets',
+		assetRemoteDir,
 		privacyGate: healPrivacyGate(raw.privacyGate),
-		encryption: healEncryption(raw.encryption, id),
+		encryption,
 		requirePrivateRepo: asBoolean(raw.requirePrivateRepo, true),
 		requireSignedCommits: asBoolean(raw.requireSignedCommits, false),
 		trustedCommitAuthors,
 	};
 }
 
-export function healSettings(raw: unknown, configDir?: string): GitWeaveSettings {
+export function healSettings(
+	raw: unknown,
+	configDir?: string,
+	persistedTargetStateKeys?: ReadonlySet<string>,
+): GitWeaveSettings {
 	const safetyExcludes = buildSafetyExcludes(configDir);
 	if (!isRecord(raw)) {
 		return {
@@ -256,28 +446,88 @@ export function healSettings(raw: unknown, configDir?: string): GitWeaveSettings
 		};
 	}
 
+	const duplicates = collectDuplicateExplicitIds(raw);
+
 	const rawExcludes = Array.isArray(raw.globalExcludes)
 		? raw.globalExcludes.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
 		: [];
 	const mergedExcludes = Array.from(new Set([...safetyExcludes, ...rawExcludes]));
 
 	const rawAccounts = Array.isArray(raw.accounts) ? raw.accounts : [];
+	const reservedAccountIds = new Set<string>();
+	const reservedSecretKeyIds = new Set<string>();
+	for (const entry of rawAccounts) {
+		if (isRecord(entry)) {
+			const explicitId = asString(entry.id, '').trim();
+			if (explicitId) {
+				reservedAccountIds.add(explicitId);
+			}
+			const explicitSecretKeyId = sanitizeSecretKeyId(asString(entry.secretKeyId, ''), '');
+			if (explicitSecretKeyId) {
+				reservedSecretKeyIds.add(explicitSecretKeyId);
+			}
+		}
+	}
+	const usedAccountIds = new Set<string>();
+	const usedSecretKeyIds = new Set<string>();
 	const accounts: ProviderAccount[] = [];
 	for (let i = 0; i < rawAccounts.length; i += 1) {
-		const healed = healAccount(rawAccounts[i], i);
+		const healed = healAccount(
+			rawAccounts[i],
+			i,
+			usedAccountIds,
+			reservedAccountIds,
+			usedSecretKeyIds,
+			reservedSecretKeyIds,
+		);
 		if (healed) {
 			accounts.push(healed);
 		}
 	}
 
 	const rawMappings = Array.isArray(raw.mappings) ? raw.mappings : [];
+	const reservedMappingIds = new Set<string>();
+	const reservedTargetIds = new Set<string>(persistedTargetStateKeys ?? []);
+	for (const entry of rawMappings) {
+		if (!isRecord(entry)) {
+			continue;
+		}
+		const explicitMappingId = asString(entry.id, '').trim();
+		if (explicitMappingId) {
+			reservedMappingIds.add(explicitMappingId);
+		}
+		if (Array.isArray(entry.targets)) {
+			for (const rawTarget of entry.targets) {
+				if (isRecord(rawTarget)) {
+					const explicitTargetId = asString(rawTarget.id, '').trim();
+					if (explicitTargetId) {
+						reservedTargetIds.add(explicitTargetId);
+					}
+				}
+			}
+		}
+	}
+	const usedMappingIds = new Set<string>();
+	const usedTargetIds = new Set<string>();
 	const mappings: FolderMapping[] = [];
 	for (let i = 0; i < rawMappings.length; i += 1) {
-		const healed = healMapping(rawMappings[i], i);
+		const healed = healMapping(
+			rawMappings[i],
+			i,
+			usedMappingIds,
+			reservedMappingIds,
+			usedTargetIds,
+			reservedTargetIds,
+			duplicates.accounts,
+			usedSecretKeyIds,
+		);
 		if (healed) {
 			mappings.push(healed);
 		}
 	}
+	// Only a hand-edited file can hold an ID that is reserved for the waiting passphrase of a mapping.
+	const waitingIds = new Set(mappings.map((mapping) => waitingPassphraseId(mapping.encryption.secretKeyId)));
+	const freeSecretKeyId = (id: string): string => (waitingIds.has(id) ? `${id}-key` : id);
 
 	return {
 		schemaVersion: CURRENT_SCHEMA_VERSION,
@@ -287,18 +537,24 @@ export function healSettings(raw: unknown, configDir?: string): GitWeaveSettings
 		maxFileSizeMb: clampNumber(raw.maxFileSizeMb, 1, 100, DEFAULT_SETTINGS.maxFileSizeMb),
 		commitMessageTemplate: asString(raw.commitMessageTemplate, DEFAULT_SETTINGS.commitMessageTemplate).trim() || DEFAULT_SETTINGS.commitMessageTemplate,
 		globalExcludes: mergedExcludes,
-		accounts,
-		mappings,
+		accounts: accounts.map((account) => ({ ...account, secretKeyId: freeSecretKeyId(account.secretKeyId) })),
+		mappings: mappings.map((mapping) => ({
+			...mapping,
+			encryption: { ...mapping.encryption, secretKeyId: freeSecretKeyId(mapping.encryption.secretKeyId) },
+		})),
 	};
 }
 
-function healTargetStates(raw: unknown): Record<string, TargetSyncState> {
+function healTargetStates(
+	raw: unknown,
+	duplicateTargetIds: ReadonlySet<string>,
+): Record<string, TargetSyncState> {
 	if (!isRecord(raw)) {
 		return {};
 	}
 	const output: Record<string, TargetSyncState> = {};
 	for (const [key, value] of Object.entries(raw)) {
-		if (!isRecord(value)) {
+		if (duplicateTargetIds.has(key) || !isRecord(value)) {
 			continue;
 		}
 		const rawFiles = isRecord(value.files) ? value.files : {};
@@ -318,25 +574,42 @@ function healTargetStates(raw: unknown): Record<string, TargetSyncState> {
 				baseBlobSha: asString(fileState.baseBlobSha, ''),
 				lastSyncedAt: asString(fileState.lastSyncedAt, ''),
 				encrypted: asBoolean(fileState.encrypted, false),
+				...(typeof fileState.localRawKey === 'string' && fileState.localRawKey
+					? { localRawKey: fileState.localRawKey }
+					: {}),
+				...(fileState.reencrypt === true ? { reencrypt: true } : {}),
 			};
 		}
 		const ownCommitShas = Array.isArray(value.ownCommitShas)
-			? value.ownCommitShas.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(-50)
+			? value.ownCommitShas.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(-500)
 			: undefined;
 
 		let draftBranches: TargetSyncState['draftBranches'];
 		if (isRecord(value.draftBranches)) {
-			const healedDrafts: Record<string, Record<string, { localPlainSha: string; remoteBlobSha: string }>> = {};
+			const healedDrafts: NonNullable<TargetSyncState['draftBranches']> = {};
 			for (const [branchName, branchFiles] of Object.entries(value.draftBranches)) {
 				if (!isRecord(branchFiles)) continue;
-				const entries: Record<string, { localPlainSha: string; remoteBlobSha: string }> = {};
+				const entries: Record<string, DraftBranchFileState> = {};
 				for (const [relPath, entry] of Object.entries(branchFiles)) {
 					if (!isRecord(entry)) continue;
 					const cleanRel = normalizePosixPath(relPath);
 					const localPlainSha = asString(entry.localPlainSha, '');
 					const remoteBlobSha = asString(entry.remoteBlobSha, '');
-					if (cleanRel && localPlainSha && remoteBlobSha) {
-						entries[cleanRel] = { localPlainSha, remoteBlobSha };
+					const deleted = asBoolean(entry.deleted, false);
+					const resolvedBaseRemoteSha = asString(entry.resolvedBaseRemoteSha, '').trim();
+					const baseRemoteSha = asString(entry.baseRemoteSha, '').trim();
+					if (cleanRel && deleted && remoteBlobSha) {
+						entries[cleanRel] = { localPlainSha: '', remoteBlobSha, deleted: true };
+					} else if (cleanRel && localPlainSha && remoteBlobSha) {
+						entries[cleanRel] = {
+							localPlainSha,
+							remoteBlobSha,
+							...(resolvedBaseRemoteSha ? { resolvedBaseRemoteSha } : {}),
+							...(baseRemoteSha ? { baseRemoteSha } : {}),
+							...(typeof entry.localRawKey === 'string' && entry.localRawKey
+								? { localRawKey: entry.localRawKey }
+								: {}),
+						};
 					}
 				}
 				if (Object.keys(entries).length > 0) {
@@ -348,14 +621,39 @@ function healTargetStates(raw: unknown): Record<string, TargetSyncState> {
 			}
 		}
 
+		const pendingPrBranches = Array.isArray(value.pendingPrBranches)
+			? Array.from(
+				new Set(
+					value.pendingPrBranches
+						.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+						.map((s) => s.trim()),
+				),
+			).slice(0, 50)
+			: undefined;
+
+		const heldRemoteFiles: Record<string, string> = {};
+		if (isRecord(value.heldRemoteFiles)) {
+			for (const [heldPath, heldKey] of Object.entries(value.heldRemoteFiles)) {
+				if (heldPath && typeof heldKey === 'string' && heldKey) {
+					heldRemoteFiles[heldPath] = heldKey;
+				}
+			}
+		}
+
 		output[key] = {
-			targetId: asString(value.targetId, key),
+			targetId: key,
+			...(typeof value.localFolder === 'string' ? { localFolder: normalizePosixPath(value.localFolder) } : {}),
 			lastCommitSha: typeof value.lastCommitSha === 'string' ? value.lastCommitSha : null,
 			lastSyncedAt: typeof value.lastSyncedAt === 'string' ? value.lastSyncedAt : null,
 			lastError: typeof value.lastError === 'string' ? value.lastError : null,
 			files,
 			...(ownCommitShas && ownCommitShas.length > 0 ? { ownCommitShas } : {}),
 			...(draftBranches ? { draftBranches } : {}),
+			...(pendingPrBranches && pendingPrBranches.length > 0 ? { pendingPrBranches } : {}),
+			...(typeof value.lastVerifiedCommitSha === 'string' || value.lastVerifiedCommitSha === null
+				? { lastVerifiedCommitSha: value.lastVerifiedCommitSha }
+				: {}),
+			...(Object.keys(heldRemoteFiles).length > 0 ? { heldRemoteFiles } : {}),
 		};
 	}
 	return output;
@@ -411,21 +709,137 @@ function healLogs(raw: unknown): SyncLogEntry[] {
 	return logs;
 }
 
-export function healPersistedData(raw: unknown, configDir?: string): GitWeavePersistedData {
+const MAX_OTHER_DEVICES = 10;
+
+/** States written before 0.1.1 do not name their folder; they belong to the folder configured now. */
+function withLocalFolders(
+	targetStates: Record<string, TargetSyncState>,
+	mappings: readonly FolderMapping[],
+): Record<string, TargetSyncState> {
+	const folderByTarget = new Map(
+		mappings.flatMap((m) => m.targets.map((target): [string, string] => [target.id, m.localFolder])),
+	);
+	return Object.fromEntries(
+		Object.entries(targetStates).map(([targetId, state]) => {
+			const folder = state.localFolder ?? folderByTarget.get(targetId);
+			return [targetId, folder === undefined ? state : { ...state, localFolder: folder }];
+		}),
+	);
+}
+
+/**
+ * Splits the stored sync states into those of this device and those of others. A file sync service may
+ * deliver a `data.json` written elsewhere; its baselines describe the other device's files, and using
+ * them here would turn every note this device lacks into a deletion on the host.
+ */
+function splitDeviceStates(
+	raw: Record<string, unknown>,
+	deviceId: string | undefined,
+): { own: Record<string, unknown>; others: Record<string, unknown> } {
+	const storedDeviceId = asString(raw.deviceId, '');
+	const others = isRecord(raw.otherDevices) ? { ...raw.otherDevices } : {};
+	const topLevel = { targetStates: raw.targetStates, activeJournal: raw.activeJournal };
+	if (!deviceId || !storedDeviceId || storedDeviceId === deviceId) {
+		return { own: topLevel, others };
+	}
+	const own = isRecord(others[deviceId]) ? others[deviceId] : {};
+	delete others[deviceId];
+	others[storedDeviceId] = topLevel;
+	return { own, others };
+}
+
+export function healPersistedData(
+	raw: unknown,
+	configDir?: string,
+	deviceId?: string,
+): GitWeavePersistedData {
 	if (!isRecord(raw)) {
 		const defaults = createDefaultPersistedData();
 		return {
 			...defaults,
+			...(deviceId ? { deviceId } : {}),
 			settings: {
 				...defaults.settings,
 				globalExcludes: buildSafetyExcludes(configDir),
 			},
 		};
 	}
+	const rawSettings = raw.settings ?? raw;
+	const duplicates = collectDuplicateExplicitIds(rawSettings);
+	const { own, others } = splitDeviceStates(raw, deviceId);
+	const persistedTargetStateKeys = new Set<string>(
+		isRecord(own.targetStates) ? Object.keys(own.targetStates) : [],
+	);
+	const healedJournal = healJournal(own.activeJournal);
+	const recentLogs = healLogs(raw.recentLogs);
+	const warnLogs: SyncLogEntry[] = [];
+	const droppedStateIds = isRecord(own.targetStates)
+		? Object.keys(own.targetStates).filter((key) => duplicates.targets.has(key))
+		: [];
+	if (droppedStateIds.length > 0) {
+		warnLogs.push({
+			timestamp: new Date().toISOString(),
+			level: 'warn',
+			message: `Dropped ambiguous target state(s) for duplicate target ID(s): ${droppedStateIds.join(', ')}.`,
+		});
+	}
+	const dropJournal = Boolean(
+		healedJournal &&
+			(duplicates.targets.has(healedJournal.targetId) || duplicates.mappings.has(healedJournal.mappingId)),
+	);
+	if (dropJournal && healedJournal) {
+		const snapNote = healedJournal.snapshotDir ? ` (snapshot: ${healedJournal.snapshotDir})` : '';
+		warnLogs.push({
+			timestamp: new Date().toISOString(),
+			level: 'warn',
+			mappingId: healedJournal.mappingId,
+			targetId: healedJournal.targetId,
+			message: `Dropped ambiguous active journal "${healedJournal.runId}" due to duplicate ID(s)${snapNote}.`,
+		});
+	}
+	const safeJournal = dropJournal ? null : healedJournal;
+	if (isRecord(rawSettings) && Array.isArray(rawSettings.mappings)) {
+		for (const entry of rawSettings.mappings) {
+			if (
+				isRecord(entry) &&
+				isRecord(entry.encryption) &&
+				entry.encryption.enabled !== undefined &&
+				typeof entry.encryption.enabled !== 'boolean'
+			) {
+				const mappingLabel = asString(entry.label, '').trim() || asString(entry.id, '').trim() || 'mapping';
+				warnLogs.push({
+					timestamp: new Date().toISOString(),
+					level: 'warn',
+					message: `Paused mapping "${mappingLabel}" because encryption.enabled was corrupted (non-boolean).`,
+				});
+			}
+		}
+	}
+	const settings = healSettings(rawSettings, configDir, persistedTargetStateKeys);
+	const liveTargetIds = new Set(settings.mappings.flatMap((m) => m.targets.map((target) => target.id)));
+	const otherDevices: Record<string, DeviceSyncState> = {};
+	for (const [otherId, otherState] of Object.entries(others).slice(-MAX_OTHER_DEVICES)) {
+		if (!isRecord(otherState)) {
+			continue;
+		}
+		otherDevices[otherId] = {
+			targetStates: withLocalFolders(
+				Object.fromEntries(
+					Object.entries(healTargetStates(otherState.targetStates, duplicates.targets)).filter(([targetId]) =>
+						liveTargetIds.has(targetId),
+					),
+				),
+				settings.mappings,
+			),
+			activeJournal: healJournal(otherState.activeJournal),
+		};
+	}
 	return {
-		settings: healSettings(raw.settings ?? raw, configDir),
-		targetStates: healTargetStates(raw.targetStates),
-		activeJournal: healJournal(raw.activeJournal),
-		recentLogs: healLogs(raw.recentLogs),
+		settings,
+		targetStates: withLocalFolders(healTargetStates(own.targetStates, duplicates.targets), settings.mappings),
+		activeJournal: safeJournal,
+		recentLogs: [...recentLogs, ...warnLogs].slice(-200),
+		...(deviceId ? { deviceId } : {}),
+		...(Object.keys(otherDevices).length > 0 ? { otherDevices } : {}),
 	};
 }

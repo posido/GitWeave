@@ -38,12 +38,12 @@ describe('markdown and static-site transform pipeline', () => {
 		expect(out.content).toContain('[[InsideFence]] and ![[ignored.png]]');
 	});
 
-	it('reverses routed remote assets on inbound pull while leaving frontmatter and inline code untouched', () => {
+	it('reverses routed remote assets on inbound pull while leaving frontmatter, custom alt/subfolders, and inline code untouched', () => {
 		const remote = [
 			'---',
 			'cover: ![cover](../assets/cover.png)',
 			'---',
-			'Look at ![diagram.png](../assets/charts/diagram.png), `![code](../assets/code.png)`, and ![ext](https://example.com/a.png).',
+			'Look at ![logo.png](../assets/logo.png), ![Architecture](../assets/charts/diagram.png), `![code](../assets/code.png)`, and ![ext](https://example.com/a.png).',
 		].join('\n');
 		const back = transformMarkdownInbound(remote, {
 			profile: 'quartz-astro',
@@ -51,7 +51,8 @@ describe('markdown and static-site transform pipeline', () => {
 			assetRemoteDir: 'assets',
 		});
 		expect(back).toContain('cover: ![cover](../assets/cover.png)');
-		expect(back).toContain('![[charts/diagram.png]]');
+		expect(back).toContain('![[assets/logo.png]]');
+		expect(back).toContain('![Architecture](../assets/charts/diagram.png)');
 		expect(back).toContain('`![code](../assets/code.png)`');
 		expect(back).toContain('![ext](https://example.com/a.png)');
 	});

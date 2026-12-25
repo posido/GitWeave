@@ -1,6 +1,7 @@
 import { Modal, Notice, Setting, type App } from 'obsidian';
 import type { FolderMapping, LocalePreference } from '../types';
 import { translate } from '../i18n';
+import { readFocusKey, rerenderAfterSubmit, restoreFocus } from './focus';
 
 export interface ChangelogModalOptions {
 	app: App;
@@ -15,6 +16,7 @@ export class ChangelogModal extends Modal {
 	private targetId: string;
 	private windowDays = 7;
 	private busy = false;
+	private isClosed = false;
 
 	constructor(opts: ChangelogModalOptions) {
 		super(opts.app);
@@ -25,8 +27,10 @@ export class ChangelogModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.isClosed = false;
 		const { contentEl } = this;
 		const { locale, mappings } = this.opts;
+		const focusKey = readFocusKey(contentEl);
 		contentEl.empty();
 		contentEl.addClass('gitweave-modal');
 
@@ -46,9 +50,11 @@ export class ChangelogModal extends Modal {
 		this.targetId = selectedTarget?.id ?? '';
 
 		new Setting(contentEl).setName(translate(locale, 'scMappingLabel')).addDropdown((dd) => {
+			dd.selectEl.setAttribute('data-focus-key', 'mapping');
 			for (const mapping of mappings) {
 				dd.addOption(mapping.id, mapping.label);
 			}
+			dd.setDisabled(this.busy);
 			dd.setValue(this.mappingId).onChange((val) => {
 				this.mappingId = val;
 				const next = mappings.find((m) => m.id === val);
@@ -62,6 +68,7 @@ export class ChangelogModal extends Modal {
 				for (const target of selectedMapping.targets) {
 					dd.addOption(target.id, `${target.owner}/${target.repo}@${target.branch}`);
 				}
+				dd.setDisabled(this.busy);
 				dd.setValue(this.targetId).onChange((val) => {
 					this.targetId = val;
 				});
@@ -72,6 +79,7 @@ export class ChangelogModal extends Modal {
 			dd.addOption('7', translate(locale, 'changelogDays7'));
 			dd.addOption('30', translate(locale, 'changelogDays30'));
 			dd.addOption('90', translate(locale, 'changelogDays90'));
+			dd.setDisabled(this.busy);
 			dd.setValue(String(this.windowDays)).onChange((val) => {
 				const parsed = Number.parseInt(val, 10);
 				if (Number.isFinite(parsed) && parsed > 0) {
@@ -87,6 +95,7 @@ export class ChangelogModal extends Modal {
 		const runBtn = footer.createEl('button', {
 			cls: 'mod-cta',
 			text: translate(locale, 'changelogGenerate'),
+			attr: { 'data-focus-key': 'submit' },
 		});
 		runBtn.disabled = this.busy || !this.targetId;
 		runBtn.addEventListener('click', () => {
@@ -94,27 +103,34 @@ export class ChangelogModal extends Modal {
 				return;
 			}
 			this.busy = true;
-			runBtn.disabled = true;
+			this.onOpen();
 			void this.opts
 				.onGenerate(this.mappingId, this.targetId, this.windowDays)
 				.then((res) => {
+					this.busy = false;
 					new Notice(
 						translate(locale, 'changelogDone', {
 							count: res.commitCount,
 							path: res.filePath,
 						}),
 					);
-					this.close();
+					if (!this.isClosed) {
+						this.close();
+					}
 				})
 				.catch((error: unknown) => {
 					this.busy = false;
-					runBtn.disabled = false;
 					new Notice(error instanceof Error ? error.message : String(error));
+					if (!this.isClosed) {
+						rerenderAfterSubmit(this.contentEl, () => this.onOpen());
+					}
 				});
 		});
+		restoreFocus(contentEl, focusKey);
 	}
 
 	onClose(): void {
+		this.isClosed = true;
 		this.contentEl.empty();
 	}
 }

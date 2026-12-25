@@ -1,11 +1,18 @@
 import type { PullRequestResult } from '../types';
-import { base64ToBytes, bytesToBase64 } from '../util/encoding';
-import { ForgeHttpClient, parseRateLimitRemaining, type HttpClientOptions } from './http';
+import { base64ToBytes, bytesToBase64, gitBlobSha1Hex } from '../util/encoding';
 import {
+	ForgeHttpClient,
+	getHeaderCaseInsensitive,
+	parseRateLimitRemaining,
+	type HttpClientOptions,
+} from './http';
+import {
+	clampLimit,
 	validateRepositoryName,
 	type AtomicCommitRequest,
 	type AtomicCommitResult,
 	type BranchCommitDetail,
+	type CommitComparisonResult,
 	type CommitFileChange,
 	type ConnectionTestResult,
 	type CreateIssueParams,
@@ -30,6 +37,7 @@ interface ForgejoRepoResponse {
 	full_name: string;
 	default_branch?: string;
 	private: boolean;
+	empty?: boolean;
 	owner: { login: string };
 }
 
@@ -41,41 +49,53 @@ interface ForgejoBranchResponse {
 interface ForgejoTreeResponse {
 	sha: string;
 	truncated?: boolean;
+	total_count?: number;
 	tree?: Array<{
 		path: string;
 		sha: string;
 		size?: number;
 		type: string;
+		mode?: string;
 	}> | null;
 }
 
 interface ForgejoBlobResponse {
-	content?: string;
+	content?: string | null;
+	encoding?: string | null;
+	size?: number;
 }
 
 interface ForgejoCommitResponse {
-	commit: { sha: string };
+	commit: { sha: string; parents?: Array<{ sha: string }> | null };
 }
 
 interface ForgejoPullResponse {
 	number: number;
 	html_url: string;
 	title: string;
-	head: { ref: string };
-	base: { ref: string };
+	head: { ref: string; repo_id?: number };
+	base: { ref: string; repo_id?: number };
 }
 
 interface ForgejoCommitListItem {
 	sha: string;
 	html_url: string;
 	author?: { login?: string } | null;
+	committer?: { login?: string } | null;
+	parents?: Array<{ sha: string }> | null;
 	verification?: { verified?: boolean; reason?: string } | null;
 	files?: Array<{ filename: string; status?: string }> | null;
 	commit: {
 		message: string;
 		author?: { name?: string; date?: string };
+		committer?: { name?: string; date?: string };
 		verification?: { verified?: boolean; reason?: string } | null;
 	};
+}
+
+interface ForgejoCompareResponse {
+	total_commits?: number;
+	commits?: ForgejoCommitListItem[] | null;
 }
 
 interface ForgejoIssueResponse {
@@ -87,6 +107,11 @@ interface ForgejoIssueResponse {
 	updated_at?: string;
 	user?: { login?: string } | null;
 	labels?: Array<{ name?: string }>;
+}
+
+interface ForgejoLabelResponse {
+	id?: number;
+	name?: string;
 }
 
 function encodePathSegments(path: string): string {
@@ -101,6 +126,7 @@ function mapForgejoCommit(item: ForgejoCommitListItem): FileCommitEntry {
 		message: (item.commit.message.split('\n')[0] ?? '').trim(),
 		authorName: item.commit.author?.name ?? item.author?.login ?? 'Unknown',
 		authorUsername: item.author?.login,
+		committerUsername: item.committer?.login ?? '',
 		dateIso: item.commit.author?.date ?? '',
 		url: item.html_url,
 		verified: verification?.verified === true,
@@ -135,6 +161,61 @@ function mapForgejoIssue(item: ForgejoIssueResponse): RemoteIssue {
 	};
 }
 
+const FORGEJO_PAGE_SIZE = 50;
+const MAX_FORGEJO_TREE_PAGES = 100;
+const MAX_FORGEJO_PICKER_PAGES = 10;
+
+function shouldContinueForgejoPagination(
+	headers: Record<string, string>,
+	batchLength: number,
+	pageSize: number,
+	fetchedCount: number,
+): { hasMore: boolean; knownTotal: number | null } {
+	const xHasMoreRaw = getHeaderCaseInsensitive(headers, 'x-hasmore');
+	const xHasMore = xHasMoreRaw !== null ? xHasMoreRaw.trim().toLowerCase() : null;
+	if (xHasMore !== null && xHasMore !== '' && xHasMore !== 'true' && xHasMore !== 'false') {
+		throw new Error(`Invalid Forgejo X-HasMore header "${xHasMoreRaw}"; aborting pagination for safety.`);
+	}
+	const xTotalRaw = getHeaderCaseInsensitive(headers, 'x-total-count');
+	const xTotalTrimmed = xTotalRaw !== null ? xTotalRaw.trim() : '';
+	let knownTotal: number | null = null;
+	if (xTotalTrimmed.length > 0) {
+		if (!/^\d+$/.test(xTotalTrimmed)) {
+			throw new Error(`Invalid Forgejo X-Total-Count header "${xTotalRaw}"; aborting pagination for safety.`);
+		}
+		knownTotal = Number.parseInt(xTotalTrimmed, 10);
+	}
+	if (xHasMore === 'false' && knownTotal !== null && fetchedCount < knownTotal) {
+		throw new Error(
+			`Forgejo returned contradictory pagination headers (X-HasMore: false with ${fetchedCount}/${knownTotal} items); aborting for safety.`,
+		);
+	}
+
+	if (batchLength === 0) {
+		if (xHasMore === 'true') {
+			throw new Error(
+				'Forgejo returned an empty page while X-HasMore is true; aborting pagination for safety.',
+			);
+		}
+		if (knownTotal !== null && fetchedCount < knownTotal) {
+			throw new Error(
+				`Forgejo returned an empty page before reaching X-Total-Count (${fetchedCount}/${knownTotal}); aborting for safety.`,
+			);
+		}
+		return { hasMore: false, knownTotal };
+	}
+	if (xHasMore === 'true') {
+		return { hasMore: true, knownTotal };
+	}
+	if (xHasMore === 'false') {
+		return { hasMore: false, knownTotal };
+	}
+	if (knownTotal !== null) {
+		return { hasMore: fetchedCount < knownTotal, knownTotal };
+	}
+	return { hasMore: batchLength >= pageSize, knownTotal: null };
+}
+
 export class ForgejoProvider implements GitForgeProvider {
 	readonly kind = 'forgejo' as const;
 	private readonly http: ForgeHttpClient;
@@ -163,18 +244,37 @@ export class ForgejoProvider implements GitForgeProvider {
 	}
 
 	async listRepositories(): Promise<RemoteRepository[]> {
-		const res = await this.http.request<ForgejoRepoResponse[]>({
-			method: 'GET',
-			path: '/user/repos?limit=100',
-			headers: this.authHeaders,
-		});
-		return res.json.map((repo) => ({
-			owner: repo.owner.login,
-			name: repo.name,
-			fullName: repo.full_name,
-			defaultBranch: repo.default_branch || 'main',
-			isPrivate: Boolean(repo.private),
-		}));
+		const repos: RemoteRepository[] = [];
+		const seen = new Set<string>();
+		let fetched = 0;
+		for (let page = 1; page <= MAX_FORGEJO_PICKER_PAGES; page += 1) {
+			const res = await this.http.request<ForgejoRepoResponse[]>({
+				method: 'GET',
+				path: `/user/repos?limit=${FORGEJO_PAGE_SIZE}&page=${page}`,
+				headers: this.authHeaders,
+			});
+			if (!Array.isArray(res.json)) {
+				throw new Error('Forgejo returned a malformed repository list response; aborting pagination.');
+			}
+			const batch = res.json;
+			fetched += batch.length;
+			for (const repo of batch) {
+				if (seen.has(repo.full_name)) continue;
+				seen.add(repo.full_name);
+				repos.push({
+					owner: repo.owner.login,
+					name: repo.name,
+					fullName: repo.full_name,
+					defaultBranch: repo.default_branch || 'main',
+					isPrivate: Boolean(repo.private),
+				});
+			}
+			const pageInfo = shouldContinueForgejoPagination(res.headers, batch.length, FORGEJO_PAGE_SIZE, fetched);
+			if (!pageInfo.hasMore) {
+				break;
+			}
+		}
+		return repos;
 	}
 
 	async getRepositoryInfo(owner: string, repo: string): Promise<RemoteRepository> {
@@ -229,12 +329,35 @@ export class ForgejoProvider implements GitForgeProvider {
 	}
 
 	async listBranches(owner: string, repo: string): Promise<string[]> {
-		const res = await this.http.request<ForgejoBranchResponse[]>({
-			method: 'GET',
-			path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches?limit=100`,
-			headers: this.authHeaders,
-		});
-		return res.json.map((branch) => branch.name);
+		const encOwner = encodeURIComponent(owner);
+		const encRepo = encodeURIComponent(repo);
+		const branches: string[] = [];
+		const seen = new Set<string>();
+		let fetched = 0;
+		for (let page = 1; page <= MAX_FORGEJO_PICKER_PAGES; page += 1) {
+			const res = await this.http.request<ForgejoBranchResponse[]>({
+				method: 'GET',
+				path: `/repos/${encOwner}/${encRepo}/branches?limit=${FORGEJO_PAGE_SIZE}&page=${page}`,
+				headers: this.authHeaders,
+			});
+			if (!Array.isArray(res.json)) {
+				throw new Error(
+					`Forgejo returned a malformed branch list response for ${owner}/${repo}; aborting pagination.`,
+				);
+			}
+			const batch = res.json;
+			fetched += batch.length;
+			for (const branch of batch) {
+				if (seen.has(branch.name)) continue;
+				seen.add(branch.name);
+				branches.push(branch.name);
+			}
+			const pageInfo = shouldContinueForgejoPagination(res.headers, batch.length, FORGEJO_PAGE_SIZE, fetched);
+			if (!pageInfo.hasMore) {
+				break;
+			}
+		}
+		return branches;
 	}
 
 	async getBranchHeadTree(owner: string, repo: string, branch: string): Promise<RemoteBranchTree> {
@@ -249,45 +372,141 @@ export class ForgejoProvider implements GitForgeProvider {
 		});
 
 		if (branchRes.status === 404) {
+			const repoRes = await this.http.request<ForgejoRepoResponse>({
+				method: 'GET',
+				path: `/repos/${encOwner}/${encRepo}`,
+				headers: this.authHeaders,
+			});
 			return {
 				branch,
 				commitSha: null,
 				treeSha: null,
 				entries: [],
-				isEmptyRepo: true,
+				isEmptyRepo: Boolean(repoRes.json?.empty),
 			};
 		}
 
-		const commitSha = branchRes.json.commit.id;
-		const treeRes = await this.http.request<ForgejoTreeResponse>({
-			method: 'GET',
-			path: `/repos/${encOwner}/${encRepo}/git/trees/${encodeURIComponent(commitSha)}?recursive=1`,
-			headers: this.authHeaders,
-		});
-
-		if (treeRes.json.truncated) {
+		const commitSha = branchRes.json?.commit?.id;
+		if (typeof commitSha !== 'string' || commitSha.trim().length === 0) {
 			throw new Error(
-				`Forgejo truncated the recursive tree for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+				`Forgejo returned a malformed branch commit SHA for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
 			);
 		}
-
 		const entries: RemoteTreeEntry[] = [];
-		const rawTree = Array.isArray(treeRes.json.tree) ? treeRes.json.tree : [];
-		for (const item of rawTree) {
-			if (item.type === 'blob') {
-				entries.push({
-					path: item.path,
-					sha: item.sha,
-					size: item.size ?? 0,
-					type: 'blob',
-				});
+		const seenPaths = new Set<string>();
+		let rootTreeSha: string | null = null;
+
+		for (let page = 1; page <= MAX_FORGEJO_TREE_PAGES; page += 1) {
+			const treeRes = await this.http.request<ForgejoTreeResponse>({
+				method: 'GET',
+				path: `/repos/${encOwner}/${encRepo}/git/trees/${encodeURIComponent(commitSha)}?recursive=1&page=${page}&per_page=1000`,
+				headers: this.authHeaders,
+			});
+
+			const hasValidTotalCount =
+				treeRes.json?.total_count === undefined ||
+				(typeof treeRes.json.total_count === 'number' &&
+					Number.isInteger(treeRes.json.total_count) &&
+					treeRes.json.total_count >= 0);
+			const isEmptyTreeSha =
+				treeRes.json?.sha === '4b825dc642cb6eb9a060e54bf8d69288fbee4904' ||
+				treeRes.json?.sha === '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321';
+			const isValidEmptyOrTerminalNullTree =
+				!treeRes.json?.truncated &&
+				((page === 1 &&
+					isEmptyTreeSha &&
+					(treeRes.json?.total_count === undefined || treeRes.json.total_count === 0)) ||
+					(page > 1 &&
+						typeof treeRes.json?.total_count === 'number' &&
+						treeRes.json.total_count > 0 &&
+						seenPaths.size === treeRes.json.total_count));
+
+			if (
+				!treeRes.json ||
+				typeof treeRes.json.sha !== 'string' ||
+				treeRes.json.sha.trim().length === 0 ||
+				!hasValidTotalCount ||
+				(treeRes.json.tree !== null && treeRes.json.tree !== undefined && !Array.isArray(treeRes.json.tree)) ||
+				(!Array.isArray(treeRes.json.tree) && !isValidEmptyOrTerminalNullTree)
+			) {
+				throw new Error(
+					`Forgejo returned a malformed repository tree response for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+				);
+			}
+
+			if (rootTreeSha === null) {
+				rootTreeSha = treeRes.json.sha;
+			} else if (rootTreeSha !== treeRes.json.sha) {
+				throw new Error(
+					`Forgejo repository tree SHA changed mid-pagination for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+				);
+			}
+
+			const rawTree = Array.isArray(treeRes.json.tree) ? treeRes.json.tree : [];
+			let newItemsOnPage = 0;
+			for (const item of rawTree) {
+				if (
+					!item ||
+					typeof item.path !== 'string' ||
+					item.path.length === 0 ||
+					typeof item.type !== 'string' ||
+					item.type.length === 0 ||
+					(item.type === 'blob' &&
+						(typeof item.sha !== 'string' ||
+							item.sha.length === 0 ||
+							(item.size !== undefined &&
+								(typeof item.size !== 'number' || !Number.isInteger(item.size) || item.size < 0)) ||
+							(item.mode !== undefined && typeof item.mode !== 'string')))
+				) {
+					throw new Error(
+						`Forgejo returned a malformed tree entry for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+					);
+				}
+				if (seenPaths.has(item.path)) {
+					continue;
+				}
+				seenPaths.add(item.path);
+				newItemsOnPage += 1;
+				if (item.type === 'blob') {
+					entries.push({
+						path: item.path,
+						sha: item.sha,
+						size: item.size ?? 0,
+						type: 'blob',
+						...(item.mode ? { mode: item.mode } : {}),
+					});
+				} else if (item.type === 'commit') {
+					entries.push({ path: item.path, sha: item.sha ?? '', size: 0, type: 'commit', mode: '160000' });
+				}
+			}
+
+			if (typeof treeRes.json.total_count === 'number' && treeRes.json.total_count < seenPaths.size) {
+				throw new Error(
+					`Forgejo returned contradictory tree total_count (${treeRes.json.total_count} < ${seenPaths.size}) for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+				);
+			}
+			if (typeof treeRes.json.total_count === 'number' && seenPaths.size === treeRes.json.total_count) {
+				break;
+			}
+			if (!treeRes.json.truncated) {
+				if (typeof treeRes.json.total_count === 'number' && seenPaths.size !== treeRes.json.total_count) {
+					throw new Error(
+						`Forgejo returned an incomplete repository tree for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+					);
+				}
+				break;
+			}
+			if (rawTree.length === 0 || newItemsOnPage === 0 || page >= MAX_FORGEJO_TREE_PAGES) {
+				throw new Error(
+					`Forgejo truncated the recursive tree for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+				);
 			}
 		}
 
 		return {
 			branch,
 			commitSha,
-			treeSha: treeRes.json.sha,
+			treeSha: rootTreeSha,
 			entries,
 			isEmptyRepo: false,
 		};
@@ -299,10 +518,47 @@ export class ForgejoProvider implements GitForgeProvider {
 			path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs/${encodeURIComponent(blobSha)}`,
 			headers: this.authHeaders,
 		});
-		if (!res.json.content) {
-			return new Uint8Array();
+		if (!res.json || typeof res.json.size !== 'number' || res.json.size < 0) {
+			throw new Error(
+				`Forgejo returned a malformed blob response for ${blobSha.slice(0, 7)}; aborting to prevent data loss.`,
+			);
 		}
-		return base64ToBytes(res.json.content);
+		let bytes: Uint8Array;
+		if (res.json.size === 0) {
+			if (typeof res.json.content === 'string' && res.json.content.length > 0) {
+				if (typeof res.json.encoding !== 'string' || res.json.encoding.toLowerCase() !== 'base64') {
+					throw new Error(
+						`Forgejo returned missing or unsupported encoding "${String(res.json.encoding)}" for blob ${blobSha.slice(0, 7)}; aborting to prevent data loss.`,
+					);
+				}
+				bytes = base64ToBytes(res.json.content);
+			} else {
+				bytes = new Uint8Array();
+			}
+		} else {
+			if (typeof res.json.content !== 'string' || res.json.content.length === 0) {
+				throw new Error(
+					`Forgejo returned incomplete content for blob ${blobSha.slice(0, 7)} (expected ${res.json.size} bytes, got 0; the file may exceed the server's API blob size limit); aborting to prevent data loss.`,
+				);
+			}
+			if (typeof res.json.encoding !== 'string' || res.json.encoding.toLowerCase() !== 'base64') {
+				throw new Error(
+					`Forgejo returned missing or unsupported encoding "${String(res.json.encoding)}" for blob ${blobSha.slice(0, 7)}; aborting to prevent data loss.`,
+				);
+			}
+			bytes = base64ToBytes(res.json.content);
+		}
+		if (bytes.byteLength !== res.json.size) {
+			throw new Error(
+				`Forgejo returned incomplete content for blob ${blobSha.slice(0, 7)} (expected ${res.json.size} bytes, got ${bytes.byteLength}; the file may exceed the server's API blob size limit); aborting to prevent data loss.`,
+			);
+		}
+		if (/^[0-9a-f]{40}$/i.test(blobSha) && (await gitBlobSha1Hex(bytes)) !== blobSha.toLowerCase()) {
+			throw new Error(
+				`Forgejo blob integrity check failed for ${blobSha.slice(0, 7)} (SHA mismatch); aborting to prevent data loss.`,
+			);
+		}
+		return bytes;
 	}
 
 	async commitAtomicBatch(params: AtomicCommitRequest): Promise<AtomicCommitResult> {
@@ -311,8 +567,9 @@ export class ForgejoProvider implements GitForgeProvider {
 
 		let branchCreated = false;
 		let newBranch: string | undefined;
+		let existingTargetBranchSha: string | null = null;
 		if (params.createBranchIfMissing && params.targetBranch !== params.baseBranch) {
-			const existing = await this.http.request({
+			const existing = await this.http.request<ForgejoBranchResponse>({
 				method: 'GET',
 				path: `/repos/${encOwner}/${encRepo}/branches/${encodePathSegments(params.targetBranch)}`,
 				headers: this.authHeaders,
@@ -321,6 +578,34 @@ export class ForgejoProvider implements GitForgeProvider {
 			if (existing.status === 404) {
 				newBranch = params.targetBranch;
 				branchCreated = true;
+			} else if (existing.status === 200) {
+				existingTargetBranchSha = existing.json?.commit?.id ?? null;
+			}
+		}
+
+		if (params.baseCommitSha) {
+			const branchToCheck = branchCreated ? params.baseBranch : params.targetBranch;
+			let currentHeadSha = !branchCreated ? existingTargetBranchSha : null;
+			if (currentHeadSha === null) {
+				const headCheck = await this.http.request<ForgejoBranchResponse>({
+					method: 'GET',
+					path: `/repos/${encOwner}/${encRepo}/branches/${encodePathSegments(branchToCheck)}`,
+					headers: this.authHeaders,
+					allowStatuses: [404],
+				});
+				if (headCheck.status === 200) {
+					currentHeadSha = headCheck.json?.commit?.id ?? null;
+				}
+			}
+			if (!currentHeadSha) {
+				throw new Error(
+					`Unable to verify Forgejo branch "${branchToCheck}" head against planned base ${params.baseCommitSha.slice(0, 7)}; aborting commit for safety.`,
+				);
+			}
+			if (currentHeadSha !== params.baseCommitSha) {
+				throw new Error(
+					`Forgejo branch "${branchToCheck}" changed remotely since planning (${params.baseCommitSha.slice(0, 7)} -> ${currentHeadSha.slice(0, 7)}). Re-run sync to merge remote changes cleanly.`,
+				);
 			}
 		}
 
@@ -332,17 +617,17 @@ export class ForgejoProvider implements GitForgeProvider {
 					sha: change.existingSha ?? '',
 				};
 			}
+			if (!change.content) {
+				throw new Error(`Missing blob content for "${change.path}".`);
+			}
 			if (change.operation === 'rename' && change.previousPath) {
 				return {
 					operation: 'update',
 					path: change.path,
 					from_path: change.previousPath,
 					sha: change.existingSha ?? '',
-					content: change.content ? bytesToBase64(change.content) : '',
+					content: bytesToBase64(change.content),
 				};
-			}
-			if (!change.content) {
-				throw new Error(`Missing blob content for "${change.path}".`);
 			}
 			return {
 				operation: change.operation === 'create' ? 'create' : 'update',
@@ -365,7 +650,36 @@ export class ForgejoProvider implements GitForgeProvider {
 			allowStatuses: [404, 405],
 		});
 
+		const assertCommitParent = (
+			commitSha: string,
+			parents: Array<{ sha?: string }> | null | undefined,
+			expectedParentSha: string,
+		): void => {
+			if (!expectedParentSha) {
+				return;
+			}
+			if (!Array.isArray(parents) || parents.length !== 1 || parents[0]?.sha !== expectedParentSha) {
+				throw new Error(
+					`Forgejo commit ${commitSha.slice(0, 7)} parent does not match planned base ${expectedParentSha.slice(0, 7)}; re-run sync to verify concurrent remote commits.`,
+				);
+			}
+		};
+
+		const rawBatchJson: unknown = batchRes.json;
+		const batchErrorMessage =
+			typeof rawBatchJson === 'object' &&
+			rawBatchJson !== null &&
+			'message' in rawBatchJson &&
+			typeof (rawBatchJson as { message?: unknown }).message === 'string'
+				? (rawBatchJson as { message: string }).message.trim()
+				: '';
+		if (batchRes.status === 404 && batchErrorMessage.length > 0) {
+			throw new Error(
+				`Forgejo rejected batch commit for "${params.targetBranch}" with HTTP 404: ${batchErrorMessage}.`,
+			);
+		}
 		if (batchRes.status !== 404 && batchRes.status !== 405) {
+			assertCommitParent(batchRes.json.commit.sha, batchRes.json.commit.parents, params.baseCommitSha ?? '');
 			return {
 				commitSha: batchRes.json.commit.sha,
 				branch: params.targetBranch,
@@ -379,8 +693,9 @@ export class ForgejoProvider implements GitForgeProvider {
 
 		for (const change of params.changes) {
 			const fileEndpoint = `/repos/${encOwner}/${encRepo}/contents/${encodePathSegments(change.path)}`;
+			let stepRes: { json: ForgejoCommitResponse };
 			if (change.operation === 'delete') {
-				const delRes = await this.http.request<ForgejoCommitResponse>({
+				stepRes = await this.http.request<ForgejoCommitResponse>({
 					method: 'DELETE',
 					path: fileEndpoint,
 					headers: this.authHeaders,
@@ -391,10 +706,12 @@ export class ForgejoProvider implements GitForgeProvider {
 						sha: change.existingSha ?? '',
 					},
 				});
-				lastCommitSha = delRes.json.commit.sha;
 			} else {
+				if (!change.content) {
+					throw new Error(`Missing blob content for "${change.path}".`);
+				}
 				const method = change.operation === 'create' ? 'POST' : 'PUT';
-				const putRes = await this.http.request<ForgejoCommitResponse>({
+				stepRes = await this.http.request<ForgejoCommitResponse>({
 					method,
 					path: fileEndpoint,
 					headers: this.authHeaders,
@@ -402,13 +719,14 @@ export class ForgejoProvider implements GitForgeProvider {
 						branch: branchArg,
 						...(pendingNewBranch ? { new_branch: pendingNewBranch } : {}),
 						message: params.message,
-						content: change.content ? bytesToBase64(change.content) : '',
+						content: bytesToBase64(change.content),
 						...(change.existingSha ? { sha: change.existingSha } : {}),
 						...(change.previousPath ? { from_path: change.previousPath } : {}),
 					},
 				});
-				lastCommitSha = putRes.json.commit.sha;
 			}
+			assertCommitParent(stepRes.json.commit.sha, stepRes.json.commit.parents, lastCommitSha);
+			lastCommitSha = stepRes.json.commit.sha;
 			if (pendingNewBranch) {
 				branchArg = pendingNewBranch;
 				pendingNewBranch = undefined;
@@ -425,15 +743,45 @@ export class ForgejoProvider implements GitForgeProvider {
 	async ensurePullRequest(params: EnsurePullRequestParams): Promise<PullRequestResult> {
 		const encOwner = encodeURIComponent(params.owner);
 		const encRepo = encodeURIComponent(params.repo);
-		const existing = await this.http.request<ForgejoPullResponse[]>({
-			method: 'GET',
-			path: `/repos/${encOwner}/${encRepo}/pulls?state=open&limit=50`,
-			headers: this.authHeaders,
-		});
+		let openPr: ForgejoPullResponse | undefined;
+		let fetchedPrs = 0;
+		const maxPrPages = 20;
 
-		const openPr = existing.json.find(
-			(pr) => pr.head.ref === params.headBranch && pr.base.ref === params.baseBranch,
-		);
+		for (let page = 1; page <= maxPrPages; page += 1) {
+			const existing = await this.http.request<ForgejoPullResponse[]>({
+				method: 'GET',
+				path: `/repos/${encOwner}/${encRepo}/pulls?state=open&limit=${FORGEJO_PAGE_SIZE}&page=${page}`,
+				headers: this.authHeaders,
+			});
+			if (!Array.isArray(existing.json)) {
+				throw new Error(
+					`Forgejo returned a malformed pull request list for ${params.owner}/${params.repo}; aborting to avoid duplicate PRs.`,
+				);
+			}
+			const batch = existing.json;
+			fetchedPrs += batch.length;
+			openPr = batch.find(
+				(pr) =>
+					pr.head.ref === params.headBranch &&
+					pr.base.ref === params.baseBranch &&
+					typeof pr.head.repo_id === 'number' &&
+					typeof pr.base.repo_id === 'number' &&
+					pr.head.repo_id === pr.base.repo_id,
+			);
+			if (openPr) {
+				break;
+			}
+			const pageInfo = shouldContinueForgejoPagination(
+				existing.headers,
+				batch.length,
+				FORGEJO_PAGE_SIZE,
+				fetchedPrs,
+			);
+			if (!pageInfo.hasMore) {
+				break;
+			}
+		}
+
 		if (openPr) {
 			const updated = await this.http.request<ForgejoPullResponse>({
 				method: 'PATCH',
@@ -483,12 +831,32 @@ export class ForgejoProvider implements GitForgeProvider {
 	): Promise<FileCommitEntry[]> {
 		const encOwner = encodeURIComponent(owner);
 		const encRepo = encodeURIComponent(repo);
-		const query = `sha=${encodeURIComponent(branch)}&path=${encodeURIComponent(remotePath)}&limit=${limit}`;
+		const clampedLimit = clampLimit(limit, 100, 20);
+		const query = `sha=${encodeURIComponent(branch)}&path=${encodeURIComponent(remotePath)}&limit=${clampedLimit}`;
 		const res = await this.http.request<ForgejoCommitListItem[]>({
 			method: 'GET',
 			path: `/repos/${encOwner}/${encRepo}/commits?${query}`,
 			headers: this.authHeaders,
+			// 404: no commit touches this path yet. 409: the repository is still empty.
+			allowStatuses: [404, 409],
 		});
+		if (res.status === 404) {
+			// Lost access and a deleted branch also answer 404; this request then reports the real problem.
+			await this.http.request({
+				method: 'GET',
+				path: `/repos/${encOwner}/${encRepo}/branches/${encodePathSegments(branch)}`,
+				headers: this.authHeaders,
+			});
+			return [];
+		}
+		if (res.status === 409) {
+			return [];
+		}
+		if (!Array.isArray(res.json)) {
+			throw new Error(
+				`Forgejo returned a malformed file history response for ${owner}/${repo}:${remotePath}.`,
+			);
+		}
 		return res.json.map(mapForgejoCommit);
 	}
 
@@ -496,35 +864,78 @@ export class ForgejoProvider implements GitForgeProvider {
 		owner: string,
 		repo: string,
 		branch: string,
-		options: { remotePath?: string; sinceIso?: string; limit?: number; includeFiles?: boolean } = {},
+		options: {
+			remotePath?: string;
+			sinceIso?: string;
+			limit?: number;
+			includeFiles?: boolean;
+			verifySignatures?: boolean;
+		} = {},
 	): Promise<BranchCommitDetail[]> {
 		const encOwner = encodeURIComponent(owner);
 		const encRepo = encodeURIComponent(repo);
-		const limit = Math.min(50, Math.max(1, options.limit ?? 20));
-		const queryParts = [`sha=${encodeURIComponent(branch)}`, `limit=${limit}`];
-		if (options.remotePath) {
-			queryParts.push(`path=${encodeURIComponent(options.remotePath)}`);
-		}
-		if (options.includeFiles === false) {
-			queryParts.push('files=false');
-		}
-		const res = await this.http.request<ForgejoCommitListItem[]>({
-			method: 'GET',
-			path: `/repos/${encOwner}/${encRepo}/commits?${queryParts.join('&')}`,
-			headers: this.authHeaders,
-			allowStatuses: [404, 409],
-		});
-		if (res.status === 404 || res.status === 409 || !Array.isArray(res.json)) {
-			return [];
+		const targetLimit = clampLimit(options.limit, 51, 20);
+		const rawItems: ForgejoCommitListItem[] = [];
+		const seenShas = new Set<string>();
+		let rawFetchedCount = 0;
+		let page = 1;
+		const maxPages = 10;
+
+		while (rawItems.length < targetLimit && page <= maxPages) {
+			const queryParts = [
+				`sha=${encodeURIComponent(branch)}`,
+				`limit=${FORGEJO_PAGE_SIZE}`,
+				`page=${page}`,
+			];
+			if (options.remotePath) {
+				queryParts.push(`path=${encodeURIComponent(options.remotePath)}`);
+			}
+			if (options.includeFiles === false) {
+				queryParts.push('files=false');
+			}
+			const res = await this.http.request<ForgejoCommitListItem[]>({
+				method: 'GET',
+				path: `/repos/${encOwner}/${encRepo}/commits?${queryParts.join('&')}`,
+				headers: this.authHeaders,
+				allowStatuses: [404, 409],
+			});
+			if (res.status === 404 || res.status === 409) {
+				break;
+			}
+			if (!Array.isArray(res.json)) {
+				throw new Error(`Forgejo returned a malformed commit list for ${owner}/${repo}.`);
+			}
+			const batch = res.json;
+			rawFetchedCount += batch.length;
+			for (const item of batch) {
+				if (!seenShas.has(item.sha)) {
+					seenShas.add(item.sha);
+					rawItems.push(item);
+					if (rawItems.length >= targetLimit) {
+						break;
+					}
+				}
+			}
+			const pageInfo = shouldContinueForgejoPagination(
+				res.headers,
+				batch.length,
+				FORGEJO_PAGE_SIZE,
+				rawFetchedCount,
+			);
+			if (!pageInfo.hasMore) {
+				break;
+			}
+			page += 1;
 		}
 
 		const sinceMs = options.sinceIso ? Date.parse(options.sinceIso) : Number.NaN;
 		const includeFiles = options.includeFiles ?? true;
 		const out: BranchCommitDetail[] = [];
-		for (const item of res.json) {
+		for (const item of rawItems) {
 			const base = mapForgejoCommit(item);
-			if (Number.isFinite(sinceMs) && base.dateIso) {
-				const commitMs = Date.parse(base.dateIso);
+			const filterDateIso = item.commit.committer?.date ?? base.dateIso;
+			if (Number.isFinite(sinceMs) && filterDateIso) {
+				const commitMs = Date.parse(filterDateIso);
 				if (Number.isFinite(commitMs) && commitMs < sinceMs) {
 					continue;
 				}
@@ -538,6 +949,53 @@ export class ForgejoProvider implements GitForgeProvider {
 			out.push({ ...base, files });
 		}
 		return out;
+	}
+
+	async compareCommits(
+		owner: string,
+		repo: string,
+		baseSha: string,
+		headSha: string,
+	): Promise<CommitComparisonResult> {
+		if (baseSha === headSha) {
+			return { status: 'identical', commits: [], truncated: false };
+		}
+		const encOwner = encodeURIComponent(owner);
+		const encRepo = encodeURIComponent(repo);
+		const res = await this.http.request<ForgejoCompareResponse>({
+			method: 'GET',
+			path: `/repos/${encOwner}/${encRepo}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`,
+			headers: this.authHeaders,
+			allowStatuses: [404],
+		});
+		if (
+			res.status === 404 ||
+			!res.json ||
+			!Array.isArray(res.json.commits) ||
+			typeof res.json.total_commits !== 'number'
+		) {
+			return { status: 'unknown', commits: [], truncated: true };
+		}
+		const rawCommits = res.json.commits;
+		const commits = rawCommits.map(mapForgejoCommit);
+		const truncated = res.json.total_commits > commits.length;
+		if (commits.length === 0) {
+			return { status: truncated ? 'unknown' : 'behind', commits: [], truncated };
+		}
+		if (!truncated) {
+			const hasParentMetadata = rawCommits.every((c) => Array.isArray(c.parents) && c.parents.length > 0);
+			if (!hasParentMetadata) {
+				return { status: 'unknown', commits, truncated: true };
+			}
+			if (!rawCommits.some((c) => c.parents?.some((p) => p.sha === baseSha))) {
+				return { status: 'diverged', commits, truncated: false };
+			}
+		}
+		return {
+			status: truncated ? 'unknown' : 'ahead',
+			commits,
+			truncated,
+		};
 	}
 
 	async readFileAtCommit(
@@ -554,7 +1012,19 @@ export class ForgejoProvider implements GitForgeProvider {
 			headers: this.authHeaders,
 			acceptRaw: true,
 		});
-		return new Uint8Array(res.arrayBuffer);
+		const bytes = new Uint8Array(res.arrayBuffer);
+		const declaredLen = getHeaderCaseInsensitive(res.headers, 'content-length');
+		// With a content encoding, the header counts the compressed bytes.
+		const encoding = getHeaderCaseInsensitive(res.headers, 'content-encoding')?.trim().toLowerCase() || 'identity';
+		if (declaredLen !== null && encoding === 'identity' && /^\d+$/.test(declaredLen.trim())) {
+			const expected = Number.parseInt(declaredLen.trim(), 10);
+			if (bytes.byteLength !== expected) {
+				throw new Error(
+					`Forgejo returned incomplete content for "${remotePath}" at commit ${commitSha} (expected ${expected} bytes, got ${bytes.byteLength}).`,
+				);
+			}
+		}
+		return bytes;
 	}
 
 	upsertNoteShare(_params: UpsertNoteShareParams): Promise<NoteShareResult> {
@@ -565,25 +1035,153 @@ export class ForgejoProvider implements GitForgeProvider {
 		);
 	}
 
+	async listIssuesPage(
+		owner: string,
+		repo: string,
+		state: 'open' | 'closed' | 'all' = 'open',
+		limit = 50,
+	): Promise<{ issues: RemoteIssue[]; truncated: boolean }> {
+		const encOwner = encodeURIComponent(owner);
+		const encRepo = encodeURIComponent(repo);
+		const targetLimit = clampLimit(limit, 100, 50);
+		const fetchGoal = targetLimit + 1;
+		const collected: RemoteIssue[] = [];
+		const seenNumbers = new Set<number>();
+		let rawFetchedCount = 0;
+		let truncated = false;
+		let page = 1;
+		const maxPages = 10;
+
+		while (collected.length < fetchGoal && page <= maxPages) {
+			const res = await this.http.request<ForgejoIssueResponse[]>({
+				method: 'GET',
+				path: `/repos/${encOwner}/${encRepo}/issues?type=issues&state=${encodeURIComponent(state)}&limit=${FORGEJO_PAGE_SIZE}&page=${page}`,
+				headers: this.authHeaders,
+			});
+			if (!Array.isArray(res.json)) {
+				throw new Error(
+					`Forgejo returned a malformed issue list for ${owner}/${repo}; aborting issue sync.`,
+				);
+			}
+			const batch = res.json;
+			rawFetchedCount += batch.length;
+			for (const item of batch) {
+				if (!seenNumbers.has(item.number)) {
+					seenNumbers.add(item.number);
+					collected.push(mapForgejoIssue(item));
+					if (collected.length >= fetchGoal) {
+						break;
+					}
+				}
+			}
+			const pageInfo = shouldContinueForgejoPagination(
+				res.headers,
+				batch.length,
+				FORGEJO_PAGE_SIZE,
+				rawFetchedCount,
+			);
+			if (pageInfo.knownTotal !== null && pageInfo.knownTotal > targetLimit) {
+				truncated = true;
+			}
+			if (collected.length >= fetchGoal || !pageInfo.hasMore) {
+				break;
+			}
+			if (page === maxPages && pageInfo.hasMore) {
+				truncated = true;
+			}
+			page += 1;
+		}
+
+		return {
+			issues: collected.slice(0, targetLimit),
+			truncated: truncated || collected.length > targetLimit,
+		};
+	}
+
 	async listIssues(
 		owner: string,
 		repo: string,
 		state: 'open' | 'closed' | 'all' = 'open',
 		limit = 50,
 	): Promise<RemoteIssue[]> {
-		const encOwner = encodeURIComponent(owner);
-		const encRepo = encodeURIComponent(repo);
-		const res = await this.http.request<ForgejoIssueResponse[]>({
-			method: 'GET',
-			path: `/repos/${encOwner}/${encRepo}/issues?type=issues&state=${encodeURIComponent(state)}&limit=${Math.min(100, Math.max(1, limit))}`,
-			headers: this.authHeaders,
-		});
-		return res.json.map(mapForgejoIssue);
+		const page = await this.listIssuesPage(owner, repo, state, limit);
+		return page.issues;
 	}
 
 	async createIssue(owner: string, repo: string, params: CreateIssueParams): Promise<RemoteIssue> {
 		const encOwner = encodeURIComponent(owner);
 		const encRepo = encodeURIComponent(repo);
+		let labelIds: number[] | undefined;
+
+		if (params.labels && params.labels.length > 0) {
+			const requested = params.labels.map((l) => l.trim()).filter((l) => l.length > 0);
+			if (requested.length > 0) {
+				const byLowerName = new Map<string, number>();
+				const hasAllLabels = (): boolean => requested.every((name) => byLowerName.has(name.toLowerCase()));
+				const collectLabels = async (basePath: string): Promise<number> => {
+					let fetchedLabels = 0;
+					const maxLabelPages = 20;
+					for (let labelPage = 1; labelPage <= maxLabelPages && !hasAllLabels(); labelPage += 1) {
+						const labelsRes = await this.http.request<ForgejoLabelResponse[]>({
+							method: 'GET',
+							path: `${basePath}/labels?limit=${FORGEJO_PAGE_SIZE}&page=${labelPage}`,
+							headers: this.authHeaders,
+							allowStatuses: [403, 404],
+						});
+						if (labelsRes.status !== 200 || !Array.isArray(labelsRes.json)) {
+							return labelsRes.status === 200 ? 502 : labelsRes.status;
+						}
+						const batch = labelsRes.json;
+						fetchedLabels += batch.length;
+						for (const item of batch) {
+							const lowerName = typeof item.name === 'string' ? item.name.trim().toLowerCase() : '';
+							if (typeof item.id === 'number' && lowerName && !byLowerName.has(lowerName)) {
+								byLowerName.set(lowerName, item.id);
+							}
+						}
+						const pageInfo = shouldContinueForgejoPagination(
+							labelsRes.headers,
+							batch.length,
+							FORGEJO_PAGE_SIZE,
+							fetchedLabels,
+						);
+						if (!pageInfo.hasMore) {
+							break;
+						}
+					}
+					return 200;
+				};
+				if ((await collectLabels(`/repos/${encOwner}/${encRepo}`)) !== 200) {
+					throw new Error(
+						`Unable to resolve Forgejo label IDs for "${owner}/${repo}". Omit labels or ensure your token can read repository labels.`,
+					);
+				}
+				// Organizations share labels across repositories; user accounts answer 404 here.
+				const orgStatus = hasAllLabels() ? 200 : await collectLabels(`/orgs/${encOwner}`);
+				const resolvedIds: number[] = [];
+				const missing: string[] = [];
+				for (const name of requested) {
+					const foundId = byLowerName.get(name.toLowerCase());
+					if (foundId !== undefined) {
+						resolvedIds.push(foundId);
+					} else {
+						missing.push(name);
+					}
+				}
+				if (missing.length > 0 && orgStatus === 403) {
+					throw new Error(
+						`Label(s) not found in "${owner}/${repo}": ${missing.join(', ')}. They may be organization labels, which this token cannot read. Grant it "organization: read" or omit the labels.`,
+					);
+				}
+				if (missing.length > 0) {
+					throw new Error(
+						`Forgejo repository "${owner}/${repo}" has no existing label(s): ${missing.join(', ')}. Create them on the host first or omit them.`,
+					);
+				}
+				labelIds = Array.from(new Set(resolvedIds));
+			}
+		}
+
 		const res = await this.http.request<ForgejoIssueResponse>({
 			method: 'POST',
 			path: `/repos/${encOwner}/${encRepo}/issues`,
@@ -591,9 +1189,20 @@ export class ForgejoProvider implements GitForgeProvider {
 			body: {
 				title: params.title,
 				body: params.body,
+				...(labelIds && labelIds.length > 0 ? { labels: labelIds } : {}),
 			},
 		});
 		return mapForgejoIssue(res.json);
+	}
+
+	async getIssue(owner: string, repo: string, issueNumber: number): Promise<RemoteIssue | null> {
+		const res = await this.http.request<ForgejoIssueResponse>({
+			method: 'GET',
+			path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${issueNumber}`,
+			headers: this.authHeaders,
+			allowStatuses: [404],
+		});
+		return res.status === 404 ? null : mapForgejoIssue(res.json);
 	}
 
 	async updateIssueState(

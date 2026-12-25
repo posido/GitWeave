@@ -56,7 +56,13 @@ for (const requiredFile of [
 const manifest = JSON.parse(readFileSync(resolve(root, 'manifest.json'), 'utf8'));
 check('manifest.id clean', manifest.id === 'gitweave' && !/obsidian|plugin/i.test(manifest.id));
 check('manifest.isDesktopOnly is false', manifest.isDesktopOnly === false);
-check('manifest.minAppVersion >= 1.13.0', manifest.minAppVersion === '1.13.0');
+const isAtLeast = (version, minimum) => {
+	const parts = String(version).split('.').map(Number);
+	const wanted = minimum.split('.').map(Number);
+	const firstDifference = wanted.findIndex((value, index) => parts[index] !== value);
+	return firstDifference === -1 || parts[firstDifference] > wanted[firstDifference];
+};
+check('manifest.minAppVersion >= 1.13.0', isAtLeast(manifest.minAppVersion, '1.13.0'));
 check(
 	'manifest.fundingUrl configured for GitHub Sponsors',
 	manifest.fundingUrl === 'https://github.com/sponsors/posido',
@@ -128,8 +134,17 @@ check(
 
 // 7. Zero npm audit vulnerabilities
 let auditJson;
+// `npm run` exports a user-level `allow-scripts` setting, and a nested project-scoped npm call rejects it.
+const auditEnv = Object.fromEntries(
+	Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'npm_config_allow_scripts'),
+);
 try {
-	const raw = execSync('npm audit --json', { cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+	const raw = execSync('npm audit --json', {
+		cwd: root,
+		encoding: 'utf8',
+		env: auditEnv,
+		stdio: ['pipe', 'pipe', 'pipe'],
+	});
 	auditJson = JSON.parse(raw);
 } catch (error) {
 	const out = error && typeof error === 'object' && 'stdout' in error ? String(error.stdout) : '{}';

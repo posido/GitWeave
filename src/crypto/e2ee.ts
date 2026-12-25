@@ -16,6 +16,8 @@ const TAG_BYTES = TAG_BITS / 8;
 const MIN_ITERATIONS = 100000;
 const MAX_ITERATIONS = 2000000;
 const DEFAULT_ITERATIONS = 600000;
+/** Bytes a GWV2 envelope adds to the encrypted content. */
+export const ENVELOPE_OVERHEAD_BYTES = MAGIC_V2.byteLength + SALT_LENGTH + 4 + IV_LENGTH + TAG_BYTES;
 
 const derivedKeyCache = new Map<string, CryptoKey>();
 
@@ -27,6 +29,19 @@ export function generateSaltBase64(): string {
 	const salt = new Uint8Array(SALT_LENGTH);
 	crypto.getRandomValues(salt);
 	return bytesToBase64(salt);
+}
+
+function decodeEnvelopeSalt(saltBase64: string): Uint8Array | null {
+	try {
+		const decoded = base64ToBytes(saltBase64);
+		return decoded.byteLength === SALT_LENGTH ? decoded : null;
+	} catch {
+		return null;
+	}
+}
+
+export function isValidSaltBase64(saltBase64: string): boolean {
+	return decodeEnvelopeSalt(saltBase64) !== null;
 }
 
 function validateIterations(iterations: number): number {
@@ -171,6 +186,9 @@ export async function decryptBlob(
  * Self-describing GWV2 envelope enabling cross-device decryption using only the passphrase:
  * [4B "GWV2"][16B salt][4B big-endian uint32 iterations][12B random IV][AES-256-GCM ciphertext+tag].
  * Header metadata and relative path are bound into GCM AAD to prevent tampering or path swaps.
+ *
+ * With `ivStore`, encrypting the same content again yields the same bytes, so an upload that stopped halfway
+ * can continue. The IV is looked up by key, path and content: different content never shares one.
  */
 export async function encryptWithPassphrase(
 	plaintext: Uint8Array,
@@ -178,27 +196,26 @@ export async function encryptWithPassphrase(
 	passphrase: string,
 	saltBase64?: string,
 	iterations: number = DEFAULT_ITERATIONS,
+	ivStore?: Map<string, Uint8Array>,
 ): Promise<Uint8Array> {
 	const safeIterations = validateIterations(iterations);
-	let salt: Uint8Array | null = null;
-	if (saltBase64) {
-		try {
-			const decoded = base64ToBytes(saltBase64);
-			if (decoded.byteLength === SALT_LENGTH) {
-				salt = decoded;
-			}
-		} catch {
-			salt = null;
-		}
-	}
+	const salt = saltBase64 ? decodeEnvelopeSalt(saltBase64) : crypto.getRandomValues(new Uint8Array(SALT_LENGTH));
 	if (!salt) {
-		salt = new Uint8Array(SALT_LENGTH);
-		crypto.getRandomValues(salt);
+		throw new Error(
+			'Invalid configured encryption salt. Open the folder mapping and save it again to generate a new one.',
+		);
 	}
 	const key = await deriveKeyFromSaltBytes(passphrase, salt, safeIterations);
 
-	const iv = new Uint8Array(IV_LENGTH);
-	crypto.getRandomValues(iv);
+	const ivKey = ivStore
+		? await sha256Hex(
+				utf8ToBytes(
+					JSON.stringify([passphrase, bytesToHex(salt), safeIterations, relativePath, await sha256Hex(plaintext)]),
+				),
+			)
+		: '';
+	const iv = ivStore?.get(ivKey) ?? crypto.getRandomValues(new Uint8Array(IV_LENGTH));
+	ivStore?.set(ivKey, iv);
 
 	const iterBytes = new Uint8Array(4);
 	new DataView(iterBytes.buffer).setUint32(0, safeIterations, false);
@@ -232,6 +249,13 @@ export async function encryptWithPassphrase(
 	return envelope;
 }
 
+function decryptionError(relativePath: string): Error {
+	// WebCrypto rejects with an empty message, so name the file and the likely causes here.
+	return new Error(
+		`Could not decrypt "${relativePath}": wrong passphrase, damaged file, or file renamed on the host.`,
+	);
+}
+
 export async function decryptWithPassphrase(
 	envelope: Uint8Array,
 	relativePath: string,
@@ -257,17 +281,21 @@ export async function decryptWithPassphrase(
 		const key = await deriveKeyFromSaltBytes(passphrase, salt, iterations);
 		const aad = utf8ToBytes(`gitweave:v2:${bytesToHex(salt)}:${iterations}:${relativePath}`);
 
-		const plaintextBuffer = await crypto.subtle.decrypt(
-			{
-				name: 'AES-GCM',
-				iv: bytesToArrayBuffer(iv),
-				additionalData: bytesToArrayBuffer(aad),
-				tagLength: TAG_BITS,
-			},
-			key,
-			bytesToArrayBuffer(ciphertext),
-		);
-		return new Uint8Array(plaintextBuffer);
+		try {
+			const plaintextBuffer = await crypto.subtle.decrypt(
+				{
+					name: 'AES-GCM',
+					iv: bytesToArrayBuffer(iv),
+					additionalData: bytesToArrayBuffer(aad),
+					tagLength: TAG_BITS,
+				},
+				key,
+				bytesToArrayBuffer(ciphertext),
+			);
+			return new Uint8Array(plaintextBuffer);
+		} catch {
+			throw decryptionError(relativePath);
+		}
 	}
 
 	// Backward compatibility for GWV1 envelopes when local salt is available
@@ -275,5 +303,9 @@ export async function decryptWithPassphrase(
 		throw new Error(`Legacy GWV1 envelope for "${relativePath}" requires a configured salt.`);
 	}
 	const key = await deriveEncryptionKey(passphrase, fallbackSaltBase64, fallbackIterations);
-	return decryptBlob(envelope, relativePath, key);
+	try {
+		return await decryptBlob(envelope, relativePath, key);
+	} catch {
+		throw decryptionError(relativePath);
+	}
 }

@@ -34,13 +34,38 @@ export interface HttpResponse<T = unknown> {
 export class ForgeHttpError extends Error {
 	readonly status: number;
 	readonly endpoint: string;
+	/** The host refuses requests for a while because there were too many. */
+	readonly isRateLimit: boolean;
 
-	constructor(status: number, endpoint: string, message: string) {
+	constructor(status: number, endpoint: string, message: string, isRateLimit = false) {
 		super(message);
 		this.name = 'ForgeHttpError';
 		this.status = status;
 		this.endpoint = endpoint;
+		this.isRateLimit = isRateLimit;
 	}
+}
+
+/** GitHub reports its limits as 403 or 429, the other hosts as 429. */
+function describeRateLimit(response: RequestUrlResponse): string | null {
+	const header = (name: string): number =>
+		Number.parseInt(getHeaderCaseInsensitive(response.headers, name) ?? '', 10);
+	const retryAfterSeconds = header('retry-after');
+	const isLimited =
+		response.status === 429 ||
+		(response.status === 403 &&
+			(retryAfterSeconds > 0 ||
+				header('x-ratelimit-remaining') === 0 ||
+				/rate limit/i.test(response.text || '')));
+	if (!isLimited) {
+		return null;
+	}
+	// The reset time belongs to the hourly limit. GitHub's limit per minute is over after about a minute.
+	const resetSeconds =
+		header('x-ratelimit-remaining') > 0 ? 60 : header('x-ratelimit-reset') - Date.now() / 1000;
+	const waitSeconds = retryAfterSeconds > 0 ? retryAfterSeconds : resetSeconds;
+	const wait = waitSeconds > 0 ? `in about ${Math.ceil(waitSeconds / 60)} minute(s)` : 'later';
+	return `The host's request limit is reached (HTTP ${response.status}). Try again ${wait}.`;
 }
 
 const RETRYABLE_GET_STATUSES = new Set([429, 502, 503, 504]);
@@ -63,7 +88,8 @@ export function validateApiBaseUrl(rawUrl: string, allowInsecureLocalhost = fals
 	if (parsed.username || parsed.password) {
 		throw new Error('API base URL must not contain embedded credentials.');
 	}
-	if (parsed.search || parsed.hash) {
+	// `URL` reports an empty `search` or `hash` for a bare `?` or `#`, so check the text itself.
+	if (/[?#]/.test(trimmed)) {
 		throw new Error('API base URL must not contain query parameters or fragments.');
 	}
 
@@ -92,7 +118,11 @@ export function scrubSecretsFromText(text: string, token: string): string {
 			cleaned = cleaned.split(encoded).join('[REDACTED]');
 		}
 	}
-	cleaned = cleaned.replace(/(?:Bearer|token)\s+[A-Za-z0-9_.-]{8,}/gi, '[REDACTED_AUTH]');
+	// After "token", ordinary words such as "refresh" may follow, so ask for a digit there.
+	cleaned = cleaned.replace(
+		/Bearer\s+[A-Za-z0-9_.-]{8,}|token\s+(?=[A-Za-z0-9_.-]*\d)[A-Za-z0-9_.-]{8,}/gi,
+		'[REDACTED_AUTH]',
+	);
 	cleaned = cleaned.replace(/PRIVATE-TOKEN\s*[:=]\s*[^\s,"';]+/gi, 'PRIVATE-TOKEN: [REDACTED]');
 	return cleaned;
 }
@@ -143,6 +173,9 @@ export class ForgeHttpClient {
 		let attempt = 0;
 		while (attempt <= this.maxRetries) {
 			const headers: Record<string, string> = {
+				// Hosts allow caching for up to a minute. A cached branch head from before our own push would make
+				// the next sync undo that push.
+				...(isIdempotentRead ? { 'Cache-Control': 'no-cache' } : {}),
 				...(options.headers ?? {}),
 			};
 			let body: string | ArrayBuffer | undefined = options.rawBody;
@@ -190,6 +223,10 @@ export class ForgeHttpClient {
 			}
 
 			const ok = (response.status >= 200 && response.status < 300) || allowStatuses.has(response.status);
+			const rateLimit = ok ? null : describeRateLimit(response);
+			if (rateLimit !== null) {
+				throw new ForgeHttpError(response.status, normalizedPath, rateLimit, true);
+			}
 			if (!ok) {
 				// Scrub full body before slicing so a token straddling index 300 cannot leak its prefix.
 				const scrubbedFull = scrubSecretsFromText(response.text || '', this.token);

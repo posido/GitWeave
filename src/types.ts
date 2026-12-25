@@ -74,21 +74,36 @@ export interface TrackedFileState {
 	baseBlobSha: string;
 	lastSyncedAt: string;
 	encrypted: boolean;
+	/** Local bytes and render settings of the last sync. While they match, the note counts as unchanged. */
+	localRawKey?: string;
+	/** Set after a passphrase change until the file was uploaded with the new passphrase. */
+	reencrypt?: boolean;
 }
 
 export interface DraftBranchFileState {
 	localPlainSha: string;
 	remoteBlobSha: string;
+	deleted?: boolean;
+	resolvedBaseRemoteSha?: string;
+	baseRemoteSha?: string;
+	localRawKey?: string;
 }
 
 export interface TargetSyncState {
 	targetId: string;
+	/** Vault folder that `files` describes. */
+	localFolder?: string;
 	lastCommitSha: string | null;
 	lastSyncedAt: string | null;
 	lastError: string | null;
 	files: Record<string, TrackedFileState>;
 	ownCommitShas?: string[];
 	draftBranches?: Record<string, Record<string, DraftBranchFileState>>;
+	pendingPrBranches?: string[];
+	/** Commit up to which signatures were checked. Only set while it lags behind `lastCommitSha`. */
+	lastVerifiedCommitSha?: string | null;
+	/** Untracked remote files left alone because their encryption does not match the mapping. */
+	heldRemoteFiles?: Record<string, string>;
 }
 
 export type JournalPhase =
@@ -124,6 +139,7 @@ export interface SecretFinding {
 	ruleId: string;
 	ruleLabel: string;
 	redactedPreview: string;
+	fingerprint?: string;
 }
 
 export interface OversizedFileEntry {
@@ -180,17 +196,30 @@ export interface GitWeaveSettings {
 	mappings: FolderMapping[];
 }
 
+export interface DeviceSyncState {
+	targetStates: Record<string, TargetSyncState>;
+	activeJournal: SyncJournalEntry | null;
+}
+
 export interface GitWeavePersistedData {
 	settings: GitWeaveSettings;
 	targetStates: Record<string, TargetSyncState>;
 	activeJournal: SyncJournalEntry | null;
 	recentLogs: SyncLogEntry[];
+	/** Device that `targetStates` and `activeJournal` belong to. */
+	deviceId?: string;
+	/** Sync states of other devices that share this `data.json` through a file sync service. */
+	otherDevices?: Record<string, DeviceSyncState>;
 }
 
 export interface ReconcileAbort {
 	code:
 		| 'MISSING_LOCAL_FOLDER'
+		| 'REMOTE_BRANCH_MISSING'
+		| 'REMOTE_PATH_IS_SYMLINK'
+		| 'BASE_BRANCH_MISSING'
 		| 'INVALID_PATH'
+		| 'INVALID_IGNORE_FILE'
 		| 'TARGET_DISABLED'
 		| 'PUBLIC_REPO_BLOCKED'
 		| 'UNVERIFIED_COMMIT'

@@ -35,13 +35,17 @@ export interface NoteShareResult {
 	id: string;
 	url: string;
 	updated: boolean;
+	/** Visibility on the host, if the host reported it. */
+	isPublic?: boolean;
 }
 
 export interface RemoteTreeEntry {
 	path: string;
 	sha: string;
 	size: number;
-	type: 'blob' | 'tree';
+	/** `commit` is a submodule: a link to a commit of another repository. */
+	type: 'blob' | 'tree' | 'commit';
+	mode?: string;
 }
 
 export interface RemoteBranchTree {
@@ -58,6 +62,7 @@ export interface AtomicCommitFileChange {
 	previousPath?: string;
 	content?: Uint8Array;
 	existingSha?: string;
+	mode?: '100644' | '100755';
 }
 
 export interface AtomicCommitRequest {
@@ -93,10 +98,17 @@ export interface FileCommitEntry {
 	message: string;
 	authorName: string;
 	authorUsername?: string;
+	committerUsername?: string;
 	dateIso: string;
 	url: string;
 	verified?: boolean;
 	verificationReason?: string;
+}
+
+export interface CommitComparisonResult {
+	status: 'ahead' | 'identical' | 'behind' | 'diverged' | 'unknown';
+	commits: FileCommitEntry[];
+	truncated: boolean;
 }
 
 export interface CommitFileChange {
@@ -107,6 +119,7 @@ export interface CommitFileChange {
 
 export interface BranchCommitDetail extends FileCommitEntry {
 	files: CommitFileChange[];
+	filesOmitted?: boolean;
 }
 
 export interface RemoteIssue {
@@ -161,8 +174,15 @@ export interface GitForgeProvider {
 		owner: string,
 		repo: string,
 		branch: string,
-		options?: { remotePath?: string; sinceIso?: string; limit?: number; includeFiles?: boolean },
+		options?: { remotePath?: string; sinceIso?: string; limit?: number; includeFiles?: boolean; verifySignatures?: boolean },
 	): Promise<BranchCommitDetail[]>;
+	compareCommits(
+		owner: string,
+		repo: string,
+		baseSha: string,
+		headSha: string,
+		options?: { verifySignatures?: boolean },
+	): Promise<CommitComparisonResult>;
 	readFileAtCommit(
 		owner: string,
 		repo: string,
@@ -176,6 +196,14 @@ export interface GitForgeProvider {
 		state?: 'open' | 'closed' | 'all',
 		limit?: number,
 	): Promise<RemoteIssue[]>;
+	listIssuesPage?(
+		owner: string,
+		repo: string,
+		state?: 'open' | 'closed' | 'all',
+		limit?: number,
+	): Promise<{ issues: RemoteIssue[]; truncated: boolean }>;
+	/** Returns `null` if the issue does not exist (any more). */
+	getIssue(owner: string, repo: string, issueNumber: number): Promise<RemoteIssue | null>;
 	createIssue(owner: string, repo: string, params: CreateIssueParams): Promise<RemoteIssue>;
 	updateIssueState(
 		owner: string,
@@ -183,4 +211,10 @@ export interface GitForgeProvider {
 		issueNumber: number,
 		state: 'open' | 'closed',
 	): Promise<RemoteIssue>;
+}
+
+/** Clamps a caller-supplied limit to a whole number so `NaN` or fractions never reach a query string. */
+export function clampLimit(limit: number | undefined, max: number, fallback: number): number {
+	const whole = limit !== undefined && Number.isFinite(limit) ? Math.trunc(limit) : fallback;
+	return Math.min(max, Math.max(1, whole));
 }
