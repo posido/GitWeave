@@ -208,6 +208,12 @@
 	box-shadow: none;
 }
 
+/* Buttons that look like text links get the same hover underline as Obsidian's own links. */
+.gitweave-stage-tools button.gitweave-link-btn:hover:not(:disabled),
+.gitweave-change-row button.gitweave-file-btn:hover:not(:disabled) {
+	text-decoration: var(--link-decoration-hover);
+}
+
 .gitweave-badge {
 	display: inline-flex;
 	align-items: center;
