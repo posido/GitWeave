@@ -299,6 +299,8 @@ export interface SyncRunOptions {
 
 export interface SyncExecutionWithConflicts extends SyncExecutionResult {
 	conflictItems?: ConflictResolutionItem[];
+	/** Paths the user decided on whose conflict was gone by then, so the decision had no effect. */
+	unusedResolutions?: string[];
 }
 
 function makeRunId(): string {
@@ -382,6 +384,8 @@ export class GitWeaveSyncEngine {
 	private readonly provenPassphrases = new Map<string, string>();
 	/** IVs of encrypted uploads per target until they are committed, so a retry can continue where it stopped. */
 	private readonly uploadIvs = new Map<string, Map<string, Uint8Array>>();
+	/** Warnings and errors that the previous and the current sync of a target logged. */
+	private readonly loggedProblems = new Map<string, { previous: Set<string>; current: Set<string> }>();
 
 	constructor(deps: SyncEngineDependencies) {
 		this.deps = deps;
@@ -455,9 +459,13 @@ export class GitWeaveSyncEngine {
 		}
 		const data = this.deps.getPersistedData();
 		// A scheduled sync that waits for the user meets the same problem every time. Keep only its latest entry.
-		const previous = data.recentLogs.filter((log) => log.mappingId === mappingId && log.targetId === targetId).at(-1);
-		const repeated = level !== 'info' && previous?.level === level && previous.message === message;
-		const kept = repeated ? data.recentLogs.filter((log) => log !== previous) : data.recentLogs;
+		const problems = level === 'info' || !targetId ? undefined : this.loggedProblems.get(targetId);
+		const problem = `${level}: ${message}`;
+		const repeated = problems?.previous.has(problem)
+			? data.recentLogs.filter((log) => log.targetId === targetId && log.level === level && log.message === message).at(-1)
+			: undefined;
+		problems?.current.add(problem);
+		const kept = data.recentLogs.filter((log) => log !== repeated);
 		const nextLogs = [
 			...kept.slice(-199),
 			{
@@ -1655,6 +1663,13 @@ export class GitWeaveSyncEngine {
 		let localFolderSeen = false;
 		/** Records confirmed while preparing the upload. They are kept even if the sync fails later. */
 		const refreshedBaselines: Record<string, TrackedFileState> = {};
+		const usedResolutions = new Set<string>();
+		const unusedResolutions = (): string[] =>
+			Object.keys(options.resolvedConflicts ?? {}).filter((path) => !usedResolutions.has(path));
+		this.loggedProblems.set(target.id, {
+			previous: this.loggedProblems.get(target.id)?.current ?? new Set(),
+			current: new Set(),
+		});
 
 		const ensureNotDisposed = (): void => {
 			if (this.deps.isDisposed?.()) {
@@ -1928,6 +1943,7 @@ export class GitWeaveSyncEngine {
 					secretFindings: [],
 					snapshotDir: null,
 					message: this.t('syncUpToDate'),
+					unusedResolutions: unusedResolutions(),
 				};
 			}
 
@@ -2064,6 +2080,7 @@ export class GitWeaveSyncEngine {
 					continue;
 				}
 				if (userChoice) {
+					usedResolutions.add(op.path);
 					if (userChoice.kind === 'use-local') {
 						if (!localFile) {
 							resolvedActions.set(op.path, { kind: 'delete-both' });
@@ -3096,6 +3113,7 @@ export class GitWeaveSyncEngine {
 					secretFindings: [],
 					snapshotDir: null,
 					message: upToDateMessage,
+					unusedResolutions: unusedResolutions(),
 				};
 			}
 
@@ -3761,6 +3779,7 @@ export class GitWeaveSyncEngine {
 				secretFindings: [],
 				snapshotDir,
 				message: summaryMsg,
+				unusedResolutions: unusedResolutions(),
 			};
 		} catch (error) {
 			const errMsg = error instanceof Error ? error.message : String(error);

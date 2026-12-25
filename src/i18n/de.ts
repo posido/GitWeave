@@ -104,8 +104,12 @@ export const de: Record<TranslationKey, string> = {
 	conflictRemoteDeleted: 'Lokal geändert und auf Remote gelöscht.',
 	conflictSelectedLocal: 'Ausgewählt: lokale Version behalten.',
 	conflictSelectedRemote: 'Ausgewählt: Remote-Version übernehmen.',
-	conflictSelectedBoth: 'Ausgewählt: beide Versionen behalten.',
+	conflictSelectedBoth: 'Ausgewählt: beide Versionen nacheinander in dieser Notiz.',
 	conflictSelectedEdited: 'Ausgewählt: dein bearbeiteter Text.',
+	conflictSelectedKept: 'Ausgewählt: dein zuvor eingegebener Text. Der Konflikt hat sich seitdem geändert, prüfe ihn also noch einmal.',
+	conflictSettled:
+		'Für {{paths}} besteht kein Konflikt mehr, deshalb hat GitWeave deinen Text nicht übernommen. Kopiere ihn, falls du ihn noch brauchst, und schließe dann den Dialog.',
+	dialogSettled: '{{mapping}}: Der offene Dialog wurde geschlossen, weil es nichts mehr zu entscheiden gibt.',
 
 	accountModalTitleAdd: 'Git-Konto hinzufügen',
 	accountModalTitleEdit: 'Git-Konto bearbeiten',

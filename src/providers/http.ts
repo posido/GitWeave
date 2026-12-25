@@ -1,4 +1,5 @@
 import { requestUrl, type RequestUrlParam, type RequestUrlResponse } from 'obsidian';
+import { formatLocalTime } from '../i18n';
 
 export type HttpTransport = (param: RequestUrlParam) => Promise<RequestUrlResponse>;
 
@@ -46,6 +47,18 @@ export class ForgeHttpError extends Error {
 	}
 }
 
+/** Names a time, not a countdown, so the message stays the same while scheduled syncs keep running into the limit. */
+function describeWait(seconds: number): string {
+	if (!(seconds > 0)) {
+		return 'later';
+	}
+	if (seconds <= 60) {
+		return 'in about a minute';
+	}
+	const minuteMs = 60 * 1000;
+	return `after ${formatLocalTime(new Date(Math.ceil((Date.now() + seconds * 1000) / minuteMs) * minuteMs), 'en')}`;
+}
+
 /** GitHub reports its limits as 403 or 429, the other hosts as 429. */
 function describeRateLimit(response: RequestUrlResponse): string | null {
 	const header = (name: string): number =>
@@ -64,8 +77,7 @@ function describeRateLimit(response: RequestUrlResponse): string | null {
 	const resetSeconds =
 		header('x-ratelimit-remaining') > 0 ? 60 : header('x-ratelimit-reset') - Date.now() / 1000;
 	const waitSeconds = retryAfterSeconds > 0 ? retryAfterSeconds : resetSeconds;
-	const wait = waitSeconds > 0 ? `in about ${Math.ceil(waitSeconds / 60)} minute(s)` : 'later';
-	return `The host's request limit is reached (HTTP ${response.status}). Try again ${wait}.`;
+	return `The host's request limit is reached (HTTP ${response.status}). Try again ${describeWait(waitSeconds)}.`;
 }
 
 const RETRYABLE_GET_STATUSES = new Set([429, 502, 503, 504]);

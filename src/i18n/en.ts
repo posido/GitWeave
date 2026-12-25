@@ -102,8 +102,12 @@ export const en = {
 	conflictRemoteDeleted: 'Modified locally and deleted remotely.',
 	conflictSelectedLocal: 'Selected: keep local version.',
 	conflictSelectedRemote: 'Selected: use remote version.',
-	conflictSelectedBoth: 'Selected: keep both versions.',
+	conflictSelectedBoth: 'Selected: both versions, one after the other in this note.',
 	conflictSelectedEdited: 'Selected: your edited text.',
+	conflictSelectedKept: 'Selected: the text you entered before. The conflict has changed since then, so check it again.',
+	conflictSettled:
+		'There is no conflict left for {{paths}}, so GitWeave did not use your text. Copy it if you still need it, then close this dialog.',
+	dialogSettled: '{{mapping}}: The open dialog was closed because there is nothing left to decide.',
 
 	accountModalTitleAdd: 'Add forge account',
 	accountModalTitleEdit: 'Edit forge account',

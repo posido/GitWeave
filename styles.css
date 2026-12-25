@@ -511,8 +511,10 @@
 	flex-wrap: wrap;
 }
 
+/* Obsidian's buttons have no border, and it draws the focus ring as a shadow. */
 .gitweave-conflict-actions button.is-selected {
-	border-color: var(--interactive-accent);
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: -2px;
 	color: var(--text-accent);
 }
 
@@ -531,6 +533,11 @@
 	justify-content: space-between;
 	gap: 8px;
 	flex-wrap: wrap;
+}
+
+/* Moves the buttons below a path that would otherwise shrink to a few letters per line. */
+.gitweave-conflict-header .gitweave-op-path {
+	flex-basis: 240px;
 }
 
 .gitweave-conflict-editor {

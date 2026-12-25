@@ -990,6 +990,7 @@ const makePlugin = (persisted: GitWeavePersistedData, secrets = new Map<string, 
 		targetProblems: new Map(),
 		askedAutomatically: new Map(),
 		activeTargetModals: new Map(),
+		dialogBranchModes: new Map(),
 		isUnloaded: false,
 		saveData: () => Promise.resolve(),
 		updateStatusBar: () => undefined,
@@ -2092,7 +2093,7 @@ describe('final review, round 3', () => {
 			expect((await status(jsonResponse(403, { message: 'Resource not accessible' })))?.isRateLimit).toBe(false);
 			const limited = await status(jsonResponse(403, { message: 'slow down' }, { 'retry-after': '90' }));
 			expect(limited?.isRateLimit).toBe(true);
-			expect(limited?.message).toContain('in about 2 minute(s)');
+			expect(limited?.message).toMatch(/Try again after \d\d:\d\d\./);
 		});
 	});
 });
@@ -2517,7 +2518,7 @@ describe('final review, round 4: rules, text and hosts', () => {
 			'x-ratelimit-remaining': '4200', 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 3000),
 		});
 		const github = new GitHubProvider({ apiBaseUrl: 'https://api.github.com', token: 't', sleep: noSleep, transport: () => Promise.resolve(response) });
-		await expect(github.readBlob('o', 'r', 'a'.repeat(40))).rejects.toThrow('in about 1 minute(s)');
+		await expect(github.readBlob('o', 'r', 'a'.repeat(40))).rejects.toThrow('in about a minute');
 	});
 
 	it('treats internal GitHub repositories as not private and lists submodules', async () => {
@@ -3017,9 +3018,12 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		readonly children: FakeElement[] = [];
 		readonly classes = new Set<string>();
 		readonly listeners = new Map<string, () => void>();
+		readonly attributes = new Map<string, string>();
 		text = '';
 		value = '';
 		disabled = false;
+		readOnly = false;
+		readonly ownerDocument = { activeElement: null, body: null };
 		constructor(readonly tag = 'div') {}
 		createEl(tag: string, options: { cls?: string; text?: string } = {}): FakeElement {
 			const child = new FakeElement(tag);
@@ -3044,6 +3048,9 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			if (on) this.classes.add(name);
 			else this.classes.delete(name);
 		}
+		focus(): void {
+			// Focus is checked in the browser harness.
+		}
 		setText(text: string): void {
 			this.text = text;
 		}
@@ -3053,6 +3060,13 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		empty(): void {
 			this.children.length = 0;
 		}
+		setAttribute(name: string, value: string): void {
+			this.attributes.set(name, value);
+		}
+		prepend(child: FakeElement): void {
+			this.children.splice(this.children.indexOf(child), 1);
+			this.children.unshift(child);
+		}
 		addEventListener(type: string, listener: () => void): void {
 			this.listeners.set(type, listener);
 		}
@@ -3061,33 +3075,38 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		}
 	}
 
-	const openTextConflict = () => {
-		const modal = new ConflictModal({
-			app: {} as never,
-			locale: 'en',
-			conflicts: [
-				{
-					path: 'a.md', isBinary: false, localExists: true, remoteExists: true, localText: 'mine', remoteText: 'theirs',
-					baseText: 'base', localRawSha: 'l', remoteBlobSha: 'r', hunks: [],
-				} as never,
-			],
-			onResolve: () => Promise.resolve(true),
-		});
-		const content = new FakeElement();
-		Object.assign(modal, { contentEl: content, modalEl: new FakeElement() });
-		modal.onOpen();
+	const conflictOn = (path: string, remoteText = 'theirs') =>
+		({
+			path, isBinary: false, localExists: true, remoteExists: true, localText: 'mine', remoteText,
+			baseText: 'base', localRawSha: 'l', remoteBlobSha: remoteText, hunks: [],
+		}) as never;
+	const drive = (modal: Modal) => {
+		const content = modal.contentEl as unknown as FakeElement;
 		const find = (text: string) => content.all().find((el) => el.tag === 'button' && el.text === text);
+		const editor = () => content.all().find((el) => el.tag === 'textarea');
 		return {
 			modal,
 			click: (text: string) => find(text)?.listeners.get('click')?.(),
+			isDisabled: (text: string) => find(text)?.disabled,
+			editor,
 			type: (text: string) => {
-				const editor = content.all().find((el) => el.tag === 'textarea');
-				if (editor) editor.value = text;
-				editor?.listeners.get('input')?.();
+				const target = editor();
+				if (target) target.value = text;
+				target?.listeners.get('input')?.();
 			},
 			selected: () => content.all().filter((el) => el.classes.has('is-selected')).map((el) => el.text),
+			pressed: () => content.all().filter((el) => el.attributes.get('aria-pressed') === 'true').map((el) => el.text),
 			status: () => content.all().find((el) => el.classes.has('gitweave-op-reason'))?.text,
+			alert: () => content.children.find((el) => el.classes.has('gitweave-alert'))?.text,
 		};
+	};
+	const openTextConflict = (earlierChoices?: Record<string, { kind: 'custom-text'; text: string }>) => {
+		const modal = new ConflictModal({
+			app: {} as never, locale: 'en', conflicts: [conflictOn('a.md')], earlierChoices, onResolve: () => Promise.resolve(true),
+		});
+		Object.assign(modal, { contentEl: new FakeElement(), modalEl: new FakeElement() });
+		modal.onOpen();
+		return drive(modal);
 	};
 
 	const activeMapping = () => makeMapping({ schedule: 'interval', intervalMinutes: 1 }).mapping;
@@ -3101,8 +3120,10 @@ describe('live test of 0.1.1 in Obsidian', () => {
 	it('shows which version of a note the conflict dialog will use', () => {
 		const dialog = openTextConflict();
 		expect(dialog.selected()).toEqual([en.conflictUseLocal]);
+		expect(dialog.pressed()).toEqual([en.conflictUseLocal]);
 		expect(dialog.status()).toBe(en.conflictSelectedLocal);
 		dialog.click(en.conflictUseRemote);
+		expect(dialog.pressed()).toEqual([en.conflictUseRemote]);
 		expect(dialog.selected()).toEqual([en.conflictUseRemote]);
 		expect(dialog.status()).toBe(en.conflictSelectedRemote);
 		dialog.click(en.conflictKeepBoth);
@@ -3111,35 +3132,164 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		dialog.type('my own text');
 		expect(dialog.selected()).toEqual([]);
 		expect(dialog.status()).toBe(en.conflictSelectedEdited);
-		dialog.click(en.conflictUseLocal);
+		// Typing a version back in is not an edit.
+		dialog.type('theirs');
+		expect(dialog.selected()).toEqual([en.conflictUseRemote]);
+		dialog.type('mine');
 		expect(dialog.selected()).toEqual([en.conflictUseLocal]);
+		expect((dialog.modal as ConflictModal).customTextPaths).toEqual([]);
 	});
 
-	it('closes a dialog whose question is settled, but keeps text the user is editing', async () => {
-		const plugin = activePlugin();
-		const sync = (result: Record<string, unknown>, trigger: 'auto' | 'manual') => {
-			Object.assign(plugin, {
-				engine: { executeSync: () => Promise.resolve({ conflicts: [], secretFindings: [], message: '', ...result }) },
-				notify: () => undefined,
-			});
-			return plugin.syncMapping(activeMapping(), trigger);
-		};
-		const dialogs = (plugin as unknown as { activeTargetModals: Map<string, unknown> }).activeTargetModals;
-		const show = (dialog: { modal: ConflictModal }) => {
-			dialogs.set('tgt-1', dialog.modal);
-			return vi.spyOn(dialog.modal, 'close');
-		};
-		const settled = show(openTextConflict());
-		await sync({ status: 'needs-conflict-resolution', conflicts: ['a.md'], conflictItems: [] }, 'auto');
-		expect(settled).not.toHaveBeenCalled();
-		await sync({ status: 'noop' }, 'auto');
-		expect(settled).toHaveBeenCalledTimes(1);
+	it('offers text from an earlier dialog again when the conflict changed', () => {
+		const dialog = openTextConflict({ 'a.md': { kind: 'custom-text', text: 'my merge' } });
+		expect(dialog.editor()?.value).toBe('my merge');
+		expect(dialog.selected()).toEqual([]);
+		expect(dialog.status()).toBe(en.conflictSelectedKept);
+		expect((dialog.modal as ConflictModal).customTextPaths).toEqual(['a.md']);
+	});
 
-		const editing = openTextConflict();
-		editing.type('half a sentence');
-		const kept = show(editing);
-		await sync({ status: 'synced' }, 'auto');
-		expect(kept).not.toHaveBeenCalled();
+	/** A plugin whose dialogs really open and close, with the sync results under control. */
+	const withDialogs = async (run: (tools: {
+		sync: (result: Record<string, unknown>, trigger?: 'auto' | 'manual') => Promise<boolean>;
+		next: (result: Record<string, unknown>) => void;
+		opened: ReturnType<typeof drive>[];
+		closed: Modal[];
+		notices: string[];
+		viewSync: (mode: 'direct' | 'pull-request') => Promise<boolean>;
+	}) => Promise<void>) => {
+		const base = createDefaultPersistedData();
+		const { plugin, notices } = makePlugin({ ...base, settings: { ...base.settings, locale: 'en', mappings: [activeMapping()] } });
+		(plugin.app as unknown as { workspace: { layoutReady: boolean } }).workspace.layoutReady = true;
+		const opened: ReturnType<typeof drive>[] = [];
+		const closed: Modal[] = [];
+		const open = vi.spyOn(Modal.prototype, 'open').mockImplementation(function (this: Modal) {
+			Object.assign(this, { contentEl: new FakeElement(), modalEl: new FakeElement() });
+			void this.onOpen();
+			opened.push(drive(this));
+		});
+		const close = vi.spyOn(Modal.prototype, 'close').mockImplementation(function (this: Modal) {
+			closed.push(this);
+			this.onClose();
+		});
+		let result: Record<string, unknown> = {};
+		const next = (value: Record<string, unknown>) => {
+			result = { conflicts: [], secretFindings: [], message: '', ...value };
+		};
+		Object.assign(plugin, { engine: { executeSync: () => Promise.resolve(result) }, notify: () => undefined });
+		type Execute = (m: FolderMapping, t: MappingTarget, options: object, trigger: string) => Promise<boolean>;
+		const execute = (plugin as unknown as { executeTargetWithModals: Execute }).executeTargetWithModals.bind(plugin);
+		try {
+			await run({
+				next, opened, closed, notices,
+				sync: (value, trigger = 'auto') => {
+					next(value);
+					return plugin.syncMapping(activeMapping(), trigger) as unknown as Promise<boolean>;
+				},
+				viewSync: (mode) => execute(activeMapping(), activeMapping().targets[0]!, { overrideBranchMode: mode }, 'manual'),
+			});
+		} finally {
+			open.mockRestore();
+			close.mockRestore();
+		}
+	};
+	const conflict = (...paths: string[]) => ({
+		status: 'needs-conflict-resolution', conflicts: paths, conflictItems: paths.map((path) => conflictOn(path)),
+	});
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+	it('closes a dialog once a scheduled sync settles its question, and says so', () =>
+		withDialogs(async ({ sync, opened, closed, notices }) => {
+			await sync(conflict('a.md'));
+			await sync(conflict('a.md'));
+			expect([opened.length, closed.length]).toEqual([1, 0]);
+			await sync({ status: 'noop' }, 'manual');
+			expect(closed).toHaveLength(0);
+			await sync({ status: 'noop' });
+			expect(closed).toHaveLength(1);
+			expect(notices).toEqual(['Notes: The open dialog was closed because there is nothing left to decide.']);
+		}));
+
+	it('settles a waiting manual sync when a scheduled sync closes its dialog', () =>
+		withDialogs(async ({ sync, next, viewSync, opened, closed }) => {
+			next(conflict('a.md'));
+			const waiting = viewSync('direct');
+			await settle();
+			expect(opened).toHaveLength(1);
+			await sync({ status: 'noop' });
+			expect(closed).toHaveLength(1);
+			await expect(waiting).resolves.toBe(false);
+		}));
+
+	it('keeps a dialog of the other branch mode open, because the scheduled sync did not answer it', () =>
+		withDialogs(async ({ sync, next, viewSync, closed }) => {
+			next(conflict('a.md'));
+			void viewSync('pull-request');
+			await settle();
+			await sync({ status: 'synced' });
+			await sync({ status: 'noop' });
+			expect(closed).toHaveLength(0);
+		}));
+
+	it('keeps text the user entered when the conflict is gone, and does not pretend to apply it', () =>
+		withDialogs(async ({ sync, opened, closed }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('half a sentence');
+			await sync({ status: 'synced' });
+			expect(closed).toHaveLength(0);
+			expect(opened[0]?.alert()).toContain('There is no conflict left for a.md');
+			expect(opened[0]?.isDisabled(en.conflictApply)).toBe(true);
+			expect(opened[0]?.editor()).toMatchObject({ value: 'half a sentence', readOnly: true, disabled: false });
+			// A new question must not take the text away either.
+			await sync(conflict('b.md'));
+			expect([opened.length, closed.length]).toEqual([1, 0]);
+		}));
+
+	it('says so when the conflict disappeared right before the text was applied', () =>
+		withDialogs(async ({ sync, next, opened, closed }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('my merge');
+			next({ status: 'noop', unusedResolutions: ['a.md'] });
+			opened[0]?.click(en.conflictApply);
+			await settle();
+			expect(closed).toHaveLength(0);
+			expect(opened[0]?.alert()).toContain('did not use your text');
+			expect(opened[0]?.isDisabled(en.conflictApply)).toBe(true);
+			expect(opened[0]?.isDisabled(en.conflictCancel)).toBe(false);
+		}));
+
+	it('carries entered text into the next dialog when the host changed again', () =>
+		withDialogs(async ({ sync, next, opened }) => {
+			await sync(conflict('a.md'));
+			opened[0]?.type('my merge');
+			next({ ...conflict('a.md'), conflictItems: [conflictOn('a.md', 'newer')] });
+			opened[0]?.click(en.conflictApply);
+			await settle();
+			expect(opened).toHaveLength(2);
+			expect(opened[1]?.editor()?.value).toBe('my merge');
+			expect(opened[1]?.status()).toBe(en.conflictSelectedKept);
+		}));
+
+	it('replaces an open dialog when a scheduled sync has a different question', () =>
+		withDialogs(async ({ sync, opened, closed }) => {
+			await sync(conflict('a.md'));
+			await sync(conflict('b.md'));
+			expect([opened.length, closed.length]).toEqual([2, 1]);
+			expect(closed[0]).toBe(opened[0]?.modal);
+		}));
+
+	it('reports decisions that no conflict needed any more', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		await device.write('a.md', 'one');
+		await device.sync();
+		const resolvedConflicts = { 'a.md': { kind: 'custom-text' as const, text: 'late' } };
+		expect(await device.sync({ resolvedConflicts })).toMatchObject({ status: 'noop', unusedResolutions: ['a.md'] });
+		await device.write('b.md', 'two');
+		expect(await device.sync({ resolvedConflicts })).toMatchObject({ status: 'synced', unusedResolutions: ['a.md'] });
+		await device.write('a.md', 'mine');
+		await provider.seedRemoteFile('main', 'a.md', 'theirs');
+		expect(await device.sync({ resolvedConflicts })).toMatchObject({ status: 'synced', unusedResolutions: [] });
+		expect(await device.read('a.md')).toBe('late');
 	});
 
 	it('logs a warning that repeats on every scheduled sync only once', async () => {
@@ -3150,11 +3300,30 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		expect((await device.sync()).status).toBe('blocked-secret');
 		expect((await device.sync()).status).toBe('blocked-secret');
 		expect(warnings()).toHaveLength(1);
-		await device.write('token.md', 'clean');
-		expect((await device.sync()).status).toBe('synced');
+		// The sync in between has nothing to transfer and logs nothing, but the problem was gone.
+		await device.vault.trashFile('Notes/token.md');
+		expect((await device.sync()).status).toBe('noop');
 		await device.write('token.md', `token ghp_${'a1B2c3D4e5F6'.repeat(3)}`);
 		expect((await device.sync()).status).toBe('blocked-secret');
 		expect(warnings()).toHaveLength(2);
+	});
+
+	it('names the same time for the whole wait at a request limit', async () => {
+		const start = Date.UTC(2026, 11, 25, 12, 0, 0);
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			const response = jsonResponse(403, { message: 'API rate limit exceeded' }, {
+				'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(start / 1000 + 2500),
+			});
+			const github = new GitHubProvider({ apiBaseUrl: 'https://api.github.com', token: 't', sleep: noSleep, transport: () => Promise.resolve(response) });
+			const message = () => github.readBlob('o', 'r', 'a'.repeat(40)).then(() => '', (error: Error) => error.message);
+			const first = await message();
+			expect(first).toMatch(/Try again after \d\d:42\./);
+			now.mockReturnValue(start + 10 * 60 * 1000);
+			expect(await message()).toBe(first);
+		} finally {
+			now.mockRestore();
+		}
 	});
 
 	it('keeps a one-minute interval although timers fire a little early', () => {
@@ -3169,14 +3338,17 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			registerInterval: () => undefined,
 			syncMapping: () => (runs.push(Date.now()), { finally: (done: () => void) => done() }),
 		});
-		(plugin as unknown as { registerScheduler: () => void }).registerScheduler();
 		const start = 1_000_000;
-		for (const offset of [0, 29_995, 59_990, 89_985, 119_980]) {
-			now.mockReturnValue(start + offset);
-			tick();
+		try {
+			(plugin as unknown as { registerScheduler: () => void }).registerScheduler();
+			for (const offset of [0, 29_995, 59_990, 89_985, 119_980]) {
+				now.mockReturnValue(start + offset);
+				tick();
+			}
+		} finally {
+			now.mockRestore();
+			vi.unstubAllGlobals();
 		}
-		now.mockRestore();
-		vi.unstubAllGlobals();
 		expect(runs.map((ms) => ms - start)).toEqual([0, 59_990, 119_980]);
 	});
 });

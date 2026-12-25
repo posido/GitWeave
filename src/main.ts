@@ -94,6 +94,8 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	private settingTab: GitWeaveSettingTab | null = null;
 	/** Targets whose last sync failed or waits for the user, so that a later success elsewhere does not hide them. */
 	private readonly targetProblems = new Map<string, 'error' | 'action-needed'>();
+	/** Branch mode of the sync that opened the dialog of a target. A sync in the other mode does not answer it. */
+	private readonly dialogBranchModes = new Map<string, MappingTarget['branchMode']>();
 	/** What a target last asked the user, so scheduled syncs do not keep opening the same dialog. */
 	private readonly askedAutomatically = new Map<string, { question: string; remindedAt: number }>();
 	/** Whether the status bar shows a problem of a target, not of a recovery. */
@@ -1692,15 +1694,18 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 					...result.conflicts,
 					...result.secretFindings.map((finding) => `${finding.path}\n${finding.ruleId}\n${finding.redactedPreview}`),
 				]);
+				const openDialog = this.activeTargetModals.get(target.id);
+				const holdsUserText = openDialog instanceof ConflictModal && openDialog.customTextPaths.length > 0;
 				if (
 					trigger === 'auto' &&
-					(this.activeTargetModals.has(target.id) || this.askedAutomatically.get(target.id)?.question === question)
+					(holdsUserText || this.askedAutomatically.get(target.id)?.question === question)
 				) {
 					this.showTargetResult(target.id, 'action-needed');
 					this.remindWithoutStatusBar(target.id, `${mapping.label}: ${result.message}`);
 					return false;
 				}
 				this.askedAutomatically.set(target.id, { question, remindedAt: Date.now() });
+				this.dialogBranchModes.set(target.id, options.overrideBranchMode ?? target.branchMode);
 			}
 
 			if (result.status === 'blocked-secret') {
@@ -1789,6 +1794,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 						app: this.app,
 						locale: this.settings.locale,
 						conflicts: conflictItems,
+						earlierChoices: options.resolvedConflicts,
 						onResolve: async (resolutions) => {
 							return this.executeTargetWithModals(
 								mapping,
@@ -1820,6 +1826,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 						app: this.app,
 						locale: this.settings.locale,
 						conflicts: conflictItems,
+						earlierChoices: options.resolvedConflicts,
 						onResolve: async (resolutions) => {
 							continued = true;
 							try {
@@ -1878,8 +1885,15 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			}
 
 			this.showTargetResult(target.id, 'synced');
+			const openDialog = this.activeTargetModals.get(target.id);
+			const unusedTexts = (result.unusedResolutions ?? []).filter(
+				(path) => options.resolvedConflicts?.[path]?.kind === 'custom-text',
+			);
 			if (trigger === 'auto') {
-				this.closeSettledDialog(target.id);
+				this.closeSettledDialog(mapping, target);
+			} else if (openDialog instanceof ConflictModal && unusedTexts.length > 0) {
+				openDialog.showSettled(unusedTexts);
+				return false;
 			}
 			if (result.pullRequest) {
 				this.notify(
@@ -1948,11 +1962,18 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	}
 
 	/** The question of an open dialog is settled once a scheduled sync gets through without asking it. */
-	private closeSettledDialog(targetId: string): void {
-		const dialog = this.activeTargetModals.get(targetId);
-		if (!(dialog instanceof ConflictModal && dialog.hasCustomText)) {
-			dialog?.close();
+	private closeSettledDialog(mapping: FolderMapping, target: MappingTarget): void {
+		const dialog = this.activeTargetModals.get(target.id);
+		if (!dialog || (this.dialogBranchModes.get(target.id) ?? target.branchMode) !== target.branchMode) {
+			return;
 		}
+		const customTextPaths = dialog instanceof ConflictModal ? dialog.customTextPaths : [];
+		if (dialog instanceof ConflictModal && customTextPaths.length > 0) {
+			dialog.showSettled(customTextPaths);
+			return;
+		}
+		dialog.close();
+		this.tell(translate(this.settings.locale, 'dialogSettled', { mapping: mapping.label }));
 	}
 
 	private showTargetResult(targetId: string, result: 'synced' | 'error' | 'action-needed'): void {
