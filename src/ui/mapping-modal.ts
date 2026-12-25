@@ -428,6 +428,7 @@ export class MappingModal extends Modal {
 
 		new Setting(contentEl)
 			.setName(translate(locale, 'mappingBranch'))
+			.setDesc(translate(locale, 'mappingBranchDesc'))
 			.addText((text) => {
 				text.setValue(target.branch).onChange((val) => {
 					target.branch = val.trim() || 'main';
@@ -598,11 +599,14 @@ export class MappingModal extends Modal {
 			});
 		});
 
-		new Setting(contentEl).setName(translate(locale, 'mappingRequirePublish')).addToggle((t) => {
-			t.setValue(this.draft.privacyGate.requirePublishFrontmatter).onChange((val) => {
-				this.draft.privacyGate.requirePublishFrontmatter = val;
+		new Setting(contentEl)
+			.setName(translate(locale, 'mappingRequirePublish'))
+			.setDesc(translate(locale, 'mappingRequirePublishDesc'))
+			.addToggle((t) => {
+				t.setValue(this.draft.privacyGate.requirePublishFrontmatter).onChange((val) => {
+					this.draft.privacyGate.requirePublishFrontmatter = val;
+				});
 			});
-		});
 
 		new Setting(contentEl)
 			.setName(translate(locale, 'mappingExcludeKey'))

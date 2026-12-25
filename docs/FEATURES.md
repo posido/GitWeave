@@ -1,5 +1,7 @@
 # GitWeave feature overview
 
+English | [Deutsch](FEATURES.de.md)
+
 GitWeave syncs Obsidian vaults with GitHub, GitLab, and Forgejo or Gitea over HTTPS. Desktop and mobile work identically. Zero local `git` binaries. Zero runtime npm dependencies.
 
 ## Private-first repository creation and public-repo safety lock
@@ -51,9 +53,26 @@ Run **GitWeave: Scan mapped folders for secrets** at any time to audit mapped no
 Control what leaves your vault with the frontmatter privacy gate:
 
 - Add `sync: false` or `private: true` to YAML frontmatter to exclude a note. You can rename the `sync` key per mapping; a note is excluded when the key is set to `false` or `exclude`.
-- Enable **Require frontmatter "publish: true"** for strict opt-in publishing.
+- Enable **Require frontmatter "publish: true"** to [upload only marked notes](#upload-only-marked-notes).
 - An excluded note that you did not edit still receives changes from the host. If it is deleted on the host, your copy stays.
 - Wrap private paragraphs in `%%private ... %%` or `<!-- gitweave:private -->...<!-- /gitweave:private -->` so GitWeave strips them on upload while leaving local notes untouched.
+
+### Upload only marked notes
+
+By default, GitWeave uploads every note in the mapped folder except the ones you exclude. Turn on **Require frontmatter "publish: true"** in a mapping to reverse this: GitWeave then uploads only notes that contain this entry and skips all others.
+
+```yaml
+---
+publish: true
+---
+```
+
+- The entry only allows the upload. Who can read the note depends on the visibility of your repository.
+- `private: true` and `sync: false` take precedence. A note with one of these entries stays in your vault even if it also has `publish: true`.
+- The option applies to Markdown notes. Images, PDFs, canvases, and other files are still uploaded. Exclude them with `gitweave.ignore` if they should stay local.
+- The option works only while **Enable privacy gate** is on.
+- If you turn the option on later, notes that are already on the host stay there, but GitWeave no longer uploads your changes to them. Source Control warns you about these notes. Delete them on the host if they should not be there.
+- Source Control lists each skipped note with the reason `Skipped because frontmatter "publish: true" is required`.
 
 ## End-to-end encryption (GWV2)
 
