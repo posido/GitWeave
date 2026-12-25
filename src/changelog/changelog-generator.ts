@@ -163,8 +163,8 @@ export function buildVaultChangelogMarkdown(params: ChangelogBuildParams): strin
 		lines.push(translate(locale, 'changelogNoteEmpty'));
 	} else {
 		for (const commit of params.commits) {
-			const rawDate = commit.dateIso ? commit.dateIso.slice(0, 10) : '';
-			const datePart = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : 'unknown-date';
+			const commitDate = new Date(commit.dateIso || Number.NaN);
+			const datePart = Number.isNaN(commitDate.getTime()) ? 'unknown-date' : formatCalendarDay(commitDate);
 			const safeSha = /^[0-9a-zA-Z._-]{1,64}$/.test(commit.shortSha) ? commit.shortSha : 'unknown';
 			const badge = commit.verified ? ` [${translate(locale, 'badgeVerified')}]` : '';
 			const safeAuthor = escapeInlineMarkdownText(commit.authorName);
@@ -175,6 +175,13 @@ export function buildVaultChangelogMarkdown(params: ChangelogBuildParams): strin
 	lines.push('');
 
 	return lines.join('\n');
+}
+
+/** The user's calendar day, not the UTC day. */
+function formatCalendarDay(date: Date): string {
+	return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+		.map((part) => String(part).padStart(2, '0'))
+		.join('-');
 }
 
 function slugifyLabel(input: string): string {
@@ -235,10 +242,7 @@ export async function generateVaultChangelogNote(params: {
 		}
 	}
 
-	// The user's calendar day, not the UTC day.
-	const dateStamp = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
-		.map((part) => String(part).padStart(2, '0'))
-		.join('-');
+	const dateStamp = formatCalendarDay(now);
 	const markdown = buildVaultChangelogMarkdown({
 		dateStamp,
 		mappingLabel: params.mapping.label,

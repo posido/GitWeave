@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { type RequestUrlParam, type RequestUrlResponse } from 'obsidian';
+import { describe, expect, it, vi } from 'vitest';
+import { Modal, type RequestUrlParam, type RequestUrlResponse } from 'obsidian';
 import type { FolderMapping, GitWeavePersistedData, MappingTarget, ProviderAccount, PullRequestResult } from '../src/types';
 import { buildVaultChangelogMarkdown, generateVaultChangelogNote } from '../src/changelog/changelog-generator';
 import { decryptWithPassphrase, encryptWithPassphrase, isEncryptedEnvelope } from '../src/crypto/e2ee';
@@ -13,11 +13,12 @@ import {
 } from '../src/issues/issue-sync';
 import GitWeavePlugin from '../src/main';
 import { computeLineDiff } from '../src/merge/diff';
-import { scanForSecrets } from '../src/privacy/secret-scanner';
+import { mergeThreeWay } from '../src/merge/three-way';
+import { scanForSecrets, withOriginalLines } from '../src/privacy/secret-scanner';
 import { ForgejoProvider } from '../src/providers/forgejo';
 import { GitHubProvider } from '../src/providers/github';
 import { GitLabProvider } from '../src/providers/gitlab';
-import { ForgeHttpError, validateApiBaseUrl } from '../src/providers/http';
+import { ForgeHttpError, scrubSecretsFromText, validateApiBaseUrl } from '../src/providers/http';
 import type {
 	AtomicCommitRequest,
 	AtomicCommitResult,
@@ -37,13 +38,18 @@ import type {
 } from '../src/providers/provider';
 import { GitWeaveSyncEngine, type SyncEngineDependencies } from '../src/sync/engine';
 import { createJournalEntry, recoverFromJournal, transitionJournal } from '../src/sync/journal';
-import type { VaultFileEntry, VaultStorageAdapter } from '../src/sync/snapshots';
-import { transformMarkdownInbound, transformMarkdownOutbound } from '../src/transforms/markdown-pipeline';
-import { bytesToUtf8, gitBlobSha1Hex, utf8ToBytes } from '../src/util/encoding';
+import { restoreSnapshot, type VaultFileEntry, type VaultStorageAdapter } from '../src/sync/snapshots';
+import {
+	expandAssetEmbeds,
+	transformMarkdownInbound,
+	transformMarkdownOutbound,
+} from '../src/transforms/markdown-pipeline';
+import { bytesToUtf8, decodeFallbackSecretScanText, gitBlobSha1Hex, utf8ToBytes } from '../src/util/encoding';
 import {
 	findPathCollisions,
 	isPathExcluded,
 	isPathExcludedByLayers,
+	matchesGlob,
 	normalizePosixPath,
 	stripPrefix,
 } from '../src/util/paths';
@@ -104,6 +110,7 @@ class MemoryVault implements VaultStorageAdapter {
 
 	writeBinary(filePath: string, data: Uint8Array): Promise<void> {
 		const clean = normalizePosixPath(filePath);
+		if (this.folders.has(clean)) return Promise.reject(new Error(`Folder already exists: ${clean}`));
 		const parts = clean.split('/');
 		let dir = '';
 		for (let i = 0; i < parts.length - 1; i += 1) {
@@ -141,6 +148,7 @@ class MemoryVault implements VaultStorageAdapter {
 	trashFile(filePath: string): Promise<void> {
 		const clean = normalizePosixPath(filePath);
 		this.files.delete(clean);
+		this.folders.delete(clean);
 		this.trashed.push(clean);
 		return Promise.resolve();
 	}
@@ -238,7 +246,7 @@ class MockProvider implements GitForgeProvider {
 
 	readBlob(_o: string, _r: string, blobSha: string): Promise<Uint8Array> {
 		const found = this.blobs.get(blobSha);
-		if (!found) return Promise.reject(new Error(`Missing blob ${blobSha}`));
+		if (!found) return Promise.reject(new ForgeHttpError(404, '/git/blobs', `Missing blob ${blobSha}`));
 		return Promise.resolve(new Uint8Array(found));
 	}
 
@@ -979,6 +987,8 @@ const makePlugin = (persisted: GitWeavePersistedData, secrets = new Map<string, 
 		syncQueue: Promise.resolve(),
 		runningSyncs: 0,
 		targetProblems: new Map(),
+		askedAutomatically: new Map(),
+		activeTargetModals: new Map(),
 		isUnloaded: false,
 		saveData: () => Promise.resolve(),
 		updateStatusBar: () => undefined,
@@ -1077,13 +1087,22 @@ describe('final review: devices, accounts and startup', () => {
 		// Renaming inside Obsidian moves the files too, so the state stays valid.
 		const { plugin } = makePlugin(healPersistedData(stored('A', 'a.md'), undefined, 'A'));
 		const rename = plugin as unknown as {
-			updateSettingsWith: (update: unknown, renamed: boolean) => Promise<boolean>;
+			updateSettingsWith: (update: unknown, renamed: { from: string; to: string }) => Promise<boolean>;
 			persisted: GitWeavePersistedData;
 		};
 		expect(rename.persisted.targetStates['tgt-1']?.localFolder).toBe('Notes');
 		const moved = makeMapping({ localFolder: 'Docs' }).mapping;
-		await rename.updateSettingsWith(() => ({ mappings: [moved] }), true);
+		await rename.updateSettingsWith(() => ({ mappings: [moved] }), { from: 'Notes', to: 'Docs' });
 		expect(rename.persisted.targetStates['tgt-1']?.localFolder).toBe('Docs');
+
+		// The mapping can name the new folder already, if another device renamed it first.
+		const late = makePlugin(healPersistedData(stored('A', 'a.md'), undefined, 'A')).plugin as unknown as typeof rename;
+		late.persisted = { ...late.persisted, settings: { ...late.persisted.settings, mappings: [moved] } };
+		Object.assign(late, { settings: late.persisted.settings });
+		expect(await late.updateSettingsWith(() => null, { from: 'Other', to: 'Docs' })).toBe(false);
+		expect(await late.updateSettingsWith(() => null, { from: 'Notes', to: 'Docs' })).toBe(true);
+		expect(late.persisted.targetStates['tgt-1']?.localFolder).toBe('Docs');
+		expect(Object.keys(late.persisted.targetStates['tgt-1']?.files ?? {})).toEqual(['a.md']);
 	});
 
 	it('answers recovery and secret scans before the vault is loaded instead of running them', async () => {
@@ -1561,8 +1580,8 @@ describe('final review, round 2: links and unchanged notes', () => {
 		};
 		const result = await device.sync();
 		expect(result.conflicts).toEqual([]);
-		expect(result.status).toBe('synced');
-		expect((await device.sync()).status).toBe('noop');
+		expect(result.status).toBe('noop');
+		expect(device.state?.files['a.md']?.localRawKey).toBe(file.localRawKey);
 	});
 
 	it('never links to backups or excluded notes', async () => {
@@ -1664,7 +1683,7 @@ describe('final review, round 2: smaller fixes', () => {
 		await device.write('b.md', '---\nprivate: true\n---\nb');
 		const reasonOf = async (path: string) => (await device.plan()).plan.operations.find((op) => op.path === path)?.reason;
 		expect(await reasonOf('a.md')).toContain('A file with this name exists in the remote repository');
-		expect(await reasonOf('b.md')).toContain('previously synced copy');
+		expect(await reasonOf('b.md')).toContain('also exists in the remote repository');
 	});
 
 	it('writes changelogs with the local date, lists moved-out notes and keeps the old report if the branch is gone', async () => {
@@ -1722,7 +1741,8 @@ describe('final review, round 3', () => {
 		finishSync();
 		await (plugin as unknown as { syncQueue: Promise<void> }).syncQueue;
 		expect(plugin.settings.mappings).toEqual([]);
-		expect(secrets.get('gitweave-e2ee-map-1')).toBe('old');
+		// Neither the old nor the waiting passphrase of a deleted mapping stays behind.
+		expect(Array.from(secrets.values()).filter(Boolean)).toEqual([]);
 	});
 
 	it('does not write a dialog back over settings that changed meanwhile', async () => {
@@ -1894,7 +1914,7 @@ describe('final review, round 3', () => {
 		device.configure({ privacyGate: { ...DEFAULT_PRIVACY_GATE, requirePublishFrontmatter: true } });
 		const op = (await device.plan()).plan.operations.find((item) => item.path === 'a.md');
 		expect(op?.kind).toBe('excluded-by-gate');
-		expect(op?.reason).toContain('previously synced copy');
+		expect(op?.reason).toContain('also exists in the remote repository');
 		expect((await device.sync()).status).toBe('noop');
 		expect(remotePaths(provider)).toEqual(['a.md']);
 	});
@@ -2073,5 +2093,622 @@ describe('final review, round 3', () => {
 			expect(limited?.isRateLimit).toBe(true);
 			expect(limited?.message).toContain('in about 2 minute(s)');
 		});
+	});
+});
+
+describe('final review, round 4: sync', () => {
+	const pullRequest = { overrideBranchMode: 'pull-request' as const };
+	const removeRemote = (provider: MockProvider, commitSha: string, ...paths: string[]) => {
+		const files = new Map(provider.branches.get('main')?.files ?? []);
+		for (const path of paths) files.delete(path);
+		provider.branches.set('main', { commitSha, files });
+	};
+	const opFor = async (device: Device, path: string) => (await device.plan()).plan.operations.find((op) => op.path === path);
+
+	it('keeps records of notes that a file sync moved, and does not wait for an old folder with other files', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		await device.write('a.md', 'a');
+		await device.write('b.md', 'b');
+		await device.sync();
+		device.configure({ localFolder: 'Docs' });
+		await device.vault.renameFile('Notes/a.md', 'Docs/a.md');
+		await device.vault.ensureFolder('Docs');
+		expect((await device.sync()).message).toContain('"Notes" to "Docs"');
+		await device.vault.renameFile('Notes/b.md', 'Docs/b.md');
+		await device.write('new.md', 'belongs to a new folder with the old name');
+		await provider.seedRemoteFile('main', 'a.md', 'a, edited on the host', 'remote-2');
+		const result = await device.sync();
+		expect(result.status).toBe('synced');
+		expect(bytesToUtf8(await device.vault.readBinary('Docs/a.md'))).toBe('a, edited on the host');
+		expect(remotePaths(provider)).toEqual(['a.md', 'b.md']);
+	});
+
+	it('checks the passphrase only against draft files of other devices', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping({ encryption: encrypted() }), provider);
+		await device.write('x.md', 'one');
+		await device.sync(pullRequest);
+		provider.branches.set('main', { ...provider.branches.get('gitweave/sync-notes')!, commitSha: 'merged' });
+		await device.write('x.md', 'two');
+		await device.sync();
+		// The passphrase changes while the kept draft branch still has the old version of the note.
+		device.passphrase = 'new passphrase';
+		device.data = {
+			...device.data,
+			targetStates: {
+				'tgt-1': {
+					...device.state!,
+					files: { 'x.md': { ...device.state!.files['x.md']!, reencrypt: true } },
+				},
+			},
+		};
+		expect((await device.sync(pullRequest)).status).toBe('synced');
+
+		// Files of another mapping in the same repository say nothing either.
+		const shared = new MockProvider();
+		const other = new Device(makeMapping({ encryption: encrypted() }), shared);
+		other.passphrase = 'of the other mapping';
+		await other.write('work/x.md', 'work');
+		await other.sync();
+		const root = new Device(makeMapping({ encryption: encrypted() }), shared);
+		await root.vault.writeBinary('Notes/gitweave.ignore', utf8ToBytes('work/\n'));
+		await root.write('a.md', 'a');
+		expect((await root.sync(pullRequest)).status).toBe('synced');
+		await root.write('b.md', 'b');
+		expect((await root.sync(pullRequest)).status).toBe('synced');
+	});
+
+	it('remembers its upload if a download fails after the commit', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		await device.write('a.md', 'v1');
+		await device.write('gone.md', 'x');
+		await device.sync();
+		await provider.seedRemoteFile('main', 'pull.md', 'from the host', 'remote-2');
+		await device.write('a.md', 'v2');
+		await device.write('new.md', 'new');
+		await device.vault.trashFile('Notes/gone.md');
+		const readBlob = provider.readBlob.bind(provider);
+		provider.readBlob = () => Promise.reject(new Error('connection lost'));
+		expect((await device.sync()).status).toBe('error');
+		provider.readBlob = readBlob;
+		await device.write('a.md', 'v3');
+		await device.vault.trashFile('Notes/new.md');
+		const result = await device.sync();
+		expect(result.status).toBe('synced');
+		expect(remoteText(provider, 'a.md')).toBe('v3');
+		expect(remotePaths(provider)).toEqual(['a.md', 'pull.md']);
+		expect(device.vault.fileExists('Notes/new.md')).toBe(false);
+	});
+
+	it('does not upload the same encrypted content again from a second push-only device', async () => {
+		const provider = new MockProvider();
+		const mapping = () => makeMapping({ encryption: encrypted(), direction: 'push-only' });
+		const first = new Device(mapping(), provider);
+		const second = new Device(mapping(), provider);
+		for (const device of [first, second]) {
+			await device.write('a.md', 'same');
+			await device.write('b.md', 'same too');
+		}
+		await first.sync();
+		expect((await second.sync()).status).toBe('noop');
+		expect((await first.sync()).status).toBe('noop');
+		expect(provider.commitCalls).toHaveLength(1);
+		await second.write('a.md', 'edited');
+		await first.write('a.md', 'edited');
+		await second.sync();
+		await first.sync();
+		expect(provider.commitCalls).toHaveLength(2);
+	});
+
+	it('produces the same encrypted bytes on a retry, but not for changed content', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping({ encryption: encrypted() }), provider);
+		await device.write('a.md', 'a');
+		await device.write('b.md', 'b');
+		const sent: string[][] = [];
+		const commit = provider.commitAtomicBatch.bind(provider);
+		let fail = true;
+		provider.commitAtomicBatch = async (request) => {
+			sent.push(await Promise.all(request.changes.map((change) => gitBlobSha1Hex(change.content!))));
+			if (fail) throw new ForgeHttpError(403, '/git/blobs', 'limit', true);
+			return commit(request);
+		};
+		await device.sync();
+		await device.write('b.md', 'b2');
+		fail = false;
+		await device.sync();
+		expect(sent[1]?.[0]).toBe(sent[0]?.[0]);
+		expect(sent[1]?.[1]).not.toBe(sent[0]?.[1]);
+		const store = new Map<string, Uint8Array>();
+		const seal = (text: string, path = 'a.md') => encryptWithPassphrase(utf8ToBytes(text), path, 'p', SALT, 100000, store);
+		expect(await seal('x')).toEqual(await seal('x'));
+		await seal('y');
+		await seal('x', 'b.md');
+		expect(new Set(Array.from(store.values(), (iv) => iv.join())).size).toBe(3);
+	});
+
+	it('lets a large remote file stop only downloads, not uploads', async () => {
+		const provider = new MockProvider();
+		await provider.seedRemoteFile('main', 'data.csv', 'x'.repeat(1024 * 1024 + 10));
+		const device = new Device(makeMapping({ direction: 'push-only' }), provider);
+		device.data = { ...device.data, settings: { ...device.data.settings, maxFileSizeMb: 1 } };
+		await device.write('data.csv', 'small');
+		expect((await device.sync()).appliedPushes).toBe(1);
+
+		// The envelope is a little larger than the file that was within the limit.
+		const encryptedMapping = () => makeMapping({ encryption: encrypted() });
+		const shared = new MockProvider();
+		const [writer, reader] = [new Device(encryptedMapping(), shared), new Device(encryptedMapping(), shared)];
+		for (const each of [writer, reader]) each.data = { ...each.data, settings: { ...each.data.settings, maxFileSizeMb: 1 } };
+		await writer.write('full.txt', 'x'.repeat(1024 * 1024));
+		await writer.sync();
+		await reader.sync();
+		expect(reader.vault.fileExists('Notes/full.txt')).toBe(true);
+	});
+
+	it('asks before an empty remote folder empties the vault', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		await device.write('a.md', 'a');
+		await device.write('b.md', 'b');
+		await device.sync();
+		removeRemote(provider, 'remote-2', 'a.md', 'b.md');
+		const blocked = await device.sync();
+		expect(blocked.status).toBe('aborted');
+		expect(blocked.message).toContain('2 synced files would be moved to the trash here');
+		expect(await device.read('a.md')).toBe('a');
+		expect((await device.sync({ confirmedPlan: true })).appliedPulls).toBe(2);
+	});
+
+	it('handles a file on one side and a folder of the same name on the other', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		await device.write('todo/a.md', 'a');
+		await device.write('keep.md', 'k');
+		await device.sync();
+		removeRemote(provider, 'remote-2', 'todo/a.md');
+		await provider.seedRemoteFile('main', 'todo', 'now a file', 'remote-3');
+		expect((await device.sync()).status).toBe('synced');
+		expect(await device.read('todo')).toBe('now a file');
+
+		// Uploading this file would replace a folder that this device has never seen.
+		await provider.seedRemoteFile('main', 'plan/x.md', 'x', 'remote-4');
+		await device.write('plan', 'a local file');
+		await device.sync();
+		expect(remoteText(provider, 'plan/x.md')).toBe('x');
+		expect((await opFor(device, 'plan'))?.reason).toBe(en.planFolderClash);
+		expect((await opFor(device, 'plan/x.md'))?.reason).toBe(en.planFolderClash);
+	});
+
+	it('leaves submodules and Git LFS files alone', async () => {
+		const provider = new MockProvider();
+		await provider.seedRemoteFile('main', 'Shared', '', 'remote-1', '160000');
+		const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'a'.repeat(64)}\nsize 5\n`;
+		await provider.seedRemoteFile('main', 'photo.png', pointer);
+		const device = new Device(makeMapping(), provider);
+		await device.write('Shared/a.md', 'from the submodule');
+		const result = await device.sync();
+		expect(result.message).toContain('photo.png');
+		expect(provider.commitCalls).toHaveLength(0);
+		expect(device.vault.fileExists('Notes/photo.png')).toBe(false);
+		expect((await opFor(device, 'Shared/a.md'))?.reason).toBe(en.planBelowSymlink);
+		expect((await opFor(device, 'photo.png'))?.reason).toBe(en.planRemoteLfs);
+
+		// A synced file that moves to LFS later must not be replaced by its pointer.
+		const second = new Device(makeMapping(), new MockProvider());
+		await second.write('img.png', 'real image');
+		await second.sync();
+		await second.provider.seedRemoteFile('main', 'img.png', pointer, 'remote-2');
+		await second.sync();
+		expect(await second.read('img.png')).toBe('real image');
+		expect((await second.sync()).status).toBe('noop');
+	});
+
+	it('brings host changes to excluded notes that were not edited here, but never deletes them', async () => {
+		for (const direction of ['bidirectional', 'pull-only'] as const) {
+			const provider = new MockProvider();
+			await provider.seedRemoteFile('main', 'a.md', '---\nprivate: true\n---\nv1');
+			const device = new Device(makeMapping({ direction }), provider);
+			await device.sync();
+			await provider.seedRemoteFile('main', 'a.md', '---\nprivate: true\n---\nv2', 'remote-2');
+			expect((await opFor(device, 'a.md'))?.reason).toContain('those changes are applied here');
+			expect((await device.sync()).status).toBe('synced');
+			expect(await device.read('a.md')).toContain('v2');
+			expect(provider.commitCalls).toHaveLength(0);
+			await device.write('a.md', '---\nprivate: true\n---\nmine');
+			await provider.seedRemoteFile('main', 'a.md', '---\nprivate: true\n---\nv3', 'remote-3');
+			await device.sync();
+			expect(await device.read('a.md')).toContain('mine');
+			removeRemote(provider, 'remote-4', 'a.md');
+			await device.sync();
+			expect(await device.read('a.md')).toContain('mine');
+		}
+	});
+
+	it('warns that a note excluded later is still in the draft branch', async () => {
+		const device = new Device(makeMapping(), new MockProvider());
+		await device.write('a.md', 'a');
+		await device.sync(pullRequest);
+		await device.write('a.md', '---\nprivate: true\n---\na');
+		const op = (await device.plan(pullRequest)).plan.operations.find((item) => item.path === 'a.md');
+		expect(op?.reason).toContain('still in the draft branch "gitweave/sync-notes"');
+		expect(op?.remoteSha).toBeDefined();
+	});
+
+	it('moves the verified commit forward while a draft is open', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping({ requireSignedCommits: true }), provider);
+		await device.write('a.md', 'a');
+		provider.recentCommits = [commitDetail('base-0')];
+		await device.sync(pullRequest);
+		provider.recentCommits = [commitDetail('remote-9')];
+		provider.branches.set('main', { ...provider.branches.get('main')!, commitSha: 'remote-9' });
+		await device.sync(pullRequest);
+		expect(device.state?.lastCommitSha).toBe('remote-9');
+	});
+
+	it('reports a failed download of the last synced version instead of a conflict', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping(), provider);
+		await device.write('a.md', 'one\ntwo\nthree\nfour\n');
+		await device.sync();
+		const base = device.state!.files['a.md']!.remoteBlobSha;
+		await device.write('a.md', 'ONE\ntwo\nthree\nfour\n');
+		await provider.seedRemoteFile('main', 'a.md', 'one\ntwo\nthree\nFOUR\n', 'remote-2');
+		const readBlob = provider.readBlob.bind(provider);
+		provider.readBlob = (o, r, sha) =>
+			sha === base ? Promise.reject(new ForgeHttpError(502, '/git/blobs', 'bad gateway')) : readBlob(o, r, sha);
+		expect((await device.sync()).status).toBe('error');
+		provider.readBlob = readBlob;
+		expect((await device.sync()).status).toBe('synced');
+		expect(remoteText(provider, 'a.md')).toBe('ONE\ntwo\nthree\nFOUR\n');
+	});
+
+	it('knows its own writes after a crash and leaves no recovered copies', async () => {
+		const provider = new MockProvider();
+		let disposed = false;
+		const device = new Device(makeMapping(), provider, { isDisposed: () => disposed });
+		for (const name of ['a.md', 'b.md']) await device.write(name, 'one\ntwo\nthree\n');
+		await device.sync();
+		for (const name of ['a.md', 'b.md']) {
+			await device.write(name, 'ONE\ntwo\nthree\n');
+			await provider.seedRemoteFile('main', name, 'one\ntwo\nTHREE\n', 'remote-2');
+		}
+		const write = device.vault.writeBinary.bind(device.vault);
+		device.vault.writeBinary = async (path, data) => {
+			await write(path, data);
+			if (path === 'Notes/a.md') disposed = true;
+		};
+		await device.sync();
+		device.vault.writeBinary = write;
+		disposed = false;
+		const snapshotDir = device.data.activeJournal?.snapshotDir ?? '';
+		expect(await device.read('a.md')).toBe('ONE\ntwo\nTHREE\n');
+		await restoreSnapshot(device.vault, snapshotDir, 'Notes');
+		expect(await device.read('a.md')).toBe('ONE\ntwo\nthree\n');
+		expect(Array.from(device.vault.files.keys()).filter((path) => path.includes('.recovered'))).toEqual([]);
+	});
+
+	it('says what really happened after a failed or needless recovery', async () => {
+		const device = new Device(makeMapping(), new MockProvider());
+		const applying = (snapshotDir: string) =>
+			transitionJournal(
+				createJournalEntry({ runId: 'r', mappingId: 'map-1', targetId: 'tgt-1', baseCommitSha: null, plannedOperationCount: 1, nowIso: '' }),
+				'applying_local',
+				{ nowIso: '', snapshotDir },
+			);
+		device.vault.folders.delete('Notes');
+		await device.vault.writeBinary('_gitweave-backups/r/manifest.json', utf8ToBytes('{}'));
+		device.data = { ...device.data, activeJournal: applying('_gitweave-backups/r') };
+		const needless = await device.engine.recoverPendingJournal();
+		expect(needless?.failure).toBeUndefined();
+		expect(needless?.recovery.action).toBe('discard-uncommitted');
+
+		await device.vault.writeBinary('_gitweave-backups/r/files/a.md', utf8ToBytes('a'));
+		device.data = { ...device.data, activeJournal: applying('_gitweave-backups/r') };
+		expect((await device.engine.recoverPendingJournal())?.failure).toBeDefined();
+		expect(device.data.recentLogs.map((log) => log.message).join('\n')).not.toContain(en.recoveryRestored);
+	});
+
+	it('pulls an edited image line without a conflict', async () => {
+		const provider = new MockProvider();
+		const device = new Device(makeMapping({ transformProfile: 'github-commonmark' }), provider);
+		await device.write('assets/pic.png', 'png');
+		await device.write('note.md', 'text\n\n![[pic.png]]\n');
+		await device.sync();
+		const uploaded = remoteText(provider, 'note.md');
+		expect(uploaded).toContain('![pic.png](assets/pic.png)');
+		await provider.seedRemoteFile('main', 'note.md', uploaded.replace('(assets/pic.png)', '(assets/pic.png) new caption'), 'remote-2');
+		expect((await device.sync()).status).toBe('synced');
+		expect(await device.read('note.md')).toBe('text\n\n![[Notes/assets/pic.png]] new caption\n');
+	});
+});
+
+describe('final review, round 4: rules, text and hosts', () => {
+	it('opens an excluded folder only for a rule that names it', () => {
+		const excluded = (path: string, ...rules: string[]) => isPathExcluded(path, rules);
+		expect(excluded('Private/README.md', 'Private/', '!**/README.md')).toBe(true);
+		expect(excluded('Private/a.md', '/*', '!**/*.md')).toBe(true);
+		expect(excluded('Private/README.md', 'Private/', '!*/README.md')).toBe(true);
+		expect(excluded('Private/public.md', 'Private\\', '!Private\\public.md')).toBe(false);
+		expect(excluded('Private/public.md', 'Private/', '!Private/public.md')).toBe(false);
+		expect(matchesGlob('a*b.tmp', 'a*.tmp')).toBe(true);
+	});
+
+	it('scans UTF-16 text without a byte order mark in any script', () => {
+		const token = `ghp_${'a1B2'.repeat(9)}`;
+		const text = `${'Заметка '.repeat(60)}\n${token}\n`;
+		const utf16 = new Uint8Array(new Uint16Array(Array.from(text, (ch) => ch.charCodeAt(0))).buffer);
+		expect(decodeFallbackSecretScanText('notes.txt', utf16)).toContain(token);
+		expect(decodeFallbackSecretScanText('notes.dat', utf16)).toContain(token);
+		// One stray zero byte does not make ASCII text UTF-16.
+		expect(decodeFallbackSecretScanText('notes.txt', utf8ToBytes(`x\0${token} padding`))).toContain(token);
+	});
+
+	it('merges separate edits in notes with more than 2,000 lines', () => {
+		const lines = Array.from({ length: 3000 }, (_, i) => `line ${i}`);
+		const edit = (...at: number[]) => lines.map((line, i) => (at.includes(i) ? `${line}!` : line)).join('\n');
+		const merged = mergeThreeWay(lines.join('\n'), edit(10, 2900), edit(1500));
+		expect(merged.clean).toBe(true);
+		expect(merged.mergedText).toBe(edit(10, 1500, 2900));
+	});
+
+	it('expands embeds only in text and keeps formulas with blank lines', () => {
+		const options = { profile: 'github-commonmark' as const, noteRelativePath: 'a.md', assetRemoteDir: 'assets', localFolder: 'Notes' };
+		const text = '---\nbanner: "![[b.png]]"\n---\n`![[c.png]]` ![[d.png]]\n\n```\n![[e.png]]\n```\n';
+		expect(expandAssetEmbeds(text, options)).toBe(text.replace('![[d.png]]', '![[Notes/assets/d.png]]'));
+		const formula = '$$\nf(x) = [[x]]\n\ng(x) = 1\n$$\n';
+		expect(transformMarkdownOutbound(`${formula}\n[[x]]\n`, options).content).toBe(`${formula}\n[x](x.md)\n`);
+		expect(transformMarkdownOutbound('$$\n\n[[x]]\n', options).content).toBe('$$\n\n[x](x.md)\n');
+	});
+
+	it('reports secrets at their line in the note', async () => {
+		const token = `ghp_${'a1B2'.repeat(9)}`;
+		const note = `intro\n%%private\none\n\ntwo\n%%\n\nkey ${token}\n`;
+		const device = new Device(makeMapping(), new MockProvider());
+		await device.write('a.md', note);
+		expect((await device.sync()).secretFindings.map((finding) => finding.line)).toEqual([8]);
+		expect(withOriginalLines([{ line: 2 }, { line: 3 }], 'a\nx\nb [[c]]\nd', 'a\nb [c](c.md)\nd')).toEqual([{ line: 2 }, { line: 4 }]);
+	});
+
+	it('redacts tokens but not ordinary words, and names a realistic wait', async () => {
+		expect(scrubSecretsFromText('re-authorization or token refresh.', '')).toBe('re-authorization or token refresh.');
+		expect(scrubSecretsFromText('bad token abc123def456', '')).toBe('bad [REDACTED_AUTH]');
+		const response = jsonResponse(403, { message: 'You have exceeded a secondary rate limit' }, {
+			'x-ratelimit-remaining': '4200', 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 3000),
+		});
+		const github = new GitHubProvider({ apiBaseUrl: 'https://api.github.com', token: 't', sleep: noSleep, transport: () => Promise.resolve(response) });
+		await expect(github.readBlob('o', 'r', 'a'.repeat(40))).rejects.toThrow('in about 1 minute(s)');
+	});
+
+	it('treats internal GitHub repositories as not private and lists submodules', async () => {
+		const github = new GitHubProvider({
+			apiBaseUrl: 'https://api.github.com', token: 't', sleep: noSleep,
+			transport: (request) => {
+				const url = (request ).url;
+				if (url.includes('/git/trees/')) {
+					return Promise.resolve(jsonResponse(200, { sha: 't', truncated: false, tree: [{ path: 'Shared', type: 'commit', sha: 's', mode: '160000' }] }));
+				}
+				if (url.includes('/git/') || url.includes('/branches/')) {
+					return Promise.resolve(jsonResponse(200, { object: { sha: 'c' }, sha: 'c', tree: { sha: 't' }, commit: { sha: 'c', commit: { tree: { sha: 't' } } } }));
+				}
+				return Promise.resolve(jsonResponse(200, { name: 'r', full_name: 'o/r', private: true, visibility: 'internal', owner: { login: 'o' } }));
+			},
+		});
+		expect((await github.getRepositoryInfo('o', 'r')).isPrivate).toBe(false);
+		expect((await github.getBranchHeadTree('o', 'r', 'main')).entries).toEqual([
+			{ path: 'Shared', sha: 's', size: 0, type: 'commit', mode: '160000' },
+		]);
+	});
+
+	it('shares a note again after its share was deleted on the host', async () => {
+		const answer = (request: RequestUrlParam | string) => {
+			const { method, url } = request as RequestUrlParam;
+			if (method !== 'POST') return Promise.resolve(jsonResponse(404, { message: 'Not Found' }));
+			return Promise.resolve(jsonResponse(201, url.includes('gists') ? { id: 'new', html_url: 'https://x/new' } : { id: 9, web_url: 'https://x/9' }));
+		};
+		const params = { filename: 'a.md', content: 'x', description: 'd', isPublic: false, existingId: 'old' };
+		const options = { token: 't', sleep: noSleep, transport: answer };
+		expect(await new GitHubProvider({ ...options, apiBaseUrl: 'https://api.github.com' }).upsertNoteShare(params)).toMatchObject({ id: 'new', updated: false });
+		expect(await new GitLabProvider({ ...options, apiBaseUrl: 'https://gitlab.com/api/v4' }).upsertNoteShare(params)).toMatchObject({ id: '9', updated: false });
+	});
+
+	it('leaves out confidential GitLab issues and accepts compressed revisions', async () => {
+		const urls: string[] = [];
+		const gitlab = new GitLabProvider({
+			apiBaseUrl: 'https://gitlab.com/api/v4', token: 't', sleep: noSleep,
+			transport: (request) => {
+				const { url } = request;
+				urls.push(url);
+				if (url.includes('/raw')) {
+					return Promise.resolve({ ...jsonResponse(200, 'a longer text'), headers: { 'content-length': '4', 'content-encoding': 'gzip' } });
+				}
+				const item = { iid: 5, title: 'T', state: 'opened', web_url: '', confidential: true };
+				return Promise.resolve(jsonResponse(200, url.includes('/issues/5') ? item : []));
+			},
+		});
+		await gitlab.listIssues('o', 'r');
+		await gitlab.listIssuesPage('o', 'r');
+		expect(urls.every((url) => url.includes('confidential=false'))).toBe(true);
+		expect(await gitlab.getIssue('o', 'r', 5)).toBeNull();
+		expect((await gitlab.readFileAtCommit('o', 'r', 'c', 'a.md')).byteLength).toBeGreaterThan(4);
+	});
+});
+
+describe('final review, round 4: issues and changelog', () => {
+	const issue = (number: number, overrides: Partial<RemoteIssue> = {}): RemoteIssue => ({
+		number, title: `Bug ${number}`, body: '', state: 'open', labels: [], url: `https://x/${number}`, author: 'a', updatedAt: '', ...overrides,
+	});
+	const setup = () => {
+		const provider = new MockProvider();
+		const vault = new MemoryVault();
+		void vault.ensureFolder('Notes');
+		const { mapping, target } = makeMapping();
+		const run = (extra: Partial<Parameters<typeof syncRepositoryIssues>[0]> = {}) =>
+			syncRepositoryIssues({ vault, provider, mapping, target, ...extra });
+		const notes = () => Array.from(vault.files.keys()).filter((path) => path.includes('/Issues/'));
+		return { provider, vault, run, notes };
+	};
+
+	it('writes one note for an issue that is listed twice', async () => {
+		const { provider, run, notes } = setup();
+		provider.listIssues = () => Promise.resolve([issue(7), issue(7)]);
+		await run();
+		expect(notes()).toHaveLength(1);
+		await expect(run()).resolves.toBeDefined();
+	});
+
+	it('does not change the state of an issue that moved to another repository', async () => {
+		const { provider, vault, run, notes } = setup();
+		provider.issues.set(12, issue(12));
+		await run();
+		const path = notes()[0]!;
+		const closed = bytesToUtf8(await vault.readBinary(path)).replace('issue_state: open', 'issue_state: closed');
+		await vault.writeBinary(path, utf8ToBytes(closed));
+		provider.issues.clear();
+		provider.getIssue = () => Promise.resolve(issue(3));
+		provider.updateIssueState = () => Promise.reject(new Error('must not be called'));
+		const summary = await run();
+		expect(summary.missingIssuePaths).toEqual([path]);
+		expect(bytesToUtf8(await vault.readBinary(path))).toBe(closed);
+	});
+
+	it('checks every unlisted note in turn', async () => {
+		const { provider, run, notes } = setup();
+		for (let i = 1; i <= 120; i += 1) {
+			provider.issues.set(i, issue(i));
+			provider.listIssues = () => Promise.resolve([issue(i)]);
+			await run();
+		}
+		expect(notes()).toHaveLength(120);
+		provider.listIssues = () => Promise.resolve([]);
+		const checked = new Set<number>();
+		provider.getIssue = (_o, _r, number) => {
+			checked.add(number);
+			return Promise.resolve(issue(number));
+		};
+		for (const second of [0, 50, 100]) await run({ now: new Date(second * 1000) });
+		expect(checked.size).toBe(120);
+	});
+
+	it('uses the chosen language and folder names that Obsidian can show', async () => {
+		const { provider, vault, run, notes } = setup();
+		provider.issues.set(1, issue(1));
+		const { target } = makeMapping({}, { owner: '.tools' });
+		await run({ target, locale: 'de' });
+		expect(notes()[0]).toContain('/_x2eztools__vault/');
+		expect(bytesToUtf8(await vault.readBinary(notes()[0]!))).toContain(de.issueNoDescription);
+	});
+
+	it('dates commits by the calendar day of the user', () => {
+		const date = new Date(2026, 11, 25, 0, 30);
+		const markdown = buildVaultChangelogMarkdown({
+			mappingLabel: 'L', targetLabel: 'o/r@main', windowDays: 7, generatedIso: date.toISOString(), dateStamp: '2026-12-25',
+			localFolder: 'Notes', remotePath: '', commits: [commitDetail('abcdef1', { dateIso: date.toISOString() })],
+		});
+		expect(markdown).toContain('(2026-12-25, Alice');
+	});
+});
+
+describe('final review, round 4: settings and dialogs', () => {
+	const mapping = (overrides: Partial<FolderMapping> = {}) => ({
+		...makeMapping().mapping, encryption: encrypted({ secretKeyId: 'k1' }), ...overrides,
+	});
+	const withMappings = (...mappings: FolderMapping[]) => {
+		const base = stored('A', 'a.md');
+		return { ...base, settings: { ...base.settings, mappings } };
+	};
+	type Internals = {
+		persisted: GitWeavePersistedData;
+		enqueueSync: (task: () => Promise<void>) => Promise<void>;
+	};
+
+	it('applies a waiting passphrase after a restart and before the next queued sync', async () => {
+		const secrets = new Map([['k1', 'old']]);
+		const shared = { ...mapping(), id: 'map-2', targets: [{ ...makeMapping().target, id: 'tgt-2' }] };
+		const data: GitWeavePersistedData = withMappings(mapping(), shared);
+		data.targetStates = { 'tgt-1': storedState('a.md'), 'tgt-2': storedState('b.md') };
+		const first = makePlugin(data, secrets).plugin;
+		Object.assign(first, { syncQueue: new Promise(() => undefined), runningSyncs: 1 });
+		await first.saveMapping(mapping(), 'new');
+		expect(secrets.get('k1')).toBe('old');
+
+		const { plugin } = makePlugin(data, secrets);
+		const internals = plugin as unknown as Internals;
+		let seen: string | undefined;
+		await internals.enqueueSync(() => {
+			seen = secrets.get('k1');
+			return Promise.resolve();
+		});
+		expect(seen).toBe('new');
+		// Every mapping that uses this passphrase has to upload its files again.
+		const { targetStates } = internals.persisted;
+		expect(targetStates['tgt-1']?.files['a.md']?.reencrypt).toBe(true);
+		expect(targetStates['tgt-2']?.files['b.md']?.reencrypt).toBe(true);
+	});
+
+	it('takes back a waiting passphrase when the current one is entered again', async () => {
+		const secrets = new Map([['k1', 'old']]);
+		const { plugin } = makePlugin(withMappings(mapping()), secrets);
+		Object.assign(plugin, { syncQueue: new Promise(() => undefined), runningSyncs: 1 });
+		await plugin.saveMapping(mapping(), 'new');
+		await plugin.saveMapping(mapping(), 'old');
+		expect(Array.from(secrets.values()).filter(Boolean)).toEqual(['old']);
+	});
+
+	it('notices accounts that changed meanwhile, but not a different order of keys', async () => {
+		const account: ProviderAccount = {
+			id: 'acct-1', kind: 'github', label: 'GitHub', apiBaseUrl: 'https://api.github.com', secretKeyId: 't', allowInsecureLocalhost: false,
+		};
+		const base = withMappings(mapping());
+		const { plugin } = makePlugin({ ...base, settings: { ...base.settings, accounts: [{ ...account, label: 'Moved' }] } });
+		await expect(plugin.saveAccount({ ...account, label: 'Mine' }, '', account)).rejects.toThrow(en.accountChangedMeanwhile);
+		const reordered = Object.fromEntries(Object.entries(mapping()).reverse()) as unknown as FolderMapping;
+		await plugin.saveMapping({ ...mapping(), label: 'New' }, '', reordered);
+		expect(plugin.settings.mappings[0]?.label).toBe('New');
+	});
+
+	it('clears the status of a mapping that was paused or deleted', async () => {
+		const { plugin } = makePlugin(withMappings(mapping()));
+		const shown: string[] = [];
+		Object.assign(plugin, { updateStatusBar: (status: string) => shown.push(status), lastStatusState: 'error' });
+		(plugin as unknown as { targetProblems: Map<string, string> }).targetProblems.set('tgt-1', 'error');
+		await plugin.saveMapping({ ...mapping(), label: 'Still active' }, '');
+		await plugin.saveMapping({ ...mapping(), enabled: false }, '');
+		expect(shown).toEqual(['error', 'ready']);
+	});
+
+	it('does not reopen a dismissed dialog on scheduled syncs and answers a manual sync', async () => {
+		const { plugin } = makePlugin(withMappings(mapping()));
+		const notices: string[] = [];
+		let result: Record<string, unknown> = {
+			status: 'needs-conflict-resolution', conflicts: ['a.md'], conflictItems: [], secretFindings: [], message: '',
+		};
+		const open = vi.spyOn(Modal.prototype, 'open');
+		Object.assign(plugin, {
+			engine: { executeSync: () => Promise.resolve(result) },
+			notify: (_level: string, message: string) => notices.push(message),
+		});
+		(plugin.app as unknown as { workspace: { layoutReady: boolean } }).workspace.layoutReady = true;
+		const dialogs = (plugin as unknown as { activeTargetModals: Map<string, unknown> }).activeTargetModals;
+		const autoSync = async () => {
+			await plugin.syncMapping(mapping(), 'auto');
+			return open.mock.calls.length;
+		};
+		expect(await autoSync()).toBe(1);
+		expect(await autoSync()).toBe(1);
+		dialogs.clear();
+		expect(await autoSync()).toBe(1);
+		result = { ...result, conflicts: ['a.md', 'b.md'] };
+		expect(await autoSync()).toBe(2);
+		dialogs.clear();
+		result = { status: 'noop', conflicts: [], secretFindings: [], message: en.syncUpToDate };
+		expect(await autoSync()).toBe(2);
+		expect(notices).toEqual([]);
+		open.mockRestore();
+		await plugin.syncMapping(mapping(), 'manual');
+		expect(notices).toEqual([`Notes: ${en.syncUpToDate}`]);
 	});
 });

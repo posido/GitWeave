@@ -15,15 +15,26 @@ export function refocusIfFree(busy: boolean, button: HTMLButtonElement): void {
 	}
 }
 
-/** Rebuilds a dialog after its request ended and returns focus to the submit button, unless the user moved on. */
+/**
+ * Rebuilds a dialog after its request ended. The focused control and the text cursor stay where they were, and
+ * if that control is gone, the submit button gets the focus.
+ */
 export function rerenderAfterSubmit(container: HTMLElement, render: () => void): void {
-	const active = container.ownerDocument.activeElement;
-	const isFocusFree =
-		!active || active === container.ownerDocument.body || active.getAttribute('data-focus-key') === 'submit';
+	const { ownerDocument } = container;
+	const previous = ownerDocument.activeElement;
+	const cursor = isTextField(previous) ? { start: previous.selectionStart, end: previous.selectionEnd } : null;
 	render();
-	if (isFocusFree) {
+	const active = ownerDocument.activeElement;
+	if (!active || active === ownerDocument.body || !active.isConnected) {
 		restoreFocus(container, 'submit');
+	} else if (cursor && active !== previous && isTextField(active)) {
+		active.setSelectionRange(cursor.start, cursor.end);
 	}
+}
+
+function isTextField(element: Element | null): element is HTMLInputElement | HTMLTextAreaElement {
+	const tag = element?.tagName;
+	return tag === 'TEXTAREA' || (tag === 'INPUT' && element?.getAttribute('type') === 'text');
 }
 
 /** Focuses the enabled control with this `data-focus-key`. Returns whether there was one. */

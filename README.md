@@ -59,7 +59,8 @@ See [docs/FEATURES.md](docs/FEATURES.md) for the complete reference of every fea
 
 GitWeave follows Obsidian Developer Policies and Community Scorecard rules:
 
-- Network access: GitWeave calls Obsidian `requestUrl` only against the provider endpoints you configure (`https://api.github.com`, `https://gitlab.com/api/v4`, or your self-hosted Forgejo/Gitea/GitLab HTTPS API URL). It sends no telemetry, analytics, or third-party requests.
+- Account required: you need an account and an access token on GitHub, GitLab, or a Forgejo/Gitea server. GitWeave itself is free and has no accounts of its own.
+- Network access: GitWeave calls Obsidian `requestUrl` only against the API of the accounts you add, to read and write your repositories, issues, and shared notes. The preset addresses are `https://api.github.com`, `https://gitlab.com/api/v4`, and `https://codeberg.org/api/v1` for Forgejo/Gitea. For a self-hosted server, enter its HTTPS address. Plain HTTP works only for localhost, after you turn it on. GitWeave sends no telemetry, analytics, or third-party requests.
 - Credential storage: GitWeave stores personal access tokens and E2EE passphrases per device in the operating system keychain through Obsidian `SecretStorage` (`minAppVersion: 1.13.0`). It never writes secrets to `data.json` or vault files.
 - Device ID: GitWeave keeps a random ID in Obsidian's per-device app storage (`App.saveLocalStorage`) and in `data.json`, so devices that share plugin settings do not mix up their sync states. GitWeave never sends it to a host.
 - Vault access: GitWeave reads and writes files only through Obsidian `Vault` and `FileManager` APIs inside your mappings, `_gitweave-backups/`, and `_gitweave-changelogs/`. Sharing a note or creating an issue from it adds link metadata to that note's frontmatter. Expired backups and pulled deletions use `FileManager.trashFile()`.

@@ -475,6 +475,8 @@ export class ForgejoProvider implements GitForgeProvider {
 						type: 'blob',
 						...(item.mode ? { mode: item.mode } : {}),
 					});
+				} else if (item.type === 'commit') {
+					entries.push({ path: item.path, sha: item.sha ?? '', size: 0, type: 'commit', mode: '160000' });
 				}
 			}
 
@@ -1012,7 +1014,9 @@ export class ForgejoProvider implements GitForgeProvider {
 		});
 		const bytes = new Uint8Array(res.arrayBuffer);
 		const declaredLen = getHeaderCaseInsensitive(res.headers, 'content-length');
-		if (declaredLen !== null && /^\d+$/.test(declaredLen.trim())) {
+		// With a content encoding, the header counts the compressed bytes.
+		const encoding = getHeaderCaseInsensitive(res.headers, 'content-encoding')?.trim().toLowerCase() || 'identity';
+		if (declaredLen !== null && encoding === 'identity' && /^\d+$/.test(declaredLen.trim())) {
 			const expected = Number.parseInt(declaredLen.trim(), 10);
 			if (bytes.byteLength !== expected) {
 				throw new Error(

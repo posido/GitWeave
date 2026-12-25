@@ -1,5 +1,7 @@
 import { TFile, TFolder, normalizePath, type App } from 'obsidian';
 import { bytesToArrayBuffer, bytesToUtf8, gitBlobSha1Hex, tryDecodeStrictUtf8Text, utf8ToBytes } from '../util/encoding';
+import { translate, type TranslationKey } from '../i18n';
+import type { LocalePreference } from '../types';
 import { getParentDirectory, joinPosixPath, normalizePosixPath, stripPrefix } from '../util/paths';
 
 /**
@@ -91,13 +93,20 @@ function walkFolderFiles(folder: TFolder, out: VaultFileEntry[]): void {
 export class ObsidianVaultAdapter implements VaultStorageAdapter {
 	private readonly app: App;
 	private readonly onMutate?: <T>(paths: readonly string[], fn: () => Promise<T>) => Promise<T>;
+	private readonly getLocale: () => LocalePreference;
 
 	constructor(
 		app: App,
 		onMutate?: <T>(paths: readonly string[], fn: () => Promise<T>) => Promise<T>,
+		getLocale: () => LocalePreference = () => 'en',
 	) {
 		this.app = app;
 		this.onMutate = onMutate;
+		this.getLocale = getLocale;
+	}
+
+	private missingFileError(path: string): Error {
+		return new Error(translate(this.getLocale(), 'errVaultFileMissing', { path }));
 	}
 
 	private runMutation<T>(paths: readonly string[], fn: () => Promise<T>): Promise<T> {
@@ -156,7 +165,7 @@ export class ObsidianVaultAdapter implements VaultStorageAdapter {
 		const clean = normalizePath(normalizePosixPath(filePath));
 		const file = this.app.vault.getAbstractFileByPath(clean);
 		if (!(file instanceof TFile)) {
-			throw new Error(`Vault file not found: "${clean}".`);
+			throw this.missingFileError(clean);
 		}
 		const buffer = await this.app.vault.readBinary(file);
 		return new Uint8Array(buffer);
@@ -202,7 +211,7 @@ export class ObsidianVaultAdapter implements VaultStorageAdapter {
 		const clean = normalizePath(normalizePosixPath(filePath));
 		const existing = this.app.vault.getAbstractFileByPath(clean);
 		if (!(existing instanceof TFile)) {
-			throw new Error(`Vault file not found: "${clean}".`);
+			throw this.missingFileError(clean);
 		}
 		return this.runMutation([clean], () => this.app.vault.process(existing, fn));
 	}
@@ -213,7 +222,7 @@ export class ObsidianVaultAdapter implements VaultStorageAdapter {
 		await this.runMutation([cleanOld, cleanNew], async () => {
 			const file = this.app.vault.getAbstractFileByPath(cleanOld);
 			if (!(file instanceof TFile)) {
-				throw new Error(`Cannot rename missing file: "${cleanOld}".`);
+				throw this.missingFileError(cleanOld);
 			}
 			const parentDir = getParentDirectory(cleanNew);
 			if (parentDir) {
@@ -367,11 +376,18 @@ function buildRecoveredSiblingPath(destPath: string): string {
 	return `${dir}${stem}.recovered${ext}`;
 }
 
+/** Whether the backup holds files of the user. Without any, there is nothing to restore. */
+export function hasSnapshotFiles(vault: VaultStorageAdapter, snapshotDir: string): boolean {
+	const manifestPath = joinPosixPath(snapshotDir, SNAPSHOT_MANIFEST_NAME);
+	return vault.listFilesUnder(snapshotDir).some((entry) => entry.path !== manifestPath);
+}
+
 export async function restoreSnapshot(
 	vault: VaultStorageAdapter,
 	snapshotDir: string,
 	localFolder: string,
 	isDisposed?: () => boolean,
+	locale: LocalePreference = 'en',
 ): Promise<number> {
 	if (!vault.folderExists(snapshotDir)) {
 		return 0;
@@ -385,9 +401,8 @@ export async function restoreSnapshot(
 	const ensureMappedFolderPresent = (): void => {
 		ensureNotDisposed();
 		if (cleanLocalFolder && !vault.folderExists(cleanLocalFolder)) {
-			throw new Error(
-				`Mapped folder "${cleanLocalFolder}" no longer exists; aborted snapshot restore to avoid recreating an incomplete folder.`,
-			);
+			// Restoring anyway would create an incomplete folder.
+			throw new Error(translate(locale, 'recoveryFolderMissing', { folder: cleanLocalFolder }));
 		}
 	};
 	ensureMappedFolderPresent();
@@ -535,7 +550,9 @@ export async function appendIgnoreRule(
 	localFolder: string,
 	rawPattern: string,
 	isDisposed?: () => boolean,
+	locale: LocalePreference = 'en',
 ): Promise<{ filePath: string; added: boolean }> {
+	const t = (key: TranslationKey, vars?: Record<string, string>): string => translate(locale, key, vars);
 	const pattern = rawPattern.trim();
 	if (!pattern) {
 		throw new Error('Ignore pattern must not be empty.');
@@ -546,9 +563,7 @@ export async function appendIgnoreRule(
 	const cleanLocalFolder = normalizePosixPath(localFolder);
 	const ensureMappedFolderPresent = (): void => {
 		if (cleanLocalFolder && !vault.folderExists(cleanLocalFolder)) {
-			throw new Error(
-				`Mapped folder "${cleanLocalFolder}" does not exist. Restore it before updating ${IGNORE_FILE_NAME}.`,
-			);
+			throw new Error(t('recoveryFolderMissing', { folder: cleanLocalFolder }));
 		}
 	};
 	ensureMappedFolderPresent();
@@ -556,7 +571,7 @@ export async function appendIgnoreRule(
 	if (vault.fileExists(filePath)) {
 		const raw = tryDecodeStrictUtf8Text(await vault.readBinary(filePath));
 		if (raw === null) {
-			throw new Error(`Existing ${IGNORE_FILE_NAME} is not valid UTF-8 text; convert it to UTF-8 before appending rules.`);
+			throw new Error(t('abortIgnoreFile', { path: filePath }));
 		}
 		if (isDisposed?.()) {
 			throw new Error('GitWeave plugin instance was unloaded.');

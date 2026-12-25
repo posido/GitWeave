@@ -147,6 +147,37 @@ export function redactSecret(rawValue: string): string {
 	return `${head}***${tail}`;
 }
 
+/**
+ * Gives findings the line numbers of the note itself. The scanned text can lack private blocks and frontmatter,
+ * so its lines are looked up in the note one after another.
+ */
+export function withOriginalLines<T extends { line: number }>(
+	findings: readonly T[],
+	original: string,
+	scanned: string,
+): T[] {
+	if (findings.length === 0 || original === scanned) {
+		return [...findings];
+	}
+	const originalLines = original.split(/\r?\n/);
+	const lineNumbers: number[] = [];
+	let next = 0;
+	let changedLines = 0;
+	for (const line of scanned.split(/\r?\n/)) {
+		const found = originalLines.indexOf(line, next);
+		if (found === -1) {
+			// A line that was only partly removed or rewritten: count on from the last known one.
+			lineNumbers.push(Math.min(next + changedLines + 1, originalLines.length));
+			changedLines += 1;
+		} else {
+			lineNumbers.push(found + 1);
+			next = found + 1;
+			changedLines = 0;
+		}
+	}
+	return findings.map((finding) => ({ ...finding, line: lineNumbers[finding.line - 1] ?? finding.line }));
+}
+
 export function scanForSecrets(
 	path: string,
 	content: string,

@@ -237,6 +237,23 @@ export function getParentDirectory(filePath: string): string {
 	return index === -1 ? '' : clean.slice(0, index);
 }
 
+/** Files of one side that lie below a path which is a file on the other side. */
+export function findFolderClashes(
+	filePaths: readonly string[],
+	otherPaths: readonly string[],
+): Array<{ file: string; below: string }> {
+	const files = new Set(filePaths);
+	const clashes: Array<{ file: string; below: string }> = [];
+	for (const below of otherPaths) {
+		for (let parent = getParentDirectory(below); parent; parent = getParentDirectory(parent)) {
+			if (files.has(parent)) {
+				clashes.push({ file: parent, below });
+			}
+		}
+	}
+	return clashes;
+}
+
 function matchGlobSegment(seg: string, pat: string): boolean {
 	let sIdx = 0;
 	let pIdx = 0;
@@ -244,12 +261,13 @@ function matchGlobSegment(seg: string, pat: string): boolean {
 	let matchIdx = 0;
 
 	while (sIdx < seg.length) {
-		if (pIdx < pat.length && (pat[pIdx] === '?' || pat[pIdx] === seg[sIdx])) {
-			sIdx += 1;
-			pIdx += 1;
-		} else if (pIdx < pat.length && pat[pIdx] === '*') {
+		// The wildcard comes first, because a file name can contain a literal `*` too.
+		if (pIdx < pat.length && pat[pIdx] === '*') {
 			starIdx = pIdx;
 			matchIdx = sIdx;
+			pIdx += 1;
+		} else if (pIdx < pat.length && (pat[pIdx] === '?' || pat[pIdx] === seg[sIdx])) {
+			sIdx += 1;
 			pIdx += 1;
 		} else if (starIdx !== -1) {
 			pIdx = starIdx + 1;
@@ -335,7 +353,9 @@ export function isPathExcluded(
 		}
 		if (trimmed.startsWith('!')) {
 			const pattern = trimmed.slice(1).trim();
-			rules.push({ pattern, excludes: false, namesPath: pattern.replace(/\/+$/, '').includes('/') });
+			// `!**/*.md` and `!*/a.md` name no folder either, although they contain a slash.
+			const parts = normalizePosixPath(pattern).split('/');
+			rules.push({ pattern, excludes: false, namesPath: parts.length > 1 && !/[*?]/.test(parts[0] ?? '') });
 		} else {
 			// Unescape leading \# or \! literal filename prefixes per gitignore rules.
 			rules.push({ pattern: /^\\[#!]/.test(trimmed) ? trimmed.slice(1) : trimmed, excludes: true, namesPath: true });

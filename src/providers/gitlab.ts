@@ -107,6 +107,7 @@ interface GitLabIssueResponse {
 	updated_at?: string;
 	author?: { username?: string } | null;
 	labels?: string[];
+	confidential?: boolean;
 }
 
 interface GitLabCommitSignatureResponse {
@@ -462,6 +463,8 @@ export class GitLabProvider implements GitForgeProvider {
 						type: 'blob',
 						...(item.mode ? { mode: item.mode } : {}),
 					});
+				} else if (item.type === 'commit') {
+					entries.push({ path: item.path, sha: item.id ?? '', size: 0, type: 'commit', mode: '160000' });
 				}
 			}
 			const nextPage = resolveGitLabNextPage(
@@ -958,7 +961,9 @@ export class GitLabProvider implements GitForgeProvider {
 		});
 		const bytes = new Uint8Array(res.arrayBuffer);
 		const declaredLen = getHeaderCaseInsensitive(res.headers, 'content-length');
-		if (declaredLen !== null && /^\d+$/.test(declaredLen.trim())) {
+		// With a content encoding, the header counts the compressed bytes.
+		const encoding = getHeaderCaseInsensitive(res.headers, 'content-encoding')?.trim().toLowerCase() || 'identity';
+		if (declaredLen !== null && encoding === 'identity' && /^\d+$/.test(declaredLen.trim())) {
 			const expected = Number.parseInt(declaredLen.trim(), 10);
 			if (bytes.byteLength !== expected) {
 				throw new Error(
@@ -986,12 +991,16 @@ export class GitLabProvider implements GitForgeProvider {
 					title: params.description || fileName,
 					files: [fileAction],
 				},
+				allowStatuses: [404],
 			});
-			return {
-				id: String(updated.json.id),
-				url: updated.json.web_url,
-				updated: true,
-			};
+			// A snippet deleted on the host is created again below.
+			if (updated.status !== 404) {
+				return {
+					id: String(updated.json.id),
+					url: updated.json.web_url,
+					updated: true,
+				};
+			}
 		}
 
 		const created = await this.http.request<GitLabSnippetResponse>({
@@ -1020,7 +1029,8 @@ export class GitLabProvider implements GitForgeProvider {
 		const projectId = encodeProjectId(owner, repo);
 		const targetLimit = clampLimit(limit, 100, 50);
 		const fetchCount = targetLimit < 100 ? targetLimit + 1 : 100;
-		const queryParts = [`per_page=${fetchCount}`];
+		// Issue notes are synced to the repository, where everyone who can read it would see confidential issues.
+		const queryParts = [`per_page=${fetchCount}`, 'confidential=false'];
 		if (state !== 'all') {
 			queryParts.push(`state=${encodeURIComponent(state === 'open' ? 'opened' : 'closed')}`);
 		}
@@ -1048,7 +1058,7 @@ export class GitLabProvider implements GitForgeProvider {
 		limit = 50,
 	): Promise<RemoteIssue[]> {
 		const projectId = encodeProjectId(owner, repo);
-		const queryParts = [`per_page=${clampLimit(limit, 100, 50)}`];
+		const queryParts = [`per_page=${clampLimit(limit, 100, 50)}`, 'confidential=false'];
 		if (state !== 'all') {
 			queryParts.push(`state=${encodeURIComponent(state === 'open' ? 'opened' : 'closed')}`);
 		}
@@ -1085,7 +1095,7 @@ export class GitLabProvider implements GitForgeProvider {
 			headers: this.authHeaders,
 			allowStatuses: [404],
 		});
-		return res.status === 404 ? null : mapGitLabIssue(res.json);
+		return res.status === 404 || res.json.confidential ? null : mapGitLabIssue(res.json);
 	}
 
 	async updateIssueState(

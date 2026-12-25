@@ -1093,6 +1093,16 @@ function rewriteParagraphOutbound(
 	return out;
 }
 
+/** Position after the line with the closing `$$`, or -1 if there is none or text follows it. */
+function findDisplayMathEnd(body: string, from: number): number {
+	const close = body.indexOf('$$', from);
+	if (close === -1) {
+		return -1;
+	}
+	const nl = body.indexOf('\n', close);
+	return body.slice(close + 2, nl === -1 ? body.length : nl).trim() === '' ? (nl === -1 ? body.length : nl + 1) : -1;
+}
+
 function transformBodyOutsideFences(
 	body: string,
 	transformBlock: (text: string, start: number, end: number, firstLineOpenedQuote: boolean) => string,
@@ -1121,6 +1131,20 @@ function transformBodyOutsideFences(
 		) {
 			chunks.push(body.slice(i, nextPos));
 			i = nextPos;
+			continue;
+		}
+
+		// Blank lines end a paragraph, but not a formula that was opened by a line with only `$$`.
+		const mathEnd = line.trim() === '$$' ? findDisplayMathEnd(body, nextPos) : -1;
+		if (mathEnd !== -1) {
+			chunks.push(body.slice(i, mathEnd));
+			for (let pos = nextPos; pos < mathEnd; ) {
+				const mNl = body.indexOf('\n', pos);
+				const mEnd = mNl === -1 ? mathEnd : mNl;
+				stepCommonMarkLine(state, body.slice(pos, mEnd));
+				pos = mEnd + 1;
+			}
+			i = mathEnd;
 			continue;
 		}
 
@@ -1193,10 +1217,38 @@ export function transformMarkdownOutbound(
 
 /** Writes bare embeds of files in the asset folder with their full path, as the inbound transform does. */
 export function expandAssetEmbeds(markdown: string, options: MarkdownTransformOptions): string {
+	if (options.profile === 'none' || !options.noteRelativePath.toLowerCase().endsWith('.md')) {
+		return markdown;
+	}
 	const assetFolder = joinPosixPath(options.localFolder ?? '', options.assetRemoteDir);
-	return markdown.replace(/!\[\[([^\]\n|#/]+)(#[^\]\n|]*)?\]\]/g, (match, name: string, hash: string | undefined) =>
-		isAssetTarget(name) ? `![[${joinPosixPath(assetFolder, name.trim())}${hash ?? ''}]]` : match,
+	// Same scope as the inbound transform: frontmatter and code stay as they are.
+	return rewriteTextOutsideCode(markdown, options, (text) =>
+		text.replace(/!\[\[([^\]\n|#/]+)(#[^\]\n|]*)?\]\]/g, (match, name: string, hash: string | undefined) =>
+			isAssetTarget(name) ? `![[${joinPosixPath(assetFolder, name.trim())}${hash ?? ''}]]` : match,
+		),
 	);
+}
+
+/** Applies `rewrite` to the note's text, but not to its frontmatter, code or math. Keeps the line endings. */
+function rewriteTextOutsideCode(
+	content: string,
+	options: MarkdownTransformOptions,
+	rewrite: (text: string) => string,
+): string {
+	const { prefix, rawPrefix, body, normalizedFull, hasCrlf, hasBareLf, bodyHasCrlf, bodyHasBareLf } =
+		splitLeadingFrontmatter(content, options.bodyOnly === true);
+	const rewrittenBody = transformBodyOutsideFences(body, (text, start, end) =>
+		tokenizeParagraphOutsideInlineCode(text, start, end)
+			.map((tok) => (tok.kind === 'code' ? tok.text : rewrite(tok.text)))
+			.join(''),
+	);
+	const rewrittenLf = `${prefix}${rewrittenBody}`;
+	if (rewrittenLf === normalizedFull) {
+		return content;
+	}
+	// Preserve raw frontmatter verbatim on mixed-EOL inputs and keep pure CRLF bodies in CRLF.
+	const finalBody = bodyHasCrlf && !bodyHasBareLf ? rewrittenBody.replace(/\n/g, '\r\n') : rewrittenBody;
+	return hasCrlf && !hasBareLf ? rewrittenLf.replace(/\n/g, '\r\n') : `${rawPrefix}${finalBody}`;
 }
 
 /**
@@ -1214,8 +1266,6 @@ export function transformMarkdownInbound(
 		return content;
 	}
 
-	const { prefix, rawPrefix, body, normalizedFull, hasCrlf, hasBareLf, bodyHasCrlf, bodyHasBareLf } =
-		splitLeadingFrontmatter(content, options.bodyOnly === true);
 	const assetPrefix = `${normalizePosixPath(options.assetRemoteDir)}/`;
 	const noteDir = getParentDirectory(normalizePosixPath(options.noteRelativePath));
 	const baseParts = noteDir ? noteDir.split('/').filter(Boolean) : [];
@@ -1240,48 +1290,33 @@ export function transformMarkdownInbound(
 		return parts.length > 0 ? parts.join('/') : null;
 	};
 
-	const rewrittenBody = transformBodyOutsideFences(body, (text, start, end) =>
-		tokenizeParagraphOutsideInlineCode(text, start, end)
-			.map((tok) => {
-				if (tok.kind === 'code') {
-					return tok.text;
+	return rewriteTextOutsideCode(content, options, (text) =>
+		text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (full, _alt: string, href: string) => {
+			if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('data:')) {
+				return full;
+			}
+			const hashIdx = href.indexOf('#');
+			const rawUrlPath = hashIdx === -1 ? href : href.slice(0, hashIdx);
+			const rawHash = hashIdx === -1 ? '' : href.slice(hashIdx);
+			const decodedPath = safeDecodeUri(rawUrlPath);
+			const decodedHash = rawHash ? safeDecodeUri(rawHash) : '';
+			const resolvedRepoPath = resolveRelativeHrefToRepoPath(decodedPath);
+			if (resolvedRepoPath && resolvedRepoPath.startsWith(assetPrefix)) {
+				const assetName = resolvedRepoPath.slice(assetPrefix.length);
+				if (assetName && !assetName.includes('/') && isAssetTarget(assetName)) {
+					// The full path, because a bare name could mean another file, now or later.
+					const candidate = `![[${joinPosixPath(options.localFolder ?? '', resolvedRepoPath)}${decodedHash}]]`;
+					const roundtripped = rewritePlainOutboundChunk(candidate, options, {
+						links: 0,
+						embeds: 0,
+						assets: new Set<string>(),
+					});
+					if (roundtripped === full) {
+						return candidate;
+					}
 				}
-				return tok.text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (full, _alt: string, href: string) => {
-					if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('data:')) {
-						return full;
-					}
-					const hashIdx = href.indexOf('#');
-					const rawUrlPath = hashIdx === -1 ? href : href.slice(0, hashIdx);
-					const rawHash = hashIdx === -1 ? '' : href.slice(hashIdx);
-					const decodedPath = safeDecodeUri(rawUrlPath);
-					const decodedHash = rawHash ? safeDecodeUri(rawHash) : '';
-					const resolvedRepoPath = resolveRelativeHrefToRepoPath(decodedPath);
-					if (resolvedRepoPath && resolvedRepoPath.startsWith(assetPrefix)) {
-						const assetName = resolvedRepoPath.slice(assetPrefix.length);
-						if (assetName && !assetName.includes('/') && isAssetTarget(assetName)) {
-							// The full path, because a bare name could mean another file, now or later.
-							const candidate = `![[${joinPosixPath(options.localFolder ?? '', resolvedRepoPath)}${decodedHash}]]`;
-							const roundtripped = rewritePlainOutboundChunk(candidate, options, {
-								links: 0,
-								embeds: 0,
-								assets: new Set<string>(),
-							});
-							if (roundtripped === full) {
-								return candidate;
-							}
-						}
-					}
-					return full;
-				});
-			})
-			.join(''),
+			}
+			return full;
+		}),
 	);
-
-	const rewrittenLf = `${prefix}${rewrittenBody}`;
-	if (rewrittenLf === normalizedFull) {
-		return content;
-	}
-	// Preserve raw frontmatter verbatim on mixed-EOL inputs and keep pure CRLF bodies in CRLF.
-	const finalBody = bodyHasCrlf && !bodyHasBareLf ? rewrittenBody.replace(/\n/g, '\r\n') : rewrittenBody;
-	return hasCrlf && !hasBareLf ? rewrittenLf.replace(/\n/g, '\r\n') : `${rawPrefix}${finalBody}`;
 }

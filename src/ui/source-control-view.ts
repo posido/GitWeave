@@ -191,7 +191,13 @@ export class SourceControlView extends ItemView {
 			}
 			return { mapping: null, target: null };
 		}
-		const mapping = mappings.find((m) => m.id === this.selectedMappingId) ?? mappings[0] ?? null;
+		// A mapping can lose its targets, for example with its account. It must not hide the other mappings.
+		const selected = mappings.find((m) => m.id === this.selectedMappingId);
+		const mapping =
+			(selected && selected.targets.length > 0 ? selected : mappings.find((m) => m.targets.length > 0)) ??
+			selected ??
+			mappings[0] ??
+			null;
 		if (!mapping) {
 			if (prevMappingId || prevTargetId || this.selectedConfigSignature) {
 				this.selectedMappingId = '';

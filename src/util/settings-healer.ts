@@ -115,6 +115,22 @@ export function sanitizeSecretKeyId(rawId: string, fallback: string): string {
 	return cleaned || fallback;
 }
 
+/** Where a new passphrase waits until no sync is running that still encrypts with the old one. */
+export function waitingPassphraseId(secretKeyId: string): string {
+	return `${secretKeyId}-next`;
+}
+
+/** Whether two settings objects have the same content, no matter in which order their keys were written. */
+export function isSameSettings(a: unknown, b: unknown): boolean {
+	const serialize = (value: unknown): string =>
+		JSON.stringify(value, (_key, item: unknown) =>
+			item !== null && typeof item === 'object' && !Array.isArray(item)
+				? Object.fromEntries(Object.entries(item).sort(([x], [y]) => (x < y ? -1 : 1)))
+				: item,
+		) ?? '';
+	return serialize(a) === serialize(b);
+}
+
 export function getDefaultApiBaseUrl(kind: ProviderKind): string {
 	switch (kind) {
 		case 'github':

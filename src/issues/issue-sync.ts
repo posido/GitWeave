@@ -1,4 +1,5 @@
-import type { FolderMapping, MappingTarget } from '../types';
+import { translate, type TranslationKey } from '../i18n';
+import type { FolderMapping, LocalePreference, MappingTarget } from '../types';
 import type { GitForgeProvider, RemoteIssue } from '../providers/provider';
 import { createPreApplySnapshot, recordSnapshotWrittenFile, type VaultStorageAdapter } from '../sync/snapshots';
 import { bytesToHex, bytesToUtf8, gitBlobSha1Hex, tryDecodeStrictUtf8Text, utf8ToBytes } from '../util/encoding';
@@ -73,10 +74,8 @@ function encodeRepoSegment(raw: string, fallback: string): string {
 	if (encoded === '.' || encoded === '..') {
 		return encoded.replace(/\./g, '_x2ez');
 	}
-	if (encoded.endsWith('.')) {
-		return `${encoded.slice(0, -1)}_x2ez`;
-	}
-	return encoded || fallback;
+	// Obsidian does not show folders with a leading dot, and Windows drops a trailing one.
+	return encoded.replace(/^\./, '_x2ez').replace(/\.$/, '_x2ez') || fallback;
 }
 
 export function buildIssueRepoFolder(localFolder: string, owner: string, repo: string): string {
@@ -113,9 +112,9 @@ function buildManagedFrontmatterLines(
 	];
 }
 
-function buildManagedBodyBlock(issue: RemoteIssue): string {
+function buildManagedBodyBlock(issue: RemoteIssue, locale: LocalePreference): string {
 	const safeTitle = escapeInlineMarkdownText(issue.title);
-	const safeBody = sanitizeUntrustedRemoteMarkdown(issue.body.trim()) || '_No description provided._';
+	const safeBody = sanitizeUntrustedRemoteMarkdown(issue.body.trim()) || `_${translate(locale, 'issueNoDescription')}_`;
 	return [
 		ISSUE_START_MARKER,
 		`# #${issue.number}: ${safeTitle}`,
@@ -125,13 +124,17 @@ function buildManagedBodyBlock(issue: RemoteIssue): string {
 	].join('\n');
 }
 
-export function formatIssueNoteMarkdown(issue: RemoteIssue, targetLabel: string): string {
+export function formatIssueNoteMarkdown(
+	issue: RemoteIssue,
+	targetLabel: string,
+	locale: LocalePreference = 'en',
+): string {
 	const lines = [
 		'---',
 		...buildManagedFrontmatterLines(issue, targetLabel),
 		'---',
 		'',
-		buildManagedBodyBlock(issue),
+		buildManagedBodyBlock(issue, locale),
 		'',
 	];
 	return lines.join('\n');
@@ -146,6 +149,7 @@ export function mergeIssueNotePreservingUserContent(
 	issue: RemoteIssue,
 	targetLabel: string,
 	overrideLocalState?: 'open' | 'closed',
+	locale: LocalePreference = 'en',
 ): string {
 	const bom = existingMarkdown.startsWith('\uFEFF') ? '\uFEFF' : '';
 	const hasCrlf = existingMarkdown.includes('\r\n');
@@ -187,7 +191,7 @@ export function mergeIssueNotePreservingUserContent(
 		}
 	}
 
-	const managedBlock = buildManagedBodyBlock(issue);
+	const managedBlock = buildManagedBodyBlock(issue, locale);
 	const endIdx = body.indexOf(ISSUE_END_MARKER);
 	const startIdx = endIdx !== -1 ? body.lastIndexOf(ISSUE_START_MARKER, endIdx) : -1;
 
@@ -316,10 +320,13 @@ export async function syncRepositoryIssues(params: {
 	mapping: FolderMapping;
 	target: MappingTarget;
 	includeClosed?: boolean;
+	locale?: LocalePreference;
 	isDisposed?: () => boolean;
 	hasFolderMoved?: () => boolean;
 	now?: Date;
 }): Promise<IssueSyncSummary> {
+	const locale = params.locale ?? 'en';
+	const t = (key: TranslationKey, vars?: Record<string, string | number>): string => translate(locale, key, vars);
 	const ensureNotDisposed = (): void => {
 		if (params.isDisposed?.()) {
 			throw new Error('GitWeave issue sync aborted because the plugin instance was unloaded.');
@@ -333,20 +340,20 @@ export async function syncRepositoryIssues(params: {
 		!params.vault.folderExists(folderPath) ||
 		Boolean(cleanLocalFolder && !params.vault.folderExists(cleanLocalFolder));
 	if (params.hasFolderMoved?.()) {
-		throw new Error('Mapped folder changed before issue sync started; retry issue sync.');
+		throw new Error(t('issueFolderChanged'));
 	}
 	if (cleanLocalFolder && !params.vault.folderExists(cleanLocalFolder)) {
-		throw new Error(
-			`Mapped folder "${cleanLocalFolder}" does not exist. Restore it or run a sync before importing issues.`,
-		);
+		throw new Error(t('recoveryFolderMissing', { folder: cleanLocalFolder }));
 	}
 	await params.vault.ensureFolder(folderPath);
 	ensureNotDisposed();
 	if (params.hasFolderMoved?.()) {
-		throw new Error('Mapped folder changed while preparing the issue folder; retry issue sync.');
+		throw new Error(t('issueFolderChanged'));
 	}
 	const targetLabel = `${params.target.owner}/${params.target.repo}`;
 	const nowIso = (params.now ?? new Date()).toISOString();
+	const duplicateNotesError = (issueNumber: number, first: string, second: string): Error =>
+		new Error(t('issueDuplicateNotes', { number: issueNumber, repo: targetLabel, first, second }));
 
 	// Scan existing local issue notes strictly matching this repository's exact `issue_repo`
 	// and reserve every existing file path case-insensitively so new notes never collide on Windows/macOS.
@@ -374,9 +381,7 @@ export async function syncRepositoryIssues(params: {
 					existingByNumber.get(fallbackParsed.issueNumber)?.path ??
 					unreadableByNumber.get(fallbackParsed.issueNumber);
 				if (duplicatePath) {
-					throw new Error(
-						`Duplicate local notes found for issue #${fallbackParsed.issueNumber} in ${targetLabel}: "${duplicatePath}" and "${entry.path}". Remove or renumber one copy before syncing issues.`,
-					);
+					throw duplicateNotesError(fallbackParsed.issueNumber, duplicatePath, entry.path);
 				}
 				unreadableByNumber.set(fallbackParsed.issueNumber, entry.path);
 			}
@@ -387,9 +392,7 @@ export async function syncRepositoryIssues(params: {
 			const duplicatePath =
 				existingByNumber.get(parsed.issueNumber)?.path ?? unreadableByNumber.get(parsed.issueNumber);
 			if (duplicatePath) {
-				throw new Error(
-					`Duplicate local notes found for issue #${parsed.issueNumber} in ${targetLabel}: "${duplicatePath}" and "${entry.path}". Remove or renumber one copy before syncing issues.`,
-				);
+				throw duplicateNotesError(parsed.issueNumber, duplicatePath, entry.path);
 			}
 			existingByNumber.set(parsed.issueNumber, { path: entry.path, parsed, content: text });
 		}
@@ -419,14 +422,18 @@ export async function syncRepositoryIssues(params: {
 	const remoteIssues = [...issuePage.issues];
 	// Notes that are open on both sides but not in the list may belong to issues closed on the host.
 	const listedNumbers = new Set(remoteIssues.map((issue) => issue.number));
-	const unlistedOpenNotes = Array.from(existingByNumber.entries())
-		.filter(
-			([issueNumber, note]) =>
-				!listedNumbers.has(issueNumber) && note.parsed.state === 'open' && note.parsed.remoteState === 'open',
-		)
-		.slice(0, MAX_ISSUES_PER_SYNC);
+	const unlistedOpenNotes = Array.from(existingByNumber.entries()).filter(
+		([issueNumber, note]) =>
+			!listedNumbers.has(issueNumber) && note.parsed.state === 'open' && note.parsed.remoteState === 'open',
+	);
+	// Each sync checks a limited number of them and starts at another one, so every note gets its turn.
+	const firstChecked = Math.floor(Date.parse(nowIso) / 1000) % Math.max(1, unlistedOpenNotes.length);
+	const checkedNotes = [
+		...unlistedOpenNotes.slice(firstChecked),
+		...unlistedOpenNotes.slice(0, firstChecked),
+	].slice(0, MAX_ISSUES_PER_SYNC);
 	const missingIssuePaths: string[] = [];
-	for (const [issueNumber, note] of unlistedOpenNotes) {
+	for (const [issueNumber, note] of checkedNotes) {
 		const issue = await params.provider.getIssue(params.target.owner, params.target.repo, issueNumber);
 		ensureNotDisposed();
 		if (issue?.number === issueNumber) {
@@ -466,6 +473,9 @@ export async function syncRepositoryIssues(params: {
 	const remoteNumbers = new Set<number>();
 
 	for (const issue of remoteIssues) {
+		if (remoteNumbers.has(issue.number)) {
+			continue;
+		}
 		remoteNumbers.add(issue.number);
 		if (unreadableByNumber.has(issue.number)) {
 			// Skip updating or duplicating local issue notes saved in non-UTF-8 encoding.
@@ -515,11 +525,17 @@ export async function syncRepositoryIssues(params: {
 		if (!local) {
 			pendingWrites.push({
 				path: pickUniqueNewIssuePath(effectiveIssue),
-				content: formatIssueNoteMarkdown(effectiveIssue, targetLabel),
+				content: formatIssueNoteMarkdown(effectiveIssue, targetLabel, locale),
 				isNew: true,
 			});
 		} else {
-			const merged = mergeIssueNotePreservingUserContent(local.content, effectiveIssue, targetLabel);
+			const merged = mergeIssueNotePreservingUserContent(
+				local.content,
+				effectiveIssue,
+				targetLabel,
+				undefined,
+				locale,
+			);
 			if (merged !== local.content) {
 				pendingWrites.push({
 					path: local.path,
@@ -548,6 +564,13 @@ export async function syncRepositoryIssues(params: {
 				continue;
 			}
 			try {
+				// A host can forward the request for a moved issue, which would change an issue of another repository.
+				const current = await params.provider.getIssue(params.target.owner, params.target.repo, issueNumber);
+				ensureNotDisposed();
+				if (current?.number !== issueNumber) {
+					missingIssuePaths.push(local.path);
+					continue;
+				}
 				const updated = await params.provider.updateIssueState(
 					params.target.owner,
 					params.target.repo,
@@ -555,7 +578,13 @@ export async function syncRepositoryIssues(params: {
 					local.parsed.state,
 				);
 				ensureNotDisposed();
-				const merged = mergeIssueNotePreservingUserContent(local.content, updated, targetLabel);
+				const merged = mergeIssueNotePreservingUserContent(
+					local.content,
+					updated,
+					targetLabel,
+					undefined,
+					locale,
+				);
 				pendingWrites.push({
 					path: local.path,
 					content: merged,
@@ -680,6 +709,7 @@ export async function syncRepositoryIssues(params: {
 				write.issue,
 				targetLabel,
 				overrideLocalState,
+				locale,
 			);
 			return merged === freshText ? { next: freshText, status: 'unchanged' } : { next: merged, status: 'write' };
 		};

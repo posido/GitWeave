@@ -3,6 +3,7 @@ import type {
 	DryRunPlan,
 	FolderMapping,
 	GitWeavePersistedData,
+	LocalePreference,
 	MappingTarget,
 	OversizedFileEntry,
 	PlannedOperation,
@@ -12,12 +13,17 @@ import type {
 	TargetSyncState,
 	TrackedFileState,
 } from '../types';
-import { decryptWithPassphrase, encryptWithPassphrase, isEncryptedEnvelope } from '../crypto/e2ee';
+import {
+	decryptWithPassphrase,
+	encryptWithPassphrase,
+	ENVELOPE_OVERHEAD_BYTES,
+	isEncryptedEnvelope,
+} from '../crypto/e2ee';
 import { translate, type TranslationKey } from '../i18n';
 import { computeLineDiff, type LineDiffResult } from '../merge/diff';
 import { mergeThreeWay, type ConflictHunk } from '../merge/three-way';
 import { evaluatePrivacyGate } from '../privacy/frontmatter-gate';
-import { scanForSecrets } from '../privacy/secret-scanner';
+import { scanForSecrets, withOriginalLines } from '../privacy/secret-scanner';
 import type {
 	AtomicCommitFileChange,
 	FileCommitEntry,
@@ -36,10 +42,12 @@ import {
 	bytesToUtf8,
 	decodeFallbackSecretScanText,
 	gitBlobSha1Hex,
+	isLfsPointer,
 	tryDecodeStrictUtf8Text,
 	utf8ToBytes,
 } from '../util/encoding';
 import {
+	findFolderClashes,
 	findPathCollisions,
 	getParentDirectory,
 	isPathExcludedByLayers,
@@ -60,6 +68,7 @@ import {
 import {
 	appendIgnoreRule,
 	createPreApplySnapshot,
+	hasSnapshotFiles,
 	IGNORE_FILE_NAME,
 	pruneExpiredSnapshots,
 	recordSnapshotWrittenFiles,
@@ -100,6 +109,9 @@ export interface LocalPreparedFile {
 /** Marks draft entries whose upload was encrypted with a passphrase that is no longer used. */
 export const DRAFT_PASSPHRASE_CHANGED = 'passphrase-changed';
 
+/** Marks skipped remote files that are Git LFS pointers instead of the real content. */
+const LFS_HELD_PREFIX = 'lfs:';
+
 export const RECOVERY_ACTION_KEYS: Readonly<Record<JournalRecoveryAction['action'], TranslationKey>> = {
 	none: 'recoveryNone',
 	'discard-uncommitted': 'recoveryDiscarded',
@@ -134,6 +146,15 @@ export interface DryRunContext {
 	consumedDraftEntries?: Array<{ branch: string; path: string }>;
 	/** Commit to keep as the signature baseline when this sync did not check newer remote commits. */
 	unverifiedSinceCommitSha?: string | null;
+	/** The stored sync state as far as it still applies to the mapped folder. */
+	trackedState?: TargetSyncState;
+	/** Whether ignore rules keep this path out of the sync. */
+	isIgnored?: (relPath: string) => boolean;
+}
+
+/** Symbolic links and submodules: entries that only point to content stored elsewhere. */
+function isGitLinkMode(mode: string | undefined): boolean {
+	return mode === '120000' || mode === '160000';
 }
 
 /** A blob equal to its plaintext was uploaded before encryption was turned on. */
@@ -320,8 +341,10 @@ async function computeOutboundPayloadForLocal(
 		const transformed = transformMarkdownOutbound(gate.transformedContent, transform);
 		if (mapping.transformProfile !== 'none' && gate.allowed) {
 			const roundtripped = transformMarkdownInbound(transformed.content, transform);
+			// The round trip writes embeds with their full path. That is the same image, so nothing is lost.
 			hasLossyOutboundTransform =
-				roundtripped.replace(/\r\n/g, '\n') !== gate.transformedContent.replace(/\r\n/g, '\n');
+				roundtripped.replace(/\r\n/g, '\n') !==
+				expandAssetEmbeds(gate.transformedContent, transform).replace(/\r\n/g, '\n');
 		}
 		outboundBytes = transformed.content === textContent ? rawBytes : utf8ToBytes(transformed.content);
 	}
@@ -340,6 +363,8 @@ export class GitWeaveSyncEngine {
 	private readonly deps: SyncEngineDependencies;
 	/** Passphrase that opened a remote file, per target, so it is checked only once per session. */
 	private readonly provenPassphrases = new Map<string, string>();
+	/** IVs of encrypted uploads per target until they are committed, so a retry can continue where it stopped. */
+	private readonly uploadIvs = new Map<string, Map<string, Uint8Array>>();
 
 	constructor(deps: SyncEngineDependencies) {
 		this.deps = deps;
@@ -349,11 +374,15 @@ export class GitWeaveSyncEngine {
 		return this.deps.now ? this.deps.now() : new Date();
 	}
 
-	private t(key: TranslationKey, vars?: Record<string, string | number>): string {
-		return translate(this.deps.getPersistedData().settings.locale, key, vars);
+	private locale(): LocalePreference {
+		return this.deps.getPersistedData().settings.locale;
 	}
 
-	/** State of a target, without its file records if they describe a folder that is no longer mapped. */
+	private t(key: TranslationKey, vars?: Record<string, string | number>): string {
+		return translate(this.locale(), key, vars);
+	}
+
+	/** State of a target, without its file records if they were made under another folder name. */
 	private usableTargetState(
 		state: TargetSyncState | undefined,
 		mapping: FolderMapping,
@@ -494,8 +523,19 @@ export class GitWeaveSyncEngine {
 		return `${mapping.encryption.enabled ? 'plaintext' : 'encrypted'}:${blobSha}`;
 	}
 
-	private isHeldRemoteBlob(mapping: FolderMapping, bytes: Uint8Array): boolean {
-		return isEncryptedEnvelope(bytes) !== mapping.encryption.enabled;
+	/** Key under which a downloaded file is remembered as skipped, or `null` if it can be synced. */
+	private heldKeyForBlob(
+		mapping: FolderMapping,
+		bytes: Uint8Array,
+		blobSha: string,
+		tracked: TrackedFileState | undefined,
+	): string | null {
+		if (isLfsPointer(bytes)) {
+			return `${LFS_HELD_PREFIX}${blobSha}`;
+		}
+		return !tracked && isEncryptedEnvelope(bytes) !== mapping.encryption.enabled
+			? this.heldRemoteKey(mapping, blobSha)
+			: null;
 	}
 
 	/**
@@ -517,12 +557,24 @@ export class GitWeaveSyncEngine {
 		const bySize = [...remoteFiles].sort((a, b) => notesFirst(a) - notesFirst(b) || a.size - b.size);
 		/** Whether the passphrase opens one of the files. Throws if it opens none, `false` if none is encrypted. */
 		const opensOneOf = async (files: readonly PassphraseProbe[], maxFailures: number): Promise<boolean> => {
-			// Pulling mappings download these files anyway; a push-only mapping should not read a whole repository.
-			const candidates = mapping.direction === 'push-only' ? files.slice(0, 50) : files;
+			// Do not read a whole repository of unencrypted files just to find an encrypted one.
+			const candidates = files.slice(0, mapping.direction === 'push-only' ? 50 : 500);
 			let failures = 0;
 			let firstFailure: Error | undefined;
 			for (const file of candidates) {
-				const raw = await provider.readBlob(target.owner, target.repo, file.sha, file.fullRemotePath);
+				if (this.deps.isDisposed?.()) {
+					throw new Error('GitWeave sync aborted because the plugin instance was unloaded.');
+				}
+				let raw: Uint8Array;
+				try {
+					raw = await provider.readBlob(target.owner, target.repo, file.sha, file.fullRemotePath);
+				} catch (error) {
+					// Without an answer from the host, let the upload itself report the request limit.
+					if (error instanceof ForgeHttpError && error.isRateLimit) {
+						break;
+					}
+					throw error;
+				}
 				if (!isEncryptedEnvelope(raw)) {
 					continue;
 				}
@@ -570,6 +622,7 @@ export class GitWeaveSyncEngine {
 		relPath: string,
 		mapping: FolderMapping,
 		passphrase: string | null,
+		targetId: string,
 	): Promise<Uint8Array> {
 		if (!mapping.encryption.enabled) {
 			return bytes;
@@ -577,12 +630,15 @@ export class GitWeaveSyncEngine {
 		if (!passphrase) {
 			throw new Error(this.t('syncPassphraseMissing', { mapping: mapping.label }));
 		}
+		const ivStore = this.uploadIvs.get(targetId) ?? new Map<string, Uint8Array>();
+		this.uploadIvs.set(targetId, ivStore);
 		return encryptWithPassphrase(
 			bytes,
 			relPath,
 			passphrase,
 			mapping.encryption.saltBase64 || undefined,
 			mapping.encryption.kdfIterations,
+			ivStore,
 		);
 	}
 
@@ -668,9 +724,16 @@ export class GitWeaveSyncEngine {
 
 		const localFolderExists = this.deps.vault.folderExists(mapping.localFolder);
 		const syncedFolder = normalizePosixPath(storedState?.localFolder ?? mapping.localFolder);
+		const wasFolderRenamed = syncedFolder !== normalizePosixPath(mapping.localFolder);
+		const trackedInOldFolder = wasFolderRenamed ? Object.keys(storedState?.files ?? {}) : [];
 		if (
-			syncedFolder !== normalizePosixPath(mapping.localFolder) &&
-			(!localFolderExists || this.deps.vault.folderExists(syncedFolder))
+			wasFolderRenamed &&
+			(!localFolderExists ||
+				trackedInOldFolder.some(
+					(path) =>
+						this.deps.vault.fileExists(joinPosixPath(syncedFolder, path)) &&
+						!this.deps.vault.fileExists(joinPosixPath(mapping.localFolder, path)),
+				))
 		) {
 			// Another device renamed the folder and shared its settings, but the files have not moved here yet.
 			return makeAbortedContext(
@@ -692,6 +755,7 @@ export class GitWeaveSyncEngine {
 			localExcludes = parseIgnoreFile(decodedIgnore);
 		}
 		const maxBytes = settings.maxFileSizeMb * 1024 * 1024;
+		const maxRemoteBytes = maxBytes + (mapping.encryption.enabled ? ENVELOPE_OVERHEAD_BYTES : 0);
 
 		const localPrepared: Record<string, LocalPreparedFile> = {};
 		const localSnapshots: Record<string, LocalFileSnapshot> = {};
@@ -828,6 +892,14 @@ export class GitWeaveSyncEngine {
 				...(secretScanText !== undefined ? { secretScanText } : {}),
 				hasLossyOutboundTransform,
 			};
+		}
+		// Files that moved along with the renamed folder keep their records. A missing one may still be on its
+		// way, so it must not count as deleted.
+		for (const path of trackedInOldFolder) {
+			const record = storedState?.files[path];
+			if (record && localPrepared[path]?.outboundSha === record.localBlobSha) {
+				targetState.files[path] = record;
+			}
 		}
 
 		const remoteTree = await provider.getBranchHeadTree(target.owner, target.repo, target.branch);
@@ -1018,7 +1090,7 @@ export class GitWeaveSyncEngine {
 				continue;
 			}
 			// A symlink at or above the remote folder hides its real content: syncing would replace the link or empty the vault.
-			if (item.mode === '120000' && target.remotePath && stripPrefix(target.remotePath, item.path) !== null) {
+			if (isGitLinkMode(item.mode) && target.remotePath && stripPrefix(target.remotePath, item.path) !== null) {
 				return makeAbortedContext(
 					'REMOTE_PATH_IS_SYMLINK',
 					this.t('abortSymlinkedRoot', { folder: target.remotePath, target: targetLabel, link: item.path }),
@@ -1030,14 +1102,14 @@ export class GitWeaveSyncEngine {
 			if (!relPath || !isSafeRelativePath(relPath)) {
 				continue;
 			}
-			if (item.mode === '120000') {
+			if (isGitLinkMode(item.mode)) {
 				remoteSymlinkPaths.add(relPath);
 			}
 			if (withheldPaths.has(relPath)) {
 				continue;
 			}
-			// Withhold Git symlinks (mode 120000) so they are never pulled, deleted, or overwritten as regular files.
-			if (item.mode === '120000') {
+			// Withhold symlinks and submodules so they are never pulled, deleted, or overwritten as regular files.
+			if (isGitLinkMode(item.mode)) {
 				if (localPrepared[relPath]) {
 					reportWithheld(relPath, 'planBelowSymlink');
 				}
@@ -1063,7 +1135,12 @@ export class GitWeaveSyncEngine {
 				withholdLocal(relPath);
 				continue;
 			}
-			if (item.size > maxBytes && targetState.files[relPath]?.remoteBlobSha !== item.sha) {
+			if (targetState.heldRemoteFiles?.[relPath] === `${LFS_HELD_PREFIX}${item.sha}`) {
+				reportWithheld(relPath, 'planRemoteLfs', { remoteSha: item.sha });
+				withholdLocal(relPath);
+				continue;
+			}
+			if (mapping.direction !== 'push-only' && item.size > maxRemoteBytes && targetState.files[relPath]?.remoteBlobSha !== item.sha) {
 				reportWithheld(relPath, 'planRemoteTooLarge', { remoteSha: item.sha });
 				withholdLocal(relPath);
 				continue;
@@ -1131,6 +1208,45 @@ export class GitWeaveSyncEngine {
 				});
 			}
 			withholdLocal(path);
+		}
+
+		// A file on one side and a folder of that name on the other cannot both exist. Uploading the file would
+		// replace the whole folder on the host. It is fine if this sync removes one of them anyway.
+		const willBeTrashedHere = (path: string): boolean => {
+			const prepared = localPrepared[path];
+			return (
+				mapping.direction !== 'push-only' &&
+				prepared !== undefined &&
+				isUntouchedSinceSync(prepared, targetState.files[path])
+			);
+		};
+		const willBeDeletedOnHost = (path: string): boolean => {
+			const tracked = targetState.files[path];
+			return (
+				mapping.direction !== 'pull-only' &&
+				tracked !== undefined &&
+				(mapping.direction === 'push-only' || tracked.remoteBlobSha === remoteSnapshots[path]?.sha)
+			);
+		};
+		const withholdClash = (localPath: string, remotePath: string): void => {
+			reportWithheld(localPath, 'planFolderClash', { localSha: localSnapshots[localPath]?.sha });
+			withholdLocal(localPath);
+			reportWithheld(remotePath, 'planFolderClash', { remoteSha: remoteSnapshots[remotePath]?.sha });
+			withheldPaths.add(remotePath);
+			delete remoteSnapshots[remotePath];
+			delete remoteByRelativePath[remotePath];
+		};
+		const localFilePaths = Object.keys(localPrepared);
+		const remoteFilePaths = Object.keys(remoteSnapshots);
+		for (const { file, below } of findFolderClashes(localFilePaths, remoteFilePaths)) {
+			if (!willBeTrashedHere(file) && !willBeDeletedOnHost(below)) {
+				withholdClash(file, below);
+			}
+		}
+		for (const { file, below } of findFolderClashes(remoteFilePaths, localFilePaths)) {
+			if (!willBeDeletedOnHost(file) && !willBeTrashedHere(below)) {
+				withholdClash(below, file);
+			}
 		}
 
 		for (const [path, prepared] of Object.entries(localPrepared)) {
@@ -1283,9 +1399,29 @@ export class GitWeaveSyncEngine {
 					return [op];
 				})
 				: rawPlan.operations;
+		// A note excluded after its upload to a draft branch would still reach the base branch with the merge.
+		const landedDrafts = new Set(consumedDraftEntries.map((entry) => `${entry.branch}\n${entry.path}`));
+		const noteDraftCopy = (op: PlannedOperation): PlannedOperation => {
+			if (op.kind !== 'excluded-by-gate' || op.remoteSha !== undefined || !localPrepared[op.path]) {
+				return op;
+			}
+			for (const [branch, entries] of Object.entries(targetState.draftBranches ?? {})) {
+				const entry = entries[op.path];
+				if (entry && !entry.deleted && !landedDrafts.has(`${branch}\n${op.path}`)) {
+					const reason = (op.reason ?? this.t('planGateDefault')).replace(/\.$/, '');
+					return {
+						...op,
+						remoteSha: entry.remoteBlobSha,
+						baseSha: entry.remoteBlobSha,
+						reason: this.t('planDraftCopyRemains', { reason, branch }),
+					};
+				}
+			}
+			return op;
+		};
 		const plannedPaths = new Set(heldOperations.map((op) => op.path));
 		const guardedOperations = [
-			...heldOperations,
+			...heldOperations.map(noteDraftCopy),
 			...Array.from(withheldReports.values()).filter((op) => !plannedPaths.has(op.path)),
 		];
 		const plan: DryRunPlan = {
@@ -1367,6 +1503,10 @@ export class GitWeaveSyncEngine {
 			promotedBaselines,
 			consumedDraftEntries,
 			unverifiedSinceCommitSha,
+			...(storedState ? { trackedState: targetState } : {}),
+			isIgnored: (relPath) =>
+				isPathExcludedByLayers(relPath, settings.globalExcludes, localExcludes, cfgDir) ||
+				isPathExcludedByLayers(joinPosixPath(mapping.localFolder, relPath), settings.globalExcludes, [], cfgDir),
 		};
 	}
 
@@ -1374,7 +1514,7 @@ export class GitWeaveSyncEngine {
 		mapping: FolderMapping,
 		pattern: string,
 	): Promise<{ filePath: string; added: boolean }> {
-		return appendIgnoreRule(this.deps.vault, mapping.localFolder, pattern, this.deps.isDisposed);
+		return appendIgnoreRule(this.deps.vault, mapping.localFolder, pattern, this.deps.isDisposed, this.locale());
 	}
 
 	async previewOperationDiff(
@@ -1400,8 +1540,11 @@ export class GitWeaveSyncEngine {
 			if (!op.kind.startsWith('push-')) {
 				const syncedPath = op.kind === 'pull-rename' && op.previousPath ? op.previousPath : remoteRelPath;
 				const tracked = this.deps.getPersistedData().targetStates[target.id]?.files[syncedPath];
-				if (!tracked && this.isHeldRemoteBlob(mapping, rawRemote)) {
-					// The sync will skip this file and list it with the same reason.
+				// The sync will skip these files and list them with the same reason.
+				if (isLfsPointer(rawRemote)) {
+					throw new Error(this.t('planRemoteLfs'));
+				}
+				if (this.heldKeyForBlob(mapping, rawRemote, remoteInfo.sha, tracked) !== null) {
 					throw new Error(this.t(mapping.encryption.enabled ? 'planRemotePlaintext' : 'planRemoteEncrypted'));
 				}
 				decrypted = await this.openRemoteBlob(rawRemote, remoteRelPath, mapping, passphrase, tracked);
@@ -1464,6 +1607,8 @@ export class GitWeaveSyncEngine {
 		const runId = makeRunId();
 		let journal: ReturnType<typeof createJournalEntry> | null = null;
 		let localFolderSeen = false;
+		/** Records confirmed while preparing the upload. They are kept even if the sync fails later. */
+		const refreshedBaselines: Record<string, TrackedFileState> = {};
 
 		const ensureNotDisposed = (): void => {
 			if (this.deps.isDisposed?.()) {
@@ -1507,9 +1652,7 @@ export class GitWeaveSyncEngine {
 			const passphrase = await this.resolveE2eePassphrase(mapping);
 
 			// Read once, before the plan: if the user renames the folder meanwhile, this run still means the old one.
-			const storedState = this.deps.getPersistedData().targetStates[target.id];
-			const targetStateBefore = this.usableTargetState(storedState, mapping);
-			const localFolderAtStart = storedState?.localFolder;
+			const localFolderAtStart = this.deps.getPersistedData().targetStates[target.id]?.localFolder;
 
 			const ctx = await this.computeDryRun(mapping, target, {
 				stagedPaths: options.stagedPaths,
@@ -1519,7 +1662,7 @@ export class GitWeaveSyncEngine {
 				draftBranchName: options.draftBranchName,
 			});
 			localFolderSeen = Boolean(ctx.localFolderExistedAtPlan);
-			const { plan } = ctx;
+			const { plan, trackedState: targetStateBefore } = ctx;
 
 			if (plan.aborted) {
 				await this.appendLog('error', plan.aborted.message, mapping.id, target.id);
@@ -1598,13 +1741,26 @@ export class GitWeaveSyncEngine {
 			const plannedDeletes = plan.operations.filter(
 				(op) => op.kind === 'push-delete' && prevDraftFiles[op.path]?.deleted !== true,
 			).length;
+			// The same goes for a remote folder that somebody emptied or renamed. Notes that need a decision count
+			// too, because untouched ones follow the host without asking.
+			const plannedTrashes = plan.operations.filter(
+				(op) =>
+					op.kind === 'pull-delete' ||
+					(op.kind === 'conflict' &&
+						op.localSha !== undefined &&
+						op.remoteSha === undefined &&
+						options.resolvedConflicts?.[op.path] === undefined),
+			).length;
+			const wouldEmptyHost = plannedDeletes > 1 && Object.keys(ctx.localPrepared).length === 0;
+			const wouldEmptyVault = plannedTrashes > 1 && Object.keys(ctx.remoteByRelativePath).length === 0;
 			if (
-				plannedDeletes > 1 &&
-				Object.keys(ctx.localPrepared).length === 0 &&
+				(wouldEmptyHost || wouldEmptyVault) &&
 				!options.confirmedPlan &&
 				(options.stagedPaths === undefined || options.stagedPaths === null)
 			) {
-				const message = this.t('abortEmptyVault', { count: plannedDeletes, mapping: mapping.label });
+				const message = wouldEmptyHost
+					? this.t('abortEmptyVault', { count: plannedDeletes, mapping: mapping.label })
+					: this.t('abortEmptyRemote', { count: plannedTrashes, mapping: mapping.label });
 				await this.appendLog('error', message, mapping.id, target.id);
 				return {
 					mappingId: mapping.id,
@@ -1643,8 +1799,8 @@ export class GitWeaveSyncEngine {
 				}
 				const held: Record<string, string> = {};
 				for (const [path, key] of [...Object.entries(state.heldRemoteFiles ?? {}), ...heldRemoteFiles]) {
-					// Forget files that left the remote folder or are tracked by now.
-					if (!state.files[path]) {
+					// Forget files that are tracked by now. A tracked file can still turn into an LFS pointer.
+					if (!state.files[path] || key.startsWith(LFS_HELD_PREFIX)) {
 						held[path] = key;
 					}
 				}
@@ -1771,7 +1927,7 @@ export class GitWeaveSyncEngine {
 						}))
 						.filter((finding) => !options.approvedSecretFingerprints?.has(finding.fingerprint));
 					if (found.length > 0) {
-						postMergeSecretFindings.push(...found);
+						postMergeSecretFindings.push(...withOriginalLines(found, text, gate.transformedContent));
 						return { pushBytes: null, pushPlainSha: null };
 					}
 				}
@@ -1795,8 +1951,14 @@ export class GitWeaveSyncEngine {
 				let remoteBytes: Uint8Array | null = null;
 				if (remoteInfo) {
 					const rawRemote = await provider.readBlob(target.owner, target.repo, remoteInfo.sha, remoteInfo.fullRemotePath);
-					if (!targetStateBefore?.files[op.path] && this.isHeldRemoteBlob(mapping, rawRemote)) {
-						heldRemoteFiles.set(op.path, this.heldRemoteKey(mapping, remoteInfo.sha));
+					const heldKey = this.heldKeyForBlob(
+						mapping,
+						rawRemote,
+						remoteInfo.sha,
+						targetStateBefore?.files[op.path],
+					);
+					if (heldKey !== null) {
+						heldRemoteFiles.set(op.path, heldKey);
 						continue;
 					}
 					remoteBytes = await this.openRemoteBlob(rawRemote, op.path, mapping, passphrase, trackedBefore(op.path));
@@ -1979,13 +2141,25 @@ export class GitWeaveSyncEngine {
 						? text
 						: transformMarkdownInbound(text, this.transformOptions(mapping, op.path, ctx.publishedPaths));
 				if (!isBinary && baseBlobSha) {
+					let rawBase: Uint8Array | null = null;
 					try {
-						const rawBase = await provider.readBlob(
+						rawBase = await provider.readBlob(
 							target.owner,
 							target.repo,
 							baseBlobSha,
 							joinPosixPath(target.remotePath, op.path),
 						);
+					} catch (error) {
+						// Only a version the host no longer has is really gone. Anything else may work on a retry,
+						// which is better than asking the user about a note that would merge cleanly.
+						if (!(error instanceof ForgeHttpError) || error.status !== 404) {
+							throw error;
+						}
+					}
+					try {
+						if (rawBase === null) {
+							throw new Error('The last synced version is no longer on the host.');
+						}
 						const decBase = await this.openRemoteBlob(rawBase, op.path, mapping, passphrase, trackedBase);
 						const decodedBase = tryDecodeStrictUtf8Text(decBase);
 						if (decodedBase === null) {
@@ -2008,7 +2182,6 @@ export class GitWeaveSyncEngine {
 				}
 
 				if (
-					op.kind === 'conflict' &&
 					!isBinary &&
 					!baseUnavailable &&
 					baseBlobSha &&
@@ -2149,6 +2322,7 @@ export class GitWeaveSyncEngine {
 				existingTargetModes.set(entry.path, entry.mode === '100755' ? '100755' : '100644');
 			}
 
+			let hasRefreshedBaselines = false;
 			let draftBranchCommitSha: string | null = null;
 			const draftFiles: PassphraseProbe[] = [];
 			if (isPrMode) {
@@ -2163,7 +2337,7 @@ export class GitWeaveSyncEngine {
 						existingTargetEntries.set(entry.path, entry.sha);
 						existingTargetModes.set(entry.path, entry.mode === '100755' ? '100755' : '100644');
 						const path = stripPrefix(entry.path, target.remotePath);
-						if (path && entry.mode !== '120000') {
+						if (path && !isGitLinkMode(entry.mode)) {
 							draftFiles.push({ path, sha: entry.sha, size: entry.size, fullRemotePath: entry.path });
 						}
 					}
@@ -2211,6 +2385,18 @@ export class GitWeaveSyncEngine {
 				nowIso,
 			);
 			const pushedRemoteShas = new Map<string, { plainSha: string; remoteBlobSha: string; rawKey: string }>();
+			const trackUpload = (
+				path: string,
+				uploaded: { plainSha: string; remoteBlobSha: string; rawKey: string },
+			): TrackedFileState => ({
+				path,
+				localBlobSha: uploaded.plainSha,
+				remoteBlobSha: uploaded.remoteBlobSha,
+				baseBlobSha: uploaded.remoteBlobSha,
+				lastSyncedAt: this.now().toISOString(),
+				encrypted: mapping.encryption.enabled,
+				localRawKey: uploaded.rawKey,
+			});
 			const pushedDeletedRemoteShas = new Map<string, string>();
 			const activeDraftPaths = new Set<string>();
 			const prunedDraftPaths = new Set<string>();
@@ -2236,6 +2422,52 @@ export class GitWeaveSyncEngine {
 						recorded.remoteBlobSha === remoteExistingSha &&
 						(recorded.remoteBlobSha !== recorded.localPlainSha) === mapping.encryption.enabled,
 				);
+			};
+
+			/**
+			 * Another device with the same push-only mapping may have uploaded this very content. Encrypted files
+			 * differ on every upload, so only the decrypted content shows that nothing has to be sent.
+			 */
+			const isAlreadyOnHost = async (op: PlannedOperation, local: LocalPreparedFile): Promise<boolean> => {
+				const remoteInfo = ctx.remoteByRelativePath[op.path];
+				if (
+					isPrMode ||
+					mapping.direction !== 'push-only' ||
+					!mapping.encryption.enabled ||
+					!remoteInfo ||
+					trackedBefore(op.path)?.remoteBlobSha === remoteInfo.sha
+				) {
+					return false;
+				}
+				const raw = await provider.readBlob(target.owner, target.repo, remoteInfo.sha, remoteInfo.fullRemotePath);
+				if (!isEncryptedEnvelope(raw)) {
+					return false;
+				}
+				let plain: Uint8Array;
+				try {
+					plain = await this.decryptRemoteBlobStrict(raw, op.path, mapping, passphrase);
+				} catch {
+					// Encrypted with another passphrase: the check before the upload reports that.
+					return false;
+				}
+				passphraseProven = true;
+				if ((await gitBlobSha1Hex(plain)) !== local.outboundSha) {
+					return false;
+				}
+				const record: TrackedFileState = {
+					path: op.path,
+					localBlobSha: local.outboundSha,
+					remoteBlobSha: remoteInfo.sha,
+					baseBlobSha: remoteInfo.sha,
+					lastSyncedAt: this.now().toISOString(),
+					encrypted: true,
+					localRawKey: local.rawKey,
+				};
+				nextTrackedFiles[op.path] = record;
+				refreshedBaselines[op.path] = record;
+				baselineReplacedPaths.add(op.path);
+				hasRefreshedBaselines = true;
+				return true;
 			};
 
 			// Changes the draft branch seems to contain already although GitWeave has no record of pushing them.
@@ -2277,7 +2509,16 @@ export class GitWeaveSyncEngine {
 							}
 							continue;
 						}
-						const payload = await this.encryptOutboundIfEnabled(local.outboundBytes, op.path, mapping, passphrase);
+						if (await isAlreadyOnHost(op, local)) {
+							continue;
+						}
+						const payload = await this.encryptOutboundIfEnabled(
+							local.outboundBytes,
+							op.path,
+							mapping,
+							passphrase,
+							target.id,
+						);
 						const remoteBlobSha = await gitBlobSha1Hex(payload);
 						commitChanges.push({
 							operation: remoteExistingSha ? 'update' : 'create',
@@ -2328,7 +2569,13 @@ export class GitWeaveSyncEngine {
 								continue;
 							}
 						}
-						const payload = await this.encryptOutboundIfEnabled(local.outboundBytes, op.path, mapping, passphrase);
+						const payload = await this.encryptOutboundIfEnabled(
+							local.outboundBytes,
+							op.path,
+							mapping,
+							passphrase,
+							target.id,
+						);
 						const remoteBlobSha = await gitBlobSha1Hex(payload);
 						if (prevSha && !splitRename) {
 							commitChanges.push({
@@ -2419,7 +2666,13 @@ export class GitWeaveSyncEngine {
 								});
 								continue;
 							}
-							const payload = await this.encryptOutboundIfEnabled(resolution.pushBytes, op.path, mapping, passphrase);
+							const payload = await this.encryptOutboundIfEnabled(
+								resolution.pushBytes,
+								op.path,
+								mapping,
+								passphrase,
+								target.id,
+							);
 							const remoteBlobSha = await gitBlobSha1Hex(payload);
 							commitChanges.push({
 								operation: remoteExistingSha ? 'update' : 'create',
@@ -2545,7 +2798,6 @@ export class GitWeaveSyncEngine {
 			}
 
 			// Apply local vault mutations list prepared before remote commit check so PR-mode noops exit cleanly.
-			let trackedFilesChangedWithoutDiskWrite = false;
 			const localMutationOps: PlannedOperation[] = [];
 			for (const op of actionable) {
 				if (resolvedActions.has(op.path)) {
@@ -2558,7 +2810,7 @@ export class GitWeaveSyncEngine {
 						} else if (!isPrMode && nextTrackedFiles[op.path]) {
 							delete nextTrackedFiles[op.path];
 							baselineReplacedPaths.add(op.path);
-							trackedFilesChangedWithoutDiskWrite = true;
+							hasRefreshedBaselines = true;
 						}
 						continue;
 					}
@@ -2593,11 +2845,11 @@ export class GitWeaveSyncEngine {
 										encrypted: mapping.encryption.enabled && !plaintextRemotePaths.has(op.path),
 										localRawKey: prepared.rawKey,
 									};
-									trackedFilesChangedWithoutDiskWrite = true;
+									hasRefreshedBaselines = true;
 								}
 							} else if (mapping.direction === 'pull-only' && nextTrackedFiles[op.path]) {
 								delete nextTrackedFiles[op.path];
-								trackedFilesChangedWithoutDiskWrite = true;
+								hasRefreshedBaselines = true;
 							}
 						}
 						continue;
@@ -2746,46 +2998,12 @@ export class GitWeaveSyncEngine {
 					return applySyncMarkers(nextState);
 				};
 
-				const earlyCommitSha = isPrMode
-					? (targetStateBefore?.lastCommitSha ?? ctx.remoteTree.commitSha ?? null)
-					: (ctx.remoteTree.commitSha ?? targetStateBefore?.lastCommitSha ?? null);
+				const earlyCommitSha = ctx.remoteTree.commitSha ?? targetStateBefore?.lastCommitSha ?? null;
 
-				if (trackedFilesChangedWithoutDiskWrite) {
-					await this.deps.savePersistedData({
-						...latest,
-						activeJournal: null,
-						targetStates: {
-							...latest.targetStates,
-							[target.id]: buildEarlyTargetState(earlyCommitSha),
-						},
-					});
-					const summaryMsg = withHeldNotice(
-						this.t('syncDone', {
-							repo: `${target.owner}/${target.repo}`,
-							pushed: 0,
-							pulled: 0,
-							merged: resolvedActions.size,
-						}),
-					);
-					await this.appendLog('info', summaryMsg, mapping.id, target.id);
-					return {
-						mappingId: mapping.id,
-						targetId: target.id,
-						status: 'synced',
-						commitSha: ctx.remoteTree.commitSha,
-						pullRequest: null,
-						appliedPushes: 0,
-						appliedPulls: 0,
-						mergedFiles: resolvedActions.size,
-						conflicts: [],
-						secretFindings: [],
-						snapshotDir: null,
-						message: summaryMsg,
-					};
-				}
 				if (
 					hasPromotedBaselines ||
 					unchangedRefreshed ||
+					hasRefreshedBaselines ||
 					draftMetaChangedEarly ||
 					stalePendingPrCleared ||
 					heldRemoteFiles.size > 0 ||
@@ -2834,8 +3052,20 @@ export class GitWeaveSyncEngine {
 				!passphraseProven &&
 				commitChanges.some((change) => change.content !== undefined)
 			) {
-				// Files on an open draft branch count too: they will end up in the repository.
-				const baseShas = new Set(Object.values(ctx.remoteByRelativePath).map((info) => info.sha));
+				const syncedFiles = { ...(targetStateBefore?.files ?? {}), ...promotedBaselines };
+				// Files that another device put on an open draft branch count too: they will end up in the repository.
+				// Older versions of tracked files say nothing, they may still use the previous passphrase.
+				const baseShas = new Set(ctx.remoteTree.entries.map((entry) => entry.sha));
+				const isPassphraseChanging = Object.values(syncedFiles).some((file) => file.reencrypt);
+				const draftProbes = isPassphraseChanging
+					? []
+					: draftFiles.filter(
+							(file) =>
+								!baseShas.has(file.sha) &&
+								!prevDraftFiles[file.path] &&
+								!syncedFiles[file.path] &&
+								!ctx.isIgnored?.(file.path),
+						);
 				await this.assertPassphraseMatchesRemote(
 					provider,
 					mapping,
@@ -2843,9 +3073,9 @@ export class GitWeaveSyncEngine {
 					passphrase,
 					[
 						...Object.entries(ctx.remoteByRelativePath).map(([path, info]) => ({ path, ...info })),
-						...draftFiles.filter((file) => !baseShas.has(file.sha) && !prevDraftFiles[file.path]),
+						...draftProbes,
 					],
-					{ ...(targetStateBefore?.files ?? {}), ...promotedBaselines },
+					syncedFiles,
 				);
 			}
 
@@ -2866,13 +3096,6 @@ export class GitWeaveSyncEngine {
 				if (isMappingRemoved()) {
 					throw new Error(this.t('syncMappingRemoved', { mapping: mapping.label }));
 				}
-				if (provider.kind === 'forgejo') {
-					for (const change of commitChanges) {
-						if (change.operation === 'create' && change.mode === '100755') {
-							await this.appendLog('warn', this.t('logExecutableLost', { path: change.path }), mapping.id, target.id);
-						}
-					}
-				}
 				const commitRes = await provider.commitAtomicBatch({
 					owner: target.owner,
 					repo: target.repo,
@@ -2886,6 +3109,7 @@ export class GitWeaveSyncEngine {
 				});
 
 				newCommitSha = commitRes.commitSha;
+				this.uploadIvs.delete(target.id);
 				journal = transitionJournal(journal, 'committing_remote', {
 					nowIso: this.now().toISOString(),
 					newCommitSha,
@@ -2905,12 +3129,31 @@ export class GitWeaveSyncEngine {
 				const prePrPending = isPrMode
 					? Array.from(new Set([...(existingTargetForOwn.pendingPrBranches ?? []), targetBranch])).slice(-50)
 					: existingTargetForOwn.pendingPrBranches;
+				// If a download fails after this commit, the next sync must still know what was uploaded. Merged notes
+				// are left out: their local file is not written yet.
+				const uploadedFiles: Record<string, TrackedFileState> = {
+					...existingTargetForOwn.files,
+					...promotedBaselines,
+					...refreshedBaselines,
+				};
+				if (!isPrMode) {
+					for (const op of actionable) {
+						if (op.kind === 'push-delete') {
+							delete uploadedFiles[op.path];
+						} else if (op.kind === 'push-create' || op.kind === 'push-update' || op.kind === 'push-rename') {
+							const uploaded = pushedRemoteShas.get(op.path);
+							if (op.previousPath) {
+								delete uploadedFiles[op.previousPath];
+							}
+							if (uploaded) {
+								uploadedFiles[op.path] = trackUpload(op.path, uploaded);
+							}
+						}
+					}
+				}
 				const nextTargetForOwn: TargetSyncState = {
 					...existingTargetForOwn,
-					files: {
-						...existingTargetForOwn.files,
-						...promotedBaselines,
-					},
+					files: uploadedFiles,
 					ownCommitShas: persistedOwnShas,
 				};
 				if (Object.keys(prePrDrafts).length > 0) {
@@ -2931,6 +3174,13 @@ export class GitWeaveSyncEngine {
 						[target.id]: nextTargetForOwn,
 					},
 				});
+				if (provider.kind === 'forgejo') {
+					for (const change of commitChanges) {
+						if (change.operation === 'create' && change.mode === '100755') {
+							await this.appendLog('warn', this.t('logExecutableLost', { path: change.path }), mapping.id, target.id);
+						}
+					}
+				}
 			}
 
 			if (isPrMode && (commitChanges.length > 0 || shouldRetryPendingPr)) {
@@ -2997,24 +3247,33 @@ export class GitWeaveSyncEngine {
 				});
 				await saveJournal();
 
-				const pendingWrittenHashes: Record<string, string> = {};
-				let pendingWrittenCount = 0;
-				const flushWrittenHashes = async (): Promise<void> => {
-					if (!snapshotDir || pendingWrittenCount === 0) {
-						return;
+				// Recorded before each write. A crash in between must not make our own text look like an edit of the
+				// user, which the recovery would keep as an extra `.recovered` file.
+				const recordHashes = async (hashes: Record<string, string>): Promise<void> => {
+					if (snapshotDir) {
+						await recordSnapshotWrittenFiles(this.deps.vault, snapshotDir, hashes, this.deps.isDisposed);
 					}
-					const batch = { ...pendingWrittenHashes };
-					for (const key of Object.keys(pendingWrittenHashes)) {
-						delete pendingWrittenHashes[key];
-					}
-					pendingWrittenCount = 0;
-					await recordSnapshotWrittenFiles(this.deps.vault, snapshotDir, batch, this.deps.isDisposed);
 				};
-				const queueWrittenHash = async (relPath: string, writtenSha: string): Promise<void> => {
-					pendingWrittenHashes[relPath] = writtenSha;
-					pendingWrittenCount += 1;
-					if (pendingWrittenCount >= 25) {
-						await flushWrittenHashes();
+				const knownHashes: Record<string, string> = {};
+				for (const op of localMutationOps) {
+					const resolution = resolvedActions.get(op.path);
+					const moved =
+						op.kind === 'pull-rename' && op.previousPath ? ctx.localPrepared[op.previousPath] : undefined;
+					if (resolution?.kind === 'write-bytes') {
+						knownHashes[op.path] = await gitBlobSha1Hex(resolution.localBytes);
+					} else if (moved) {
+						knownHashes[op.path] = moved.rawSha;
+					}
+				}
+				await recordHashes(knownHashes);
+
+				/** Moving the last file out of a folder leaves the folder, which would block a file of that name. */
+				const trashEmptyFolder = async (vaultPath: string): Promise<void> => {
+					if (
+						this.deps.vault.folderExists(vaultPath) &&
+						this.deps.vault.listFilesUnder(vaultPath).length === 0
+					) {
+						await this.deps.vault.trashFile(vaultPath);
 					}
 				};
 
@@ -3036,7 +3295,6 @@ export class GitWeaveSyncEngine {
 					return null;
 				};
 
-				try {
 				for (const op of localMutationOps) {
 					ensureNotDisposed();
 					if (hasMappedFolderMovedOrVanished() || isMappingRemoved()) {
@@ -3076,7 +3334,6 @@ export class GitWeaveSyncEngine {
 							await this.deps.vault.writeBinary(destVaultPath, resolution.localBytes);
 							localFolderSeen = true;
 							const writtenSha = await gitBlobSha1Hex(resolution.localBytes);
-							await queueWrittenHash(op.path, writtenSha);
 							if (resolution.pushBytes === null) {
 								if (ctx.remoteByRelativePath[op.path]) {
 									const remoteSha = ctx.remoteByRelativePath[op.path]?.sha ?? '';
@@ -3158,6 +3415,7 @@ export class GitWeaveSyncEngine {
 						}
 						if (this.deps.vault.fileExists(prevVaultPath)) {
 							ensureNotDisposed();
+							await trashEmptyFolder(destVaultPath);
 							await this.deps.vault.renameFile(prevVaultPath, destVaultPath);
 							localFolderSeen = true;
 						} else {
@@ -3165,7 +3423,6 @@ export class GitWeaveSyncEngine {
 							if (!remoteInfo) {
 								continue;
 							}
-							await flushWrittenHashes();
 							const rawBytes = await downloadOrDefer(op.path, remoteInfo);
 							if (rawBytes === null) {
 								continue;
@@ -3201,6 +3458,8 @@ export class GitWeaveSyncEngine {
 								continue;
 							}
 							ensureNotDisposed();
+							await recordHashes({ [op.path]: await gitBlobSha1Hex(bytes) });
+							await trashEmptyFolder(destVaultPath);
 							await this.deps.vault.writeBinary(destVaultPath, bytes);
 							localFolderSeen = true;
 						}
@@ -3208,7 +3467,10 @@ export class GitWeaveSyncEngine {
 						const remoteSha = ctx.remoteByRelativePath[op.path]?.sha ?? '';
 						const localAfterBytes = await this.deps.vault.readBinary(destVaultPath);
 						const writtenSha = await gitBlobSha1Hex(localAfterBytes);
-						await queueWrittenHash(op.path, writtenSha);
+						if (writtenSha !== knownHashes[op.path]) {
+							// Obsidian updated links in the note while renaming it.
+							await recordHashes({ [op.path]: writtenSha });
+						}
 						const { outboundSha } = await computeOutboundPayloadForLocal(
 							op.path,
 							localAfterBytes,
@@ -3241,13 +3503,18 @@ export class GitWeaveSyncEngine {
 
 					const remoteInfo = ctx.remoteByRelativePath[op.path];
 					if (!remoteInfo) continue;
-					await flushWrittenHashes();
 					const rawBytes = await downloadOrDefer(op.path, remoteInfo);
 					if (rawBytes === null) {
 						continue;
 					}
-					if (!targetStateBefore?.files[op.path] && this.isHeldRemoteBlob(mapping, rawBytes)) {
-						heldRemoteFiles.set(op.path, this.heldRemoteKey(mapping, remoteInfo.sha));
+					const heldKey = this.heldKeyForBlob(
+						mapping,
+						rawBytes,
+						remoteInfo.sha,
+						targetStateBefore?.files[op.path],
+					);
+					if (heldKey !== null) {
+						heldRemoteFiles.set(op.path, heldKey);
 						continue;
 					}
 					let bytes = await this.openRemoteBlob(rawBytes, op.path, mapping, passphrase, trackedBefore(op.path));
@@ -3276,10 +3543,11 @@ export class GitWeaveSyncEngine {
 						continue;
 					}
 					ensureNotDisposed();
+					const writtenSha = await gitBlobSha1Hex(bytes);
+					await recordHashes({ [op.path]: writtenSha });
+					await trashEmptyFolder(destVaultPath);
 					await this.deps.vault.writeBinary(destVaultPath, bytes);
 					localFolderSeen = true;
-					const writtenSha = await gitBlobSha1Hex(bytes);
-					await queueWrittenHash(op.path, writtenSha);
 					const { outboundSha } = await computeOutboundPayloadForLocal(
 						op.path,
 						bytes,
@@ -3296,11 +3564,6 @@ export class GitWeaveSyncEngine {
 						localRawKey: `${writtenSha}:${ctx.renderKey}`,
 					};
 					appliedPulls += 1;
-				}
-				} finally {
-					if (!this.deps.isDisposed?.()) {
-						await flushWrittenHashes();
-					}
 				}
 			}
 
@@ -3327,15 +3590,7 @@ export class GitWeaveSyncEngine {
 					if (skippedMidSyncSet.has(relPath)) {
 						continue;
 					}
-					nextTrackedFiles[relPath] = {
-						path: relPath,
-						localBlobSha: shas.plainSha,
-						remoteBlobSha: shas.remoteBlobSha,
-						baseBlobSha: shas.remoteBlobSha,
-						lastSyncedAt: this.now().toISOString(),
-						encrypted: mapping.encryption.enabled,
-						localRawKey: shas.rawKey,
-					};
+					nextTrackedFiles[relPath] = trackUpload(relPath, shas);
 				}
 			}
 			const nextDraftBranches = buildUpdatedDraftBranches(
@@ -3404,12 +3659,17 @@ export class GitWeaveSyncEngine {
 				}
 			}
 
+			const writtenPaths = new Set(localMutationOps.map((op) => op.path));
+			const mergedFiles = Array.from(resolvedActions).filter(
+				([path, resolution]) =>
+					writtenPaths.has(path) || (resolution.kind === 'write-bytes' && resolution.pushBytes !== null),
+			).length;
 			const doneMsg = withHeldNotice(
 				this.t(skippedMidSyncConflicts.length > 0 ? 'syncDoneWithSkips' : 'syncDone', {
 					repo: `${target.owner}/${target.repo}`,
 					pushed: commitChanges.length,
 					pulled: appliedPulls,
-					merged: resolvedActions.size,
+					merged: mergedFiles,
 					skipped: skippedMidSyncConflicts.length,
 				}),
 			);
@@ -3431,7 +3691,7 @@ export class GitWeaveSyncEngine {
 				pullRequest,
 				appliedPushes: commitChanges.length,
 				appliedPulls,
-				mergedFiles: resolvedActions.size,
+				mergedFiles,
 				conflicts: skippedMidSyncConflicts,
 				secretFindings: [],
 				snapshotDir,
@@ -3487,6 +3747,7 @@ export class GitWeaveSyncEngine {
 								journal.snapshotDir,
 								mapping.localFolder,
 								this.deps.isDisposed,
+								this.locale(),
 							);
 						} catch (rollbackError) {
 							rollbackErrorMsg =
@@ -3537,6 +3798,7 @@ export class GitWeaveSyncEngine {
 					...latestData.targetStates,
 					[target.id]: {
 						...existingState,
+						files: { ...existingState.files, ...refreshedBaselines },
 						lastError: finalErrMsg,
 					},
 				},
@@ -3573,7 +3835,7 @@ export class GitWeaveSyncEngine {
 		if (!active) {
 			return null;
 		}
-		const recovery = recoverFromJournal(active, this.now().toISOString());
+		let recovery = recoverFromJournal(active, this.now().toISOString());
 		let restoredFiles = 0;
 		let failure: { message: string; snapshotDir: string } | undefined;
 
@@ -3583,7 +3845,15 @@ export class GitWeaveSyncEngine {
 			}
 			const mapping = data.settings.mappings.find((m) => m.id === active.mappingId);
 			if (mapping) {
-				if (mapping.localFolder && !this.deps.vault.folderExists(mapping.localFolder)) {
+				const isFolderMissing =
+					mapping.localFolder !== '' && !this.deps.vault.folderExists(mapping.localFolder);
+				if (isFolderMissing && !hasSnapshotFiles(this.deps.vault, active.snapshotDir)) {
+					// The sync was about to create the folder with its first download, so nothing was lost.
+					recovery = {
+						...recovery,
+						action: active.newCommitSha ? 'keep-remote-commit' : 'discard-uncommitted',
+					};
+				} else if (isFolderMissing) {
 					failure = {
 						message: this.t('recoveryFolderMissing', { folder: mapping.localFolder }),
 						snapshotDir: active.snapshotDir,
@@ -3601,6 +3871,7 @@ export class GitWeaveSyncEngine {
 							active.snapshotDir,
 							mapping.localFolder,
 							this.deps.isDisposed,
+							this.locale(),
 						);
 					} catch (restoreError) {
 						if (this.deps.isDisposed?.()) {
@@ -3633,10 +3904,12 @@ export class GitWeaveSyncEngine {
 		});
 		await this.appendLog(
 			'warn',
-			this.t('noticeRecovered', {
-				action: this.t(RECOVERY_ACTION_KEYS[recovery.action]),
-				count: restoredFiles,
-			}),
+			failure
+				? this.t('noticeRecoveryFailed', { error: failure.message, backup: failure.snapshotDir })
+				: this.t('noticeRecovered', {
+						action: this.t(RECOVERY_ACTION_KEYS[recovery.action]),
+						count: restoredFiles,
+					}),
 			active.mappingId,
 			active.targetId,
 		);
@@ -3667,7 +3940,7 @@ export class GitWeaveSyncEngine {
 	): Promise<Uint8Array> {
 		const relPath = stripPrefix(normalizePosixPath(vaultFilePath), mapping.localFolder);
 		if (!relPath) {
-			throw new Error(`File "${vaultFilePath}" is outside mapping folder "${mapping.localFolder}".`);
+			throw new Error(this.t('errVaultFileMissing', { path: vaultFilePath }));
 		}
 		const remotePath = joinPosixPath(target.remotePath, relPath);
 		const provider = await this.deps.getProvider(target.accountId);
@@ -3698,6 +3971,12 @@ export class GitWeaveSyncEngine {
 		return bytes;
 	}
 
+	/** The note as a downloaded revision would show it, so a comparison lists only real edits. */
+	normalizeForHistory(mapping: FolderMapping, vaultFilePath: string, text: string): string {
+		const relPath = stripPrefix(normalizePosixPath(vaultFilePath), mapping.localFolder);
+		return relPath ? expandAssetEmbeds(text, this.transformOptions(mapping, relPath)) : text;
+	}
+
 	async readNoteRevisionText(
 		mapping: FolderMapping,
 		target: MappingTarget,
@@ -3723,9 +4002,7 @@ export class GitWeaveSyncEngine {
 		const cleanLocalFolder = normalizePosixPath(mapping.localFolder);
 		const ensureMappedFolderPresent = (): void => {
 			if (cleanLocalFolder && !this.deps.vault.folderExists(cleanLocalFolder)) {
-				throw new Error(
-					`Mapped folder "${cleanLocalFolder}" does not exist. Restore it before restoring note revisions.`,
-				);
+				throw new Error(this.t('recoveryFolderMissing', { folder: cleanLocalFolder }));
 			}
 		};
 		ensureNotDisposed();

@@ -60,7 +60,9 @@ function describeRateLimit(response: RequestUrlResponse): string | null {
 	if (!isLimited) {
 		return null;
 	}
-	const resetSeconds = header('x-ratelimit-reset') - Date.now() / 1000;
+	// The reset time belongs to the hourly limit. GitHub's limit per minute is over after about a minute.
+	const resetSeconds =
+		header('x-ratelimit-remaining') > 0 ? 60 : header('x-ratelimit-reset') - Date.now() / 1000;
 	const waitSeconds = retryAfterSeconds > 0 ? retryAfterSeconds : resetSeconds;
 	const wait = waitSeconds > 0 ? `in about ${Math.ceil(waitSeconds / 60)} minute(s)` : 'later';
 	return `The host's request limit is reached (HTTP ${response.status}). Try again ${wait}.`;
@@ -116,7 +118,11 @@ export function scrubSecretsFromText(text: string, token: string): string {
 			cleaned = cleaned.split(encoded).join('[REDACTED]');
 		}
 	}
-	cleaned = cleaned.replace(/(?:Bearer|token)\s+[A-Za-z0-9_.-]{8,}/gi, '[REDACTED_AUTH]');
+	// After "token", ordinary words such as "refresh" may follow, so ask for a digit there.
+	cleaned = cleaned.replace(
+		/Bearer\s+[A-Za-z0-9_.-]{8,}|token\s+(?=[A-Za-z0-9_.-]*\d)[A-Za-z0-9_.-]{8,}/gi,
+		'[REDACTED_AUTH]',
+	);
 	cleaned = cleaned.replace(/PRIVATE-TOKEN\s*[:=]\s*[^\s,"';]+/gi, 'PRIVATE-TOKEN: [REDACTED]');
 	return cleaned;
 }

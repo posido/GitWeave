@@ -10,7 +10,7 @@ Switching to public visibility displays a danger warning before creation. The re
 
 Every new folder mapping turns on the **Require private repository** safety lock by default. Before outbound sync runs, GitWeave checks repository visibility over the host API.
 
-If a target repository is public, GitWeave aborts with `PUBLIC_REPO_BLOCKED`. On GitLab, only strict `private` visibility passes the check (`internal` repositories stay blocked).
+If a target repository is public, GitWeave aborts with `PUBLIC_REPO_BLOCKED`. Only strict `private` visibility passes the check. `internal` repositories on GitLab and GitHub Enterprise stay blocked.
 
 Disable the lock per mapping only for intentional public publishing.
 
@@ -26,7 +26,7 @@ In the sidebar Source Control view, switch between targets to inspect diffs, sta
 
 Sync your entire vault or isolate individual subfolders with separate schedules, transform profiles, privacy rules, and encryption settings.
 
-Store per-folder exclude rules in `gitweave.ignore`. As in gitignore, a rule that matches a folder also excludes everything inside it, and a rule such as `!*.md` does not reopen an excluded folder. To make an exception inside one, name its path, for example `!Private/public.md`. Moving or renaming a mapped folder inside Obsidian updates the mapping path automatically.
+Store per-folder exclude rules in `gitweave.ignore`. As in gitignore, a rule that matches a folder also excludes everything inside it, and rules such as `!*.md` or `!**/*.md` do not reopen an excluded folder. To make an exception inside one, name its path, for example `!Private/public.md`. Moving or renaming a mapped folder inside Obsidian updates the mapping path automatically.
 
 ## Atomic single-commit sync and rename detection
 
@@ -36,9 +36,11 @@ GitWeave batches creates, updates, renames, and deletes into one remote commit p
 - GitLab uses the Commits API with multi-action batches including native `move` actions.
 - Forgejo and Gitea use the batch contents endpoint. Servers older than 1.20 do not have it and get one commit per file instead.
 
+GitWeave does not sync symbolic links, submodules, or files stored with Git LFS. It lists them in Source Control and leaves both sides unchanged.
+
 Matching blob SHA-1 hashes detect local and remote file renames instead of losing history through delete-and-create pairs. Encrypted mappings upload a renamed file as a delete and a create, because the path is part of the encryption.
 
-Hosts limit how many requests an account may send, GitHub for example to 5,000 per hour. Text files up to 512 KB travel to GitHub in batches, while images, encrypted files, and every download take one request each. If a download reaches the limit, GitWeave keeps the files it already has and continues with the next sync. If an upload reaches it, nothing is committed. For a very large encrypted vault, start with one folder at a time.
+Hosts limit how many requests an account may send, GitHub for example to 5,000 per hour and far fewer within one minute. Text files up to 512 KB travel to GitHub in batches, while images, encrypted files, and every download take one request each. If a download reaches the limit, GitWeave keeps the files it already has and continues with the next sync. If an upload reaches it, nothing is committed, except for the first file in an empty GitHub repository. Sync again after the wait that the message names: GitHub keeps the files it already received, so the upload continues from there. Restarting Obsidian in between starts the upload over.
 
 ## Pre-push secret guard and privacy gate
 
@@ -50,6 +52,7 @@ Control what leaves your vault with the frontmatter privacy gate:
 
 - Add `sync: false` or `private: true` to YAML frontmatter to exclude a note. You can rename the `sync` key per mapping; a note is excluded when the key is set to `false` or `exclude`.
 - Enable **Require frontmatter "publish: true"** for strict opt-in publishing.
+- An excluded note that you did not edit still receives changes from the host. If it is deleted on the host, your copy stays.
 - Wrap private paragraphs in `%%private ... %%` or `<!-- gitweave:private -->...<!-- /gitweave:private -->` so GitWeave strips them on upload while leaving local notes untouched.
 
 ## End-to-end encryption (GWV2)
@@ -92,7 +95,7 @@ Create a Secret Gist on GitHub or a Private Snippet on GitLab by default. Anyone
 
 GitWeave stores `gitweave_share_id`, `gitweave_share_account`, `gitweave_share_filename`, and `gitweave_share_url` in frontmatter via `processFrontMatter`.
 
-Running the command again on the same account updates the existing share in place, even after renaming the note. Sharing from an E2EE mapping asks for explicit plaintext confirmation.
+Running the command again on the same account updates the existing share in place, even after renaming the note. A public share stays public, and GitWeave notes that in `gitweave_share_public`. Sharing from an E2EE mapping asks for explicit plaintext confirmation.
 
 ## API-native vault changelog generator
 
@@ -108,7 +111,7 @@ Run **GitWeave: Sync repository issues to vault** to import GitHub, GitLab, or F
 
 GitWeave updates only managed frontmatter keys and the `<!-- gitweave:issue-start/end -->` block, preserving your local notes and custom frontmatter. It sanitizes remote issue text against executable plugin code blocks and external tracking images.
 
-GitHub issue queries filter out pull requests automatically. Edit `issue_state` in a note's YAML frontmatter (`open` or `closed`) and re-sync to push state transitions back to your Git host.
+GitHub issue queries filter out pull requests automatically. GitWeave does not import confidential GitLab issues, because issue notes become part of the synced folder. Edit `issue_state` in a note's YAML frontmatter (`open` or `closed`) and re-sync to push state transitions back to your Git host.
 
 Run **GitWeave: Create repository issue from current note** to file an issue directly from an active note. Privacy and secret checks run first.
 
@@ -128,7 +131,7 @@ Run **GitWeave: Open note history** on any mapped note to browse remote commits 
 
 GitWeave records transaction phases in a persistent sync journal so interrupted runs on mobile or unstable networks recover cleanly on next launch.
 
-If a mapped folder has no files left to sync and two or more synced files would be deleted on the host, automatic syncs stop. Execute the plan from **Preview diff** in Source Control if you want to delete them. As long as the folder still contains any other file, deletions sync normally.
+If a mapped folder has no files left to sync and two or more synced files would be deleted on the host, automatic syncs stop. The same happens if the remote folder is empty and two or more synced files would be moved to the trash in your vault. Execute the plan from **Preview diff** in Source Control if you want to delete them. As long as the folder still contains any other file, deletions sync normally.
 
 GitWeave keeps sync states apart per device and per vault folder, so a service that also syncs plugin settings cannot mix them up.
 
@@ -150,4 +153,4 @@ Both active transform profiles resolve links the way Obsidian does. A bare attac
 
 GitWeave automatically matches your Obsidian interface language via `getLanguage()` with full English and German translations plus manual override in settings.
 
-All credentials stay in the operating system keychain through Obsidian `SecretStorage`. Network traffic uses Obsidian `requestUrl` exclusively against user-configured HTTPS hosts, achieving zero Obsidian Community Scorecard cautions.
+All credentials stay in the operating system keychain through Obsidian `SecretStorage`. Network traffic uses Obsidian `requestUrl` only against the hosts of your accounts, over HTTPS. Plain HTTP works only for localhost, after you turn it on for the account.

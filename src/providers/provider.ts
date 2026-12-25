@@ -41,7 +41,8 @@ export interface RemoteTreeEntry {
 	path: string;
 	sha: string;
 	size: number;
-	type: 'blob' | 'tree';
+	/** `commit` is a submodule: a link to a commit of another repository. */
+	type: 'blob' | 'tree' | 'commit';
 	mode?: string;
 }
 

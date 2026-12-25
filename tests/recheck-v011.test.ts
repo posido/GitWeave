@@ -30,6 +30,7 @@ import { scanForSecrets } from '../src/privacy/secret-scanner';
 import { ForgejoProvider } from '../src/providers/forgejo';
 import { GitHubProvider } from '../src/providers/github';
 import { GitLabProvider } from '../src/providers/gitlab';
+import { ForgeHttpError } from '../src/providers/http';
 import type {
 	AtomicCommitRequest,
 	AtomicCommitResult,
@@ -254,7 +255,7 @@ class MockProvider implements GitForgeProvider {
 
 	readBlob(_o: string, _r: string, blobSha: string): Promise<Uint8Array> {
 		const found = this.blobs.get(blobSha);
-		if (!found) return Promise.reject(new Error(`Missing blob ${blobSha}`));
+		if (!found) return Promise.reject(new ForgeHttpError(404, '/git/blobs', `Missing blob ${blobSha}`));
 		return Promise.resolve(new Uint8Array(found));
 	}
 
@@ -435,7 +436,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 		const resolved = await engine.executeSync(mapping, target, {
 			resolvedConflicts: { 'doc.md': { kind: 'use-local' } },
 		});
-		expect(resolved.status).toBe('synced');
+		expect(resolved.status).toBe('noop');
 		expect(resolved.appliedPushes).toBe(0);
 		expect(provider.commitCalls).toHaveLength(0);
 		expect(bytesToUtf8(await vault.readBinary('Notes/doc.md'))).toContain('TOP_SECRET_LOCAL');
@@ -1950,7 +1951,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 		);
 		await expect(
 			syncRepositoryIssues({ vault: iVault, provider: iProv, mapping: iMap, target: iTgt }),
-		).rejects.toThrow(/Duplicate local notes/i);
+		).rejects.toThrow(/Two notes belong to issue #7/);
 
 		// OR5-8 & OR5-9: legacy snapshot containing `files/a.md` + `b.md` restores both; traversal target rejected
 		const sVault = new MemoryVault();
@@ -3879,7 +3880,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 
 			await expect(
 				syncRepositoryIssues({ vault: v, provider: p, mapping, target, includeClosed: false }),
-			).rejects.toThrow(/Mapped folder "Notes" does not exist/i);
+			).rejects.toThrow(/Mapped folder "Notes" no longer exists/i);
 			expect(v.folderExists('Notes')).toBe(false);
 
 			const eng = new GitWeaveSyncEngine({
@@ -3900,7 +3901,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 		// R23-1b: appendIgnoreRule and restoreNoteRevision refuse to recreate a missing mapped folder
 		{
 			const v = new MemoryVault();
-			await expect(appendIgnoreRule(v, 'Notes', '*.zip')).rejects.toThrow(/Mapped folder "Notes" does not exist/i);
+			await expect(appendIgnoreRule(v, 'Notes', '*.zip')).rejects.toThrow(/Mapped folder "Notes" no longer exists/i);
 			expect(v.folderExists('Notes')).toBe(false);
 
 			const p = new MockProvider();
@@ -3919,7 +3920,7 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 				getE2eePassphrase: () => Promise.resolve(null),
 			});
 			await expect(eng.restoreNoteRevision(mapping, target, 'abc1234', 'Notes/Doc.md', true)).rejects.toThrow(
-				/Mapped folder "Notes" does not exist/i,
+				/Mapped folder "Notes" no longer exists/i,
 			);
 			expect(v.folderExists('Notes')).toBe(false);
 		}
@@ -3987,10 +3988,11 @@ describe('v0.1.1 re-review hardening regressions (RECHECK-1..25)', () => {
 					},
 				},
 			});
-			expect(res.status).toBe('synced');
-			expect(res.mergedFiles).toBe(1);
+			expect(res.status).toBe('noop');
+			expect(res.mergedFiles).toBe(0);
 			expect(res.appliedPulls).toBe(0);
-			expect(logFailureTriggered).toBe(true);
+			// Nothing was written or sent, so there is no log entry that could fail either.
+			expect(logFailureTriggered).toBe(false);
 			expect(d.targetStates[target.id]?.lastError).toBeNull();
 			expect(d.targetStates[target.id]?.lastCommitSha).toBe('commit-2');
 		}
@@ -12355,6 +12357,7 @@ describe('v0.1.1 Stage A round 3 review regressions', () => {
 				updateStatusBar: () => undefined,
 				refreshOpenSourceControlViews: () => undefined,
 				closeOrphanedTargetModals: () => undefined,
+				targetProblems: new Map(),
 				app: { secretStorage: { setSecret: (id: string, value: string) => secrets.set(id, value) } },
 			});
 			return plugin;
@@ -12619,7 +12622,7 @@ describe('v0.1.1 Stage A round 3 review regressions', () => {
 			await vaultB.writeBinary('Notes/b.bin', binary);
 			const b = makeRun(pair, provider, vaultB);
 			const result = await b.engine.executeSync(pair.mapping, pair.target);
-			expect(result.status).toBe('synced');
+			expect(result.status).toBe('noop');
 			expect(result.conflicts).toEqual([]);
 			expect(provider.commitCalls).toHaveLength(1);
 			expect((await b.engine.executeSync(pair.mapping, pair.target)).status).toBe('noop');

@@ -1026,7 +1026,7 @@ describe('Independent review regression fixes (OPUS-1..29 & OR-1..9)', () => {
 		const privOp = dry.plan.operations.find((op) => op.path === 'now-private.md');
 		expect(privOp?.kind).toBe('excluded-by-gate');
 		expect(privOp?.remoteSha).toBe(oldPublicSha);
-		expect(privOp?.reason).toContain('previously synced copy');
+		expect(privOp?.reason).toContain('also exists in the remote repository');
 	});
 
 	it('OPUS-3, OPUS-20, OPUS-21: strips private blocks containing code fences, blocks unclosed markers, preserves CRLF when nothing stripped', () => {

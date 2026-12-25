@@ -1,6 +1,6 @@
 # Contributing to GitWeave
 
-Contributions, bug reports, and provider improvements are welcome once the repository is public under the MIT license.
+Contributions, bug reports, and provider improvements are welcome.
 
 ## Local setup
 
@@ -33,6 +33,6 @@ Every pull request must pass `npm run check` with zero warnings and zero `npm au
 
 Before publishing a public release and submitting via `community.obsidian.md`:
 
-1. Make the GitHub repository public under the MIT license, then run `npm run repo:protect`. This activates `Protect main` (squash PRs, linear history, required `verify` check, CodeQL) and `Protect release tags`.
+1. Run `npm run repo:protect`. This activates `Protect main` (squash PRs, linear history, required `verify` check, CodeQL) and `Protect release tags`.
 2. Verify that `fundingUrl` in `manifest.json` (`https://github.com/sponsors/posido`) returns HTTP 200. Remove `fundingUrl` before submission if GitHub Sponsors is not active yet.
 3. Tag releases with bare semver matching `manifest.json` (for example `0.1.0`, never `v0.1.0`). `.github/workflows/release.yml` validates tag and manifest alignment and creates a draft release. It attaches `actions/attest@v4` provenance for `main.js`, `manifest.json`, and `styles.css`, and uploads only those three files.

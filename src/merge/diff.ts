@@ -24,7 +24,7 @@ export interface LineDiffResult {
 	isBinary?: boolean;
 }
 
-const MAX_MYERS_COMBINED_LINES = 4000;
+const MAX_MYERS_COMBINED_LINES = 200_000;
 const MAX_MYERS_EDIT_DISTANCE = 500;
 
 function splitLines(text: string): string[] {

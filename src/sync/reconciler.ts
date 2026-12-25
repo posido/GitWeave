@@ -9,7 +9,7 @@ import type {
 } from '../types';
 import { translate, type TranslationKey } from '../i18n';
 import { evaluatePrivacyGate } from '../privacy/frontmatter-gate';
-import { scanForSecrets } from '../privacy/secret-scanner';
+import { scanForSecrets, withOriginalLines } from '../privacy/secret-scanner';
 import { isSafeRelativePath, normalizePosixPath } from '../util/paths';
 
 export interface LocalFileSnapshot {
@@ -394,19 +394,45 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 			}))
 			.filter((finding) => !input.approvedSecretFingerprints?.has(finding.fingerprint));
 		if (unapproved.length > 0) {
-			allSecretFindings.push(...unapproved);
+			const shown = withOriginalLines(unapproved, local.textContent ?? scanText, scanText);
+			allSecretFindings.push(...shown);
 			return {
 				kind: 'blocked-by-secret',
 				path,
 				localSha: local.sha,
 				byteDelta: 0,
 				reason: t('planSecretBlocked', { count: unapproved.length }),
-				secretFindings: unapproved,
+				secretFindings: shown,
 				strippedBlocks,
 			};
 		}
 		return null;
 	};
+
+	/**
+	 * The privacy gate decides about uploads. If nobody edited an excluded note since the last sync, changes from
+	 * the host still have to arrive. A deletion on the host does not count: the note may be excluded for good and
+	 * its old copy cleaned up there.
+	 */
+	const mergeIntoExcluded = (
+		excludedOp: PlannedOperation,
+		local: LocalFileSnapshot,
+		remote: RemoteFileSnapshot,
+		base: TrackedFileState | undefined,
+		kind: 'three-way-merge' | 'conflict',
+	): PlannedOperation | null =>
+		base && local.textContent !== undefined
+			? {
+					...excludedOp,
+					kind,
+					remoteSha: remote.sha,
+					baseSha: base.baseBlobSha,
+					byteDelta: remote.byteLength - local.byteLength,
+					reason: t('planGateRemoteChanged', {
+						reason: (excludedOp.reason ?? t('planGateDefault')).replace(/\.$/, ''),
+					}),
+				}
+			: null;
 
 	for (const path of sortedPaths) {
 		const base = baseMap.get(path);
@@ -519,7 +545,10 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 				if (local) {
 					const privacy = checkPrivacyOnly(path, local);
 					if (privacy.excludedOp) {
-						rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote, base));
+						rawOperations.push(
+							(!localChanged ? mergeIntoExcluded(privacy.excludedOp, local, remote, base, 'conflict') : null) ??
+								attachRemoteRetentionNote(privacy.excludedOp, remote, base),
+						);
 						continue;
 					}
 					if (!remoteChanged && base?.localBlobSha === local.sha) {
@@ -674,7 +703,10 @@ export function planSync(input: ReconcileInput): DryRunPlan {
 			if (local) {
 				const privacy = checkPrivacyOnly(path, local);
 				if (privacy.excludedOp) {
-					rawOperations.push(attachRemoteRetentionNote(privacy.excludedOp, remote, base));
+					rawOperations.push(
+						(remote ? mergeIntoExcluded(privacy.excludedOp, local, remote, base, 'three-way-merge') : null) ??
+							attachRemoteRetentionNote(privacy.excludedOp, remote, base),
+					);
 					continue;
 				}
 				if (privacy.strippedBlocks > 0 || local.hasLossyOutboundTransform) {

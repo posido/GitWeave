@@ -764,6 +764,7 @@ export class MappingModal extends Modal {
 
 			const updated: FolderMapping = {
 				...this.draft,
+				label: this.draft.label || translate(locale, 'mappingDefaultLabel'),
 				localFolder: localCheck.normalized,
 				intervalMinutes,
 				assetRemoteDir: assetCheck.normalized || 'assets',

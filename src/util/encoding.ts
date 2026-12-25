@@ -211,33 +211,48 @@ export function decodeFallbackSecretScanText(relPath: string, bytes: Uint8Array)
 		}
 	}
 
-	let hasNul = false;
+	let hasNulAtEven = false;
+	let hasNulAtOdd = false;
 	for (let i = 0; i < bytes.byteLength; i += 1) {
 		if (bytes[i] === 0) {
-			hasNul = true;
-			break;
+			if ((i & 1) === 0) {
+				hasNulAtEven = true;
+			} else {
+				hasNulAtOdd = true;
+			}
 		}
 	}
-	if (!hasNul) {
+	if (!hasNulAtEven && !hasNulAtOdd) {
 		return new TextDecoder('iso-8859-1', { fatal: false }).decode(bytes);
 	}
 
-	const isExplicitText = isEnvFile || TEXT_LIKE_EXTENSIONS.has(ext);
-	if (!isExplicitText) {
-		const sampleLen = Math.min(bytes.byteLength, 1024);
-		let printable = 0;
-		for (let i = 0; i < sampleLen; i += 1) {
-			const b = bytes[i] ?? 0;
-			if ((b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d) {
-				printable += 1;
-			}
+	const sampleLen = Math.min(bytes.byteLength, 1024);
+	let printable = 0;
+	for (let i = 0; i < sampleLen; i += 1) {
+		const b = bytes[i] ?? 0;
+		if ((b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d) {
+			printable += 1;
 		}
-		if (sampleLen === 0 || printable / sampleLen < 0.85) {
-			return undefined;
-		}
+	}
+	const isMostlyAscii = printable / sampleLen >= 0.85;
+	// UTF-16 text in Cyrillic, Greek or CJK has few ASCII characters, but their zero bytes are all on one side.
+	if (!isMostlyAscii && (bytes.byteLength & 1) === 0 && hasNulAtEven !== hasNulAtOdd) {
+		return new TextDecoder(hasNulAtOdd ? 'utf-16le' : 'utf-16be', { fatal: false }).decode(bytes);
+	}
+	if (!isMostlyAscii && !isEnvFile && !TEXT_LIKE_EXTENSIONS.has(ext)) {
+		return undefined;
 	}
 
 	return new TextDecoder('iso-8859-1', { fatal: false }).decode(bytes).replace(/\0+/g, ' ');
+}
+
+const LFS_POINTER_START = 'version https://git-lfs.github.com/spec/v1';
+
+/** Whether the file only names a file kept in Git LFS. Pointers are always smaller than 1024 bytes. */
+export function isLfsPointer(bytes: Uint8Array): boolean {
+	return (
+		bytes.byteLength < 1024 && bytesToUtf8(bytes.slice(0, LFS_POINTER_START.length)) === LFS_POINTER_START
+	);
 }
 
 export function bytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {

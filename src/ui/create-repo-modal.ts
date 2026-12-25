@@ -95,7 +95,10 @@ export class CreateRepoModal extends Modal {
 
 		contentEl.createDiv({ cls: 'gitweave-muted', text: this.statusMessage, attr: { role: 'status' } });
 		const footer = contentEl.createDiv({ cls: 'gitweave-modal-footer' });
-		const cancelBtn = footer.createEl('button', { text: translate(locale, 'dryRunCancel') });
+		const cancelBtn = footer.createEl('button', {
+			text: translate(locale, 'dryRunCancel'),
+			attr: { 'data-focus-key': 'cancel' },
+		});
 		cancelBtn.addEventListener('click', () => this.close());
 
 		createBtn = footer.createEl('button', {

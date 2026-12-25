@@ -627,3 +627,11 @@ ts	id	event	commit	hash	note	result
 2026-12-25T10:47:44Z	sync-system-model	run	13e952b	ba11811fc82ead75	exit 0, 0.2 s	holds
 2026-12-25T10:47:45Z	reconciler-safety	sync	13e952b	bef366b9d54c8924	An unchanged tracked note that a privacy setting now excludes is reported as excluded instead of unchanged; it still causes no operation on either side.	holds
 2026-12-25T10:47:46Z	sync-system-model	sync	13e952b	ba11811fc82ead75	Same reconciler change: excluded instead of unchanged for tracked notes; no push, pull or delete added.	holds
+2026-12-25T11:35:01Z	waived-src-ui-confirm-modal-ts	waive	16dbef0		Two-button confirmation dialog; checked in the browser harness, no state rule to extract	waived
+2026-12-25T11:35:02Z	reconciler-safety	run	16dbef0	1b11829f37ba4632	exit 0, 0.2 s	holds
+2026-12-25T11:35:02Z	privacy-secret-gate	run	16dbef0	3d1aee85bae82855	exit 0, 0.2 s	holds
+2026-12-25T11:35:03Z	journal-recovery	run	16dbef0	ac205346011a31ef	exit 0, 0.2 s	holds
+2026-12-25T11:35:03Z	sync-system-model	run	16dbef0	a376190d6c3b46bf	exit 0, 0.2 s	holds
+2026-12-25T11:35:17Z	reconciler-safety	sync	16dbef0	1b11829f37ba4632	Excluded notes that nobody edited here now take host changes as merge or conflict, never as upload; host deletions still leave them alone. Secret findings only get the note's line numbers. Model re-run on the changed planSync.	holds
+2026-12-25T11:35:18Z	privacy-secret-gate	sync	16dbef0	3d1aee85bae82855	Gate decisions and rule matching unchanged; scanner gained withOriginalLines for display only. Model re-run.	holds
+2026-12-25T11:35:18Z	sync-system-model	sync	16dbef0	a376190d6c3b46bf	Same phases and seams; the merge route for excluded notes never pushes because prepareResolvedTextOutbound applies the gate. Model re-run.	holds

@@ -74,7 +74,13 @@ interface GitHubRepoResponse {
 	full_name: string;
 	default_branch?: string;
 	private: boolean;
+	/** Enterprise repositories can be `internal`: marked private, but readable by the whole enterprise. */
+	visibility?: string;
 	owner: { login: string };
+}
+
+function isPrivateRepo(repo: GitHubRepoResponse): boolean {
+	return Boolean(repo.private) && repo.visibility !== 'internal';
 }
 
 interface GitHubBranchResponse {
@@ -290,7 +296,7 @@ export class GitHubProvider implements GitForgeProvider {
 					name: repo.name,
 					fullName: repo.full_name,
 					defaultBranch: repo.default_branch || 'main',
-					isPrivate: Boolean(repo.private),
+					isPrivate: isPrivateRepo(repo),
 				});
 			}
 			if (batch.length < 100) {
@@ -311,7 +317,7 @@ export class GitHubProvider implements GitForgeProvider {
 			name: res.json.name,
 			fullName: res.json.full_name,
 			defaultBranch: res.json.default_branch || 'main',
-			isPrivate: Boolean(res.json.private),
+			isPrivate: isPrivateRepo(res.json),
 		};
 	}
 
@@ -346,7 +352,7 @@ export class GitHubProvider implements GitForgeProvider {
 			name: created.json.name,
 			fullName: created.json.full_name,
 			defaultBranch: created.json.default_branch || 'main',
-			isPrivate: Boolean(created.json.private),
+			isPrivate: isPrivateRepo(created.json),
 		};
 	}
 
@@ -483,6 +489,8 @@ export class GitHubProvider implements GitForgeProvider {
 					type: 'blob',
 					...(item.mode ? { mode: item.mode } : {}),
 				});
+			} else if (item.type === 'commit') {
+				entries.push({ path: item.path, sha: item.sha ?? '', size: 0, type: 'commit', mode: '160000' });
 			}
 		}
 
@@ -1021,12 +1029,16 @@ export class GitHubProvider implements GitForgeProvider {
 					description: params.description,
 					files: filesPayload,
 				},
+				allowStatuses: [404],
 			});
-			return {
-				id: updated.json.id,
-				url: updated.json.html_url,
-				updated: true,
-			};
+			// A gist deleted on the host is created again below.
+			if (updated.status !== 404) {
+				return {
+					id: updated.json.id,
+					url: updated.json.html_url,
+					updated: true,
+				};
+			}
 		}
 
 		const created = await this.http.request<GitHubGistResponse>({
@@ -1061,6 +1073,8 @@ export class GitHubProvider implements GitForgeProvider {
 		const perPage = 100;
 		const maxPages = 5;
 		const collected: RemoteIssue[] = [];
+		// A new issue between two requests moves the last one of a page to the next page.
+		const seen = new Set<number>();
 		let morePagesPossible = false;
 
 		for (let page = 1; page <= maxPages && collected.length < fetchGoal; page += 1) {
@@ -1074,7 +1088,8 @@ export class GitHubProvider implements GitForgeProvider {
 			}
 			const batch = res.json;
 			for (const item of batch) {
-				if (!item.pull_request) {
+				if (!item.pull_request && !seen.has(item.number)) {
+					seen.add(item.number);
 					collected.push(mapGitHubIssue(item));
 					if (collected.length >= fetchGoal) {
 						break;

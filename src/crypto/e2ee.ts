@@ -16,6 +16,8 @@ const TAG_BYTES = TAG_BITS / 8;
 const MIN_ITERATIONS = 100000;
 const MAX_ITERATIONS = 2000000;
 const DEFAULT_ITERATIONS = 600000;
+/** Bytes a GWV2 envelope adds to the encrypted content. */
+export const ENVELOPE_OVERHEAD_BYTES = MAGIC_V2.byteLength + SALT_LENGTH + 4 + IV_LENGTH + TAG_BYTES;
 
 const derivedKeyCache = new Map<string, CryptoKey>();
 
@@ -184,6 +186,9 @@ export async function decryptBlob(
  * Self-describing GWV2 envelope enabling cross-device decryption using only the passphrase:
  * [4B "GWV2"][16B salt][4B big-endian uint32 iterations][12B random IV][AES-256-GCM ciphertext+tag].
  * Header metadata and relative path are bound into GCM AAD to prevent tampering or path swaps.
+ *
+ * With `ivStore`, encrypting the same content again yields the same bytes, so an upload that stopped halfway
+ * can continue. The IV is looked up by key, path and content: different content never shares one.
  */
 export async function encryptWithPassphrase(
 	plaintext: Uint8Array,
@@ -191,6 +196,7 @@ export async function encryptWithPassphrase(
 	passphrase: string,
 	saltBase64?: string,
 	iterations: number = DEFAULT_ITERATIONS,
+	ivStore?: Map<string, Uint8Array>,
 ): Promise<Uint8Array> {
 	const safeIterations = validateIterations(iterations);
 	const salt = saltBase64 ? decodeEnvelopeSalt(saltBase64) : crypto.getRandomValues(new Uint8Array(SALT_LENGTH));
@@ -201,8 +207,15 @@ export async function encryptWithPassphrase(
 	}
 	const key = await deriveKeyFromSaltBytes(passphrase, salt, safeIterations);
 
-	const iv = new Uint8Array(IV_LENGTH);
-	crypto.getRandomValues(iv);
+	const ivKey = ivStore
+		? await sha256Hex(
+				utf8ToBytes(
+					JSON.stringify([passphrase, bytesToHex(salt), safeIterations, relativePath, await sha256Hex(plaintext)]),
+				),
+			)
+		: '';
+	const iv = ivStore?.get(ivKey) ?? crypto.getRandomValues(new Uint8Array(IV_LENGTH));
+	ivStore?.set(ivKey, iv);
 
 	const iterBytes = new Uint8Array(4);
 	new DataView(iterBytes.buffer).setUint32(0, safeIterations, false);

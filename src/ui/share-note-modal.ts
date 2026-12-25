@@ -12,6 +12,8 @@ export interface ShareNoteModalOptions {
 	defaultDescription: string;
 	existingShareId?: string;
 	existingAccountId?: string;
+	/** The existing share is public, and an update keeps it that way. */
+	existingIsPublic?: boolean;
 	requiresPlaintextConfirmation?: boolean;
 	onShare: (params: { accountId: string; description: string; isPublic: boolean }) => Promise<NoteShareResult>;
 }
@@ -38,6 +40,7 @@ export class ShareNoteModal extends Modal {
 	private description: string;
 	private activeExistingShareId?: string;
 	private activeExistingAccountId?: string;
+	private activeExistingIsPublic: boolean;
 	private isPublic = false;
 	private plaintextConfirmed = false;
 	private resultUrl = '';
@@ -51,6 +54,7 @@ export class ShareNoteModal extends Modal {
 		this.description = opts.defaultDescription;
 		this.activeExistingShareId = opts.existingShareId;
 		this.activeExistingAccountId = opts.existingAccountId;
+		this.activeExistingIsPublic = opts.existingIsPublic ?? false;
 	}
 
 	private isUpdatingExisting(): boolean {
@@ -70,15 +74,17 @@ export class ShareNoteModal extends Modal {
 		contentEl.empty();
 		contentEl.addClass('gitweave-modal');
 
+		const updatesPublicShare = updatingExisting && this.activeExistingIsPublic;
 		contentEl.createEl('h2', {
 			cls: 'gitweave-modal-title',
-			text: translate(locale, 'shareTitle'),
+			text: translate(locale, updatesPublicShare ? 'shareTitlePublic' : 'shareTitle'),
 		});
 
-		contentEl.createDiv({
-			cls: 'gitweave-muted',
-			text: translate(locale, 'shareUnlistedNotice'),
-		});
+		contentEl.createDiv(
+			updatesPublicShare
+				? { cls: 'gitweave-alert is-danger', text: translate(locale, 'sharePublicWarning') }
+				: { cls: 'gitweave-muted', text: translate(locale, 'shareUnlistedNotice') },
+		);
 
 		new Setting(contentEl).setName(translate(locale, 'shareAccount')).addDropdown((dd) => {
 			dd.selectEl.setAttribute('data-focus-key', 'share-account');
@@ -93,6 +99,7 @@ export class ShareNoteModal extends Modal {
 		});
 
 		new Setting(contentEl).setName(translate(locale, 'shareDescription')).addText((text) => {
+			text.inputEl.setAttribute('data-focus-key', 'share-description');
 			text.setValue(this.description).onChange((val) => {
 				this.description = val.trim();
 			});
@@ -161,17 +168,19 @@ export class ShareNoteModal extends Modal {
 			this.busy = true;
 			submitBtn.disabled = true;
 			const submittedAccountId = this.accountId;
+			const submittedAsPublic = this.isPublic;
 			void this.opts
 				.onShare({
 					accountId: submittedAccountId,
 					description: this.description,
-					isPublic: this.isPublic,
+					isPublic: submittedAsPublic,
 				})
 				.then((res) => {
 					this.busy = false;
 					this.resultUrl = res.url;
 					this.activeExistingShareId = res.id;
 					this.activeExistingAccountId = submittedAccountId;
+					this.activeExistingIsPublic = res.updated ? this.activeExistingIsPublic : submittedAsPublic;
 					this.isPublic = false;
 					new Notice(
 						translate(locale, res.updated ? 'shareDoneUpdated' : 'shareDoneCreated', {

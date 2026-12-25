@@ -13,13 +13,14 @@ import type {
 } from './types';
 import { translate } from './i18n';
 import { AccountModal } from './ui/account-modal';
+import { ConfirmModal } from './ui/confirm-modal';
 import { MappingModal } from './ui/mapping-modal';
 import { buildSafetyExcludes } from './util/settings-healer';
 
 export interface GitWeaveSettingsPluginHost {
 	readonly settings: GitWeaveSettings;
 	updateSettings(patch: Partial<GitWeaveSettings>): Promise<void>;
-	saveAccount(account: ProviderAccount, tokenInput: string): Promise<void>;
+	saveAccount(account: ProviderAccount, tokenInput: string, openedFrom?: ProviderAccount): Promise<void>;
 	deleteAccount(accountId: string): Promise<void>;
 	saveMapping(mapping: FolderMapping, e2eePassphraseInput: string, openedFrom?: FolderMapping): Promise<void>;
 	deleteMapping(mappingId: string): Promise<void>;
@@ -120,6 +121,27 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 		}
 	}
 
+	private confirmDelete(
+		messageKey: 'confirmDeleteAccount' | 'confirmDeleteMapping',
+		label: string,
+		remove: () => Promise<void>,
+	): void {
+		const { locale } = this.host.settings;
+		new ConfirmModal({
+			app: this.app,
+			title: translate(locale, 'confirmDeleteTitle', { label }),
+			message: translate(locale, messageKey),
+			confirmText: translate(locale, 'confirmDelete'),
+			cancelText: translate(locale, 'dryRunCancel'),
+			onConfirm: () => {
+				this.host.runUserAction(async () => {
+					await remove();
+					this.update();
+				});
+			},
+		}).open();
+	}
+
 	getSettingDefinitions(): SettingDefinitionItem[] {
 		const settings = this.host.settings;
 		const locale = settings.locale;
@@ -136,7 +158,7 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 						locale,
 						existing: account,
 						onSave: async (updated, tokenInput) => {
-							await this.host.saveAccount(updated, tokenInput);
+							await this.host.saveAccount(updated, tokenInput, account);
 							this.update();
 						},
 					}).open();
@@ -179,7 +201,6 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 		return [
 			{
 				type: 'group',
-				heading: translate(locale, 'settingsGroupGeneral'),
 				items: [
 					{
 						name: translate(locale, 'settingsLanguage'),
@@ -240,14 +261,11 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 				},
 				onDelete: (index) => {
 					// Resolve the row now: a second quick press must not hit the entry that moves up.
-					const accountId = settings.accounts[index]?.id;
-					if (accountId === undefined) {
+					const account = settings.accounts[index];
+					if (!account) {
 						return;
 					}
-					this.host.runUserAction(async () => {
-						await this.host.deleteAccount(accountId);
-						this.update();
-					});
+					this.confirmDelete('confirmDeleteAccount', account.label, () => this.host.deleteAccount(account.id));
 				},
 			},
 			{
@@ -270,14 +288,11 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 					},
 				},
 				onDelete: (index) => {
-					const mappingId = settings.mappings[index]?.id;
-					if (mappingId === undefined) {
+					const mapping = settings.mappings[index];
+					if (!mapping) {
 						return;
 					}
-					this.host.runUserAction(async () => {
-						await this.host.deleteMapping(mappingId);
-						this.update();
-					});
+					this.confirmDelete('confirmDeleteMapping', mapping.label, () => this.host.deleteMapping(mapping.id));
 				},
 				onReorder: (oldIndex, newIndex) => {
 					this.host.runUserAction(async () => {

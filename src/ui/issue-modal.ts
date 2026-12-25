@@ -102,6 +102,7 @@ export class CreateIssueModal extends Modal {
 		}
 
 		new Setting(contentEl).setName(translate(locale, 'issueTitleField')).addText((text) => {
+			text.inputEl.setAttribute('data-focus-key', 'issue-title');
 			text.setValue(this.title).onChange((val) => {
 				this.title = val.trim();
 				updateCreateBtnState();
@@ -109,6 +110,7 @@ export class CreateIssueModal extends Modal {
 		});
 
 		new Setting(contentEl).setName(translate(locale, 'issueLabelsField')).addText((text) => {
+			text.inputEl.setAttribute('data-focus-key', 'issue-labels');
 			text.setPlaceholder('bug, obsidian').setValue(this.labelsText).onChange((val) => {
 				this.labelsText = val;
 			});
@@ -117,7 +119,7 @@ export class CreateIssueModal extends Modal {
 		contentEl.createDiv({ cls: 'setting-item-name', text: translate(locale, 'issueBodyField') });
 		const bodyInput = contentEl.createEl('textarea', {
 			cls: 'gitweave-conflict-editor',
-			attr: { rows: '8', 'aria-label': translate(locale, 'issueBodyField') },
+			attr: { rows: '8', 'aria-label': translate(locale, 'issueBodyField'), 'data-focus-key': 'issue-body' },
 		});
 		bodyInput.value = this.body;
 		bodyInput.addEventListener('input', () => {
