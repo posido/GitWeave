@@ -1781,6 +1781,29 @@ describe('final review, round 3', () => {
 		(plugin.app as unknown as { workspace: { layoutReady: boolean } }).workspace.layoutReady = true;
 		await plugin.scanAllMappedFoldersForSecrets();
 		expect(notices).toEqual([en.secretScanFound.replace('{{count}}', '1')]);
+
+		// It counts as always allowed only once no mapping stops at it any more.
+		const marks: unknown[] = [];
+		const open = vi.spyOn(Modal.prototype, 'open').mockImplementation(function (this: Modal) {
+			const { findings } = (this as unknown as { opts: { findings: { isAlwaysAllowed?: boolean }[] } }).opts;
+			marks.push(...findings.map((finding) => finding.isAlwaysAllowed));
+		});
+		const allow = (targetId: string, path: string) =>
+			approveSecrets(
+				plugin.app.secretStorage,
+				targetId,
+				false,
+				scanForSecrets(path, `token ghp_${'a1B2'.repeat(9)}\n`).flatMap((finding) => finding.approvalKey ?? []),
+			);
+		try {
+			allow('tgt-2', 'Notes/a.md');
+			await plugin.scanAllMappedFoldersForSecrets();
+			allow('tgt-1', 'a.md');
+			await plugin.scanAllMappedFoldersForSecrets();
+		} finally {
+			open.mockRestore();
+		}
+		expect(marks).toEqual([false, true]);
 	});
 
 	it('keeps its baselines when the folder is renamed while a sync looks for changes', async () => {
@@ -3109,7 +3132,7 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			},
 			selected: () => content.all().filter((el) => el.classes.has('is-selected')).map((el) => el.text),
 			pressed: () => content.all().filter((el) => el.attributes.get('aria-pressed') === 'true').map((el) => el.text),
-			status: () => content.all().find((el) => el.classes.has('gitweave-op-reason'))?.text,
+			status: () => content.all().find((el) => el.attributes.get('role') === 'status')?.text,
 			alert: () => content.children.find((el) => el.attributes.get('role') === 'alert')?.text,
 			says: () => content.all().map((el) => el.text).join('\n'),
 			texts: () => content.all().filter((el) => el.tag === 'textarea').map((el) => el.value),
@@ -3213,11 +3236,11 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		closed: Modal[];
 		notices: string[];
 		passed: string[];
-		allowed: () => string;
+		allowed: (isEncrypted?: boolean) => string;
 		viewSync: (mode: 'direct' | 'pull-request') => Promise<boolean>;
-	}) => Promise<void>) => {
+	}) => Promise<void>, mapping: FolderMapping = activeMapping()) => {
 		const base = createDefaultPersistedData();
-		const { plugin, notices } = makePlugin({ ...base, settings: { ...base.settings, locale: 'en', mappings: [activeMapping()] } });
+		const { plugin, notices } = makePlugin({ ...base, settings: { ...base.settings, locale: 'en', mappings: [mapping] } });
 		const errors: string[] = [];
 		const passed: string[] = [];
 		(plugin.app as unknown as { workspace: { layoutReady: boolean } }).workspace.layoutReady = true;
@@ -3245,12 +3268,12 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		try {
 			await run({
 				next, opened, closed, notices, passed,
-				allowed: () => Array.from(readApprovedSecrets(plugin.app.secretStorage, 'tgt-1', false)).join(),
+				allowed: (isEncrypted = false) => Array.from(readApprovedSecrets(plugin.app.secretStorage, 'tgt-1', isEncrypted)).join(),
 				sync: (value, trigger = 'auto') => {
 					next(value);
-					return plugin.syncMapping(activeMapping(), trigger) as unknown as Promise<boolean>;
+					return plugin.syncMapping(mapping, trigger) as unknown as Promise<boolean>;
 				},
-				viewSync: (mode) => execute(activeMapping(), activeMapping().targets[0]!, { overrideBranchMode: mode }, 'manual'),
+				viewSync: (mode) => execute(mapping, mapping.targets[0]!, { overrideBranchMode: mode }, 'manual'),
 			});
 		} finally {
 			open.mockRestore();
@@ -3392,6 +3415,8 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			await sync({ status: 'noop' });
 			expect(closed).toHaveLength(0);
 			expect(opened[0]?.alert()).toContain('a.md');
+			expect(opened[0]?.editor()?.value).toBe('half a sentence');
+			expect(opened[0]?.selected()).toEqual([en.conflictUseEntered]);
 		}));
 
 	it('keeps the conflict dialog known when one secret dialog replaces another', () =>
@@ -3445,7 +3470,7 @@ describe('live test of 0.1.1 in Obsidian', () => {
 			await sync(leak('a.md'));
 			expect(opened[0]?.modal).toBeInstanceOf(SecretGuardModal);
 			next({ status: 'synced', message: 'pushed' });
-			expect(opened[0]?.says()).toContain('pushes to posido/vault');
+			expect(opened[0]?.says()).toContain('Upload to: posido/vault@main');
 			opened[0]?.click(en.secretAllowAlways);
 			await settle();
 			expect(allowed()).toBe('k-a.md');
@@ -3487,6 +3512,18 @@ describe('live test of 0.1.1 in Obsidian', () => {
 		expect((await device.sync()).status).toBe('blocked-secret');
 		expect(warnings()).toHaveLength(2);
 	});
+
+	it('gives an approval under encryption only for encrypted uploads', () =>
+		withDialogs(
+			async ({ sync, next, opened, allowed }) => {
+				await sync(leak('a.md'));
+				next({ status: 'synced' });
+				opened[0]?.click(en.secretAllowAlways);
+				await settle();
+				expect([allowed(), allowed(true)]).toEqual(['', 'k-a.md']);
+			},
+			{ ...activeMapping(), encryption: encrypted() },
+		));
 
 	it('uploads credentials that were allowed for good until they change', async () => {
 		const secrets = new Map<string, string>();

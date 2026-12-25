@@ -109,6 +109,9 @@ describe('permanent approvals of the secret guard', () => {
 		const bundle = (body: string) => `-----END CERTIFICATE-----${pem(body)}`;
 		expect(scan(bundle('MIIabc'), keysOf(bundle('MIIabc')))).toEqual([]);
 		expect(scan(bundle('MIIxyz'), keysOf(bundle('MIIabc')))).toHaveLength(1);
+		const started = Date.now();
+		expect(scan(SYNTHETIC_PEM.repeat(30000))).toHaveLength(1);
+		expect(Date.now() - started).toBeLessThan(2000);
 	});
 });
 
@@ -171,6 +174,8 @@ describe('frontmatter and block privacy gate', () => {
 			'\\---\n\nprivate: only for me\n\n\\---\n\nBody',
 			'---\ntitle: x\n\nprivate: true\n\nBody',
 			'\\---\nsync: "false" title: x\n\\---\nBody',
+			'\\---\nsync: false # local only\n\\---\nBody',
+			'\\---\n{title: x, sync: false }\n\\---\nBody',
 		];
 		for (const text of damaged) expect([text, isAllowed(text)]).toEqual([text, false]);
 		expect(isAllowed('\\---\n\nmy\\_sync: false\n\n\\---\n\nBody', 'my_sync')).toBe(false);
@@ -187,6 +192,9 @@ describe('frontmatter and block privacy gate', () => {
 			'---\n\n## 2026-12-25\n\n- Standup\n- Sync: discussed release plan',
 			'***\n\nSync: discussed the release plan\n\nBody',
 			'---\n\n- Sync: Monday\n- Private: call Anna',
+			'---\n\n## Standup\n\nSync: Monday 10:30',
+			'***\n\nNext sync: see https://example.org',
+			`***\nsync:${'x'.repeat(300000)} b`,
 			'\\---\npublish: true\n\\---\nBody',
 			`***\n${'a: b\n'.repeat(60)}private: true`,
 			`${'\u2014'.repeat(200000)}x\nprivate: true`,

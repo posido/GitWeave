@@ -88,7 +88,8 @@ export const en = {
 	secretOverride: 'Push anyway once',
 	secretAllowAlways: 'Always allow',
 	secretAllowAlwaysDesc:
-		'"Always allow" pushes to {{repository}} and remembers exactly the credentials shown here, for this repository, these files and this device. If one changes, GitWeave asks again. Uploaded credentials stay in the Git history, even if you delete them later.',
+		'"Always allow" pushes and remembers exactly the credentials shown here, for this repository, these files and this device. If one changes, GitWeave asks again. Uploaded credentials stay in the Git history, even if you delete them later.',
+	secretDestination: 'Upload to: {{destination}}',
 	secretAlwaysAllowed: 'Always allowed, does not stop a sync',
 	secretLineInfo: '{{path}} (line {{line}}): {{rule}} ({{preview}})',
 	secretScanClean: 'Secret scan finished with zero findings.',

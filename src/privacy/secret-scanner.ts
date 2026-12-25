@@ -263,6 +263,7 @@ export function scanForSecrets(
 		}
 
 		const matchedOnLine = new Set<string>();
+		let hasKeyHeader = false;
 		const step = MAX_SCAN_WINDOW - SCAN_WINDOW_OVERLAP;
 
 		for (let offset = 0; offset < line.length; offset += step) {
@@ -289,6 +290,13 @@ export function scanForSecrets(
 							match = matcher.exec(windowText);
 							continue;
 						}
+					}
+					if (rule.id === 'private-key-pem') {
+						// The finding for the first header already covers the rest of the line.
+						if (hasKeyHeader) {
+							break;
+						}
+						hasKeyHeader = true;
 					}
 					const start = offset + match.index + match[0].indexOf(rawCandidate);
 					const approved = approvedText(rule.id, lines, lineIdx, start);

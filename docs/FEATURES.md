@@ -56,9 +56,9 @@ The dialog offers three answers:
 
 - **Cancel push** uploads nothing. Remove the credentials from the note, then sync again.
 - **Push anyway once** uploads the shown findings this time. After the next change to the note, GitWeave asks again.
-- **Always allow** also uploads the shown findings, and remembers exactly these credentials for this repository, these files, and this device. If one of them changes, a new one appears, you rename the file, or you turn encryption off, GitWeave asks again. To take back the approvals of a mapping, open its settings and click **Reset** next to **Always allowed credentials**. GitWeave stores only checksums of the credentials, and keeps those in the system keychain.
+- **Always allow** also uploads the shown findings, and remembers exactly these credentials for this repository, these files, and this device. If one of them changes, a new one appears, you rename the file, or you turn encryption off, GitWeave asks again. To take back the approvals of a mapping, open its settings and click **Reset** next to **Always allowed credentials**. GitWeave stores only checksums of the credentials, and keeps those in the system keychain. The button is missing if GitWeave cannot tell where a credential ends.
 
-To allow a line on all your devices, add `gitweave-allow-secret` to it. Written as `%% gitweave-allow-secret %%`, it stays hidden in the reading view of a note. The scan then skips the whole line, including any other credential on it. To share the note as a gist or snippet, write the marker without `%%`, because comments are removed before that scan.
+To allow a line on all your devices, add `gitweave-allow-secret` to it. Written as `%% gitweave-allow-secret %%`, it stays hidden in the reading view of a note. The scan then skips the whole line, including any other credential on it. To share the note as a gist or snippet, or to create an issue from it, write the marker without `%%`, because comments are removed before that scan.
 
 If a finding is gone by the next scheduled sync, the dialog closes by itself.
 

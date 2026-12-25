@@ -1778,7 +1778,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 									),
 							}
 						: {}),
-					repository: `${syncedTarget.owner}/${syncedTarget.repo}`,
+					destination: this.describeTarget(syncedTarget),
 				};
 				if (trigger === 'auto') {
 					const modal = new SecretGuardModal({
@@ -2025,6 +2025,12 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		}
 	}
 
+	/** Names a target so that two mirrors of a repository on different hosts can be told apart. */
+	private describeTarget(target: MappingTarget): string {
+		const account = this.settings.accounts.find(({ id }) => id === target.accountId);
+		return `${account ? `${account.label}: ` : ''}${target.owner}/${target.repo}@${target.branch}`;
+	}
+
 	/** Closes the dialogs of a target and returns what the user entered in them. */
 	private closeTargetDialogs(targetId: string): {
 		choices: Record<string, ConflictResolutionChoice>;
@@ -2080,6 +2086,8 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			return;
 		}
 		conflictDialog?.close();
+		// Closing the secret dialog brought back the question of the dialog below, which is settled as well.
+		this.askedAutomatically.delete(target.id);
 		this.tell(translate(this.settings.locale, 'dialogSettled', { mapping: mapping.label }));
 	}
 
@@ -2760,7 +2768,15 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 
 			// Mappings can overlap, and then the same note is scanned more than once.
 			const uniqueFindings = Array.from(
-				new Map(findings.map((f) => [JSON.stringify([f.path, f.line, f.ruleId, f.redactedPreview]), f])).values(),
+				findings
+					.reduce((unique, finding) => {
+						const key = JSON.stringify([finding.path, finding.line, finding.ruleId, finding.redactedPreview]);
+						const other = unique.get(key);
+						// It stops a sync as long as one of the mappings has not allowed it.
+						const isAlwaysAllowed = finding.isAlwaysAllowed && (other?.isAlwaysAllowed ?? true);
+						return unique.set(key, { ...finding, isAlwaysAllowed });
+					}, new Map<string, SecretFinding>())
+					.values(),
 			);
 			this.tell(translate(this.settings.locale, 'secretScanFound', { count: uniqueFindings.length }));
 			new SecretGuardModal({

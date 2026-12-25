@@ -2026,6 +2026,13 @@ function isDelimiterLike(line: string): boolean {
 }
 
 const MAX_DAMAGED_FRONTMATTER_LINES = 50;
+const MAX_FRONTMATTER_LINE_LENGTH = 1000;
+
+/** A single word, optionally followed by a comment or the next key. Anything longer is prose. */
+function looksLikeEntryValue(text: string): boolean {
+	const next = text.trim().split(/\s+/, 2)[1];
+	return next === undefined || /^(?:#.*|[},]+|[\w"'-]+:)$/.test(next);
+}
 
 /**
  * True when a note starts with something that was meant as frontmatter but is not, and that has an entry which can
@@ -2041,14 +2048,17 @@ function hasDamagedFrontmatter(content: string, excludeKeys: string[]): boolean 
 	const quotes = '["\'*_`]*';
 	const privateLine = new RegExp(`^[\\s{]*${quotes}private${quotes}\\s*:`, 'i');
 	// Elsewhere in a line, or for other keys, only a single word after the colon looks like an entry and not like prose.
-	const entry = new RegExp(`(?:^|[\\s"'*_\`{,])(?:${names})${quotes}\\s*:\\s*[^\\s,}]*[\\s,}]*(?:$|[^\\s:]+:)`, 'i');
+	const key = new RegExp(`(?:^|[\\s"'*_\`{,])(?:${names})${quotes}\\s*:`, 'gi');
+	const hasEntry = (line: string): boolean =>
+		line.length <= MAX_FRONTMATTER_LINE_LENGTH &&
+		Array.from(line.matchAll(key)).some((match) => looksLikeEntryValue(line.slice(match.index + match[0].length)));
 	for (const rawLine of lines.slice(openIndex + 1, openIndex + 1 + MAX_DAMAGED_FRONTMATTER_LINES)) {
 		const line = rawLine.replace(/\\/g, '');
 		if (isDelimiterLike(rawLine)) {
 			return false;
 		}
 		const isListItem = /^\s*[-*+]\s/.test(line);
-		if (!isListItem && (privateLine.test(line) || entry.test(line))) {
+		if (!isListItem && (privateLine.test(line) || hasEntry(line))) {
 			return true;
 		}
 		// Blank lines, entries, comments, list items and indented lines can belong to frontmatter. Other text cannot.

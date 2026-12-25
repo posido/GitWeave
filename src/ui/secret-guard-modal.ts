@@ -10,8 +10,8 @@ export interface SecretGuardModalOptions {
 	onOverrideOnce?: () => Promise<void>;
 	/** Remembers the shown findings. The push then continues like after `onOverrideOnce`. */
 	onAllowAlways?: () => void;
-	/** Repository that the findings would be uploaded to. */
-	repository?: string;
+	/** Where the findings would be uploaded to. */
+	destination?: string;
 	onModalClose?: () => void;
 }
 
@@ -45,6 +45,9 @@ export class SecretGuardModal extends Modal {
 		banner.createDiv({
 			text: translate(locale, auditOnly ? 'secretAuditDesc' : 'secretDesc'),
 		});
+		if (this.opts.destination) {
+			banner.createDiv({ text: translate(locale, 'secretDestination', { destination: this.opts.destination }) });
+		}
 
 		const list = contentEl.createDiv({ cls: 'gitweave-secret-list' });
 		for (const finding of findings) {
@@ -66,7 +69,7 @@ export class SecretGuardModal extends Modal {
 
 		const { onAllowAlways } = this.opts;
 		if (!auditOnly && onAllowAlways) {
-			contentEl.createDiv({ cls: 'gitweave-muted', text: translate(locale, 'secretAllowAlwaysDesc', { repository: this.opts.repository ?? '' }) });
+			contentEl.createDiv({ cls: 'gitweave-muted', text: translate(locale, 'secretAllowAlwaysDesc') });
 		}
 
 		const footer = contentEl.createDiv({ cls: 'gitweave-modal-footer' });

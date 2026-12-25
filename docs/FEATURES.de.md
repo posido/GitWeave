@@ -56,9 +56,9 @@ Der Dialog bietet drei Antworten:
 
 - **Push abbrechen** lädt nichts hoch. Entferne die Zugangsdaten aus der Notiz und synchronisiere erneut.
 - **Einmalig trotzdem pushen** lädt die gezeigten Funde dieses Mal hoch. Nach der nächsten Änderung an der Notiz fragt GitWeave wieder.
-- **Dauerhaft erlauben** lädt die gezeigten Funde ebenfalls hoch und merkt sich genau diese Zugangsdaten für dieses Repository, diese Dateien und dieses Gerät. Ändern sie sich, kommen neue dazu, benennst du die Datei um oder schaltest du die Verschlüsselung aus, fragt GitWeave wieder. Um die Freigaben einer Zuordnung zurückzunehmen, öffne ihre Einstellungen und klicke neben **Dauerhaft erlaubte Zugangsdaten** auf **Zurücksetzen**. GitWeave speichert nur Prüfsummen der Zugangsdaten, und zwar im Schlüsselbund des Systems.
+- **Dauerhaft erlauben** lädt die gezeigten Funde ebenfalls hoch und merkt sich genau diese Zugangsdaten für dieses Repository, diese Dateien und dieses Gerät. Ändern sie sich, kommen neue dazu, benennst du die Datei um oder schaltest du die Verschlüsselung aus, fragt GitWeave wieder. Um die Freigaben einer Zuordnung zurückzunehmen, öffne ihre Einstellungen und klicke neben **Dauerhaft erlaubte Zugangsdaten** auf **Zurücksetzen**. GitWeave speichert nur Prüfsummen der Zugangsdaten, und zwar im Schlüsselbund des Systems. Der Knopf fehlt, wenn GitWeave nicht erkennt, wo die Zugangsdaten enden.
 
-Willst du eine Zeile auf allen Geräten erlauben, schreib `gitweave-allow-secret` hinein. Als `%% gitweave-allow-secret %%` bleibt der Zusatz in der Leseansicht der Notiz unsichtbar. Die Prüfung überspringt dann die ganze Zeile, auch weitere Zugangsdaten darin. Willst du die Notiz als Gist oder Snippet teilen, schreib den Zusatz ohne `%%`, denn Kommentare werden vor dieser Prüfung entfernt.
+Willst du eine Zeile auf allen Geräten erlauben, schreib `gitweave-allow-secret` hinein. Als `%% gitweave-allow-secret %%` bleibt der Zusatz in der Leseansicht der Notiz unsichtbar. Die Prüfung überspringt dann die ganze Zeile, auch weitere Zugangsdaten darin. Willst du die Notiz als Gist oder Snippet teilen oder ein Issue daraus anlegen, schreib den Zusatz ohne `%%`, denn Kommentare werden vor dieser Prüfung entfernt.
 
 Ist ein Fund beim nächsten automatischen Sync nicht mehr da, schließt sich der Dialog von selbst.
 

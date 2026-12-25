@@ -75,7 +75,8 @@ export class ConflictModal extends Modal {
 	private readonly resolutions = new Map<string, ConflictResolutionChoice>();
 	private resolving = false;
 	private isClosed = false;
-	private isSettled = false;
+	/** Files whose text was not used, once nothing can be applied any more. */
+	private settledPaths: string[] | null = null;
 	/** The last text the user typed for each file in conflict. It is kept while they look at another version. */
 	private readonly typedTexts = new Map<string, string>();
 	private showSettledNotice: ((paths: string[]) => void) | null = null;
@@ -113,8 +114,8 @@ export class ConflictModal extends Modal {
 
 	/** The entered text was not used, and nothing can be applied any more. It stays there to be copied. */
 	showSettled(paths: string[]): void {
-		if (!this.isSettled && !this.isClosed) {
-			this.isSettled = true;
+		if (!this.settledPaths && !this.isClosed) {
+			this.settledPaths = paths;
 			this.showSettledNotice?.(paths);
 		}
 	}
@@ -132,6 +133,7 @@ export class ConflictModal extends Modal {
 
 		const buttonGroups: HTMLButtonElement[][] = [];
 		const interactiveEditors: HTMLTextAreaElement[] = [];
+		const showTypedTexts: (() => void)[] = [];
 
 		for (const item of conflicts) {
 			const card = contentEl.createDiv({ cls: 'gitweave-conflict-card' });
@@ -232,6 +234,11 @@ export class ConflictModal extends Modal {
 			if (!isEnteredText(initial)) {
 				selectInitial();
 			}
+			showTypedTexts.push(() => {
+				if (this.typedTexts.has(item.path)) {
+					selectTyped('conflictSelectedEdited');
+				}
+			});
 			if (editor && canEdit) {
 				interactiveEditors.push(editor);
 				editor.addEventListener('input', () => {
@@ -279,16 +286,18 @@ export class ConflictModal extends Modal {
 		const setBusy = (busy: boolean): void => {
 			this.resolving = busy;
 			for (const btn of buttonGroups.flat()) {
-				btn.disabled = busy || this.isSettled;
+				btn.disabled = busy || this.settledPaths !== null;
 			}
 			for (const editor of interactiveEditors) {
 				editor.disabled = busy;
 			}
-			refocusIfFree(busy, this.isSettled ? cancelBtn : applyBtn);
+			refocusIfFree(busy, this.settledPaths ? cancelBtn : applyBtn);
 		};
 		this.showSettledNotice = (paths) => {
 			const { activeElement } = contentEl.ownerDocument;
 			const losesFocus = buttonGroups.flat().some((button) => button === activeElement);
+			// The user is asked to copy their text, so show it even if they were looking at another version.
+			showTypedTexts.forEach((show) => show());
 			for (const editor of interactiveEditors) {
 				editor.readOnly = true;
 			}
@@ -306,6 +315,9 @@ export class ConflictModal extends Modal {
 				cancelBtn.focus({ preventScroll: true });
 			}
 		};
+		if (this.settledPaths) {
+			this.showSettledNotice(this.settledPaths);
+		}
 		applyBtn.addEventListener('click', () => {
 			if (this.resolving) {
 				return;
@@ -318,7 +330,7 @@ export class ConflictModal extends Modal {
 			void this.opts
 				.onResolve(result)
 				.then((ok) => {
-					if (ok && !this.isSettled) {
+					if (ok && !this.settledPaths) {
 						if (!this.isClosed) {
 							this.close();
 						}

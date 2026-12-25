@@ -680,3 +680,11 @@ ts	id	event	commit	hash	note	result
 2026-12-25T15:36:28Z	journal-recovery	sync	a5b41dd	5866501a1fa98737	Read the review fixes: approvals per target and upload kind, narrower damaged-frontmatter check. Models re-run.	holds
 2026-12-25T15:36:28Z	sync-system-model	sync	a5b41dd	fc23c2d15df476ee	Read the review fixes: approvals per target and upload kind, narrower damaged-frontmatter check. Models re-run.	holds
 2026-12-25T15:36:29Z	privacy-secret-gate	sync	a5b41dd	0f0723e1b0d6b1f5	Read the review fixes: approvals per target and upload kind, narrower damaged-frontmatter check. Models re-run.	holds
+2026-12-25T15:51:26Z	reconciler-safety	run	6a5b49f	af3b501fe2982043	exit 0, 0.3 s	holds
+2026-12-25T15:51:26Z	privacy-secret-gate	run	6a5b49f	d750b8cdf5eb36eb	exit 0, 0.3 s	holds
+2026-12-25T15:51:26Z	journal-recovery	run	6a5b49f	5866501a1fa98737	exit 0, 0.2 s	holds
+2026-12-25T15:51:27Z	sync-system-model	run	6a5b49f	1aa88aa47d3bfc6d	exit 0, 0.3 s	holds
+2026-12-25T15:51:28Z	reconciler-safety	sync	6a5b49f	af3b501fe2982043	Read the last review fixes: entry values in damaged frontmatter, one finding per key header line. Models re-run.	holds
+2026-12-25T15:51:29Z	journal-recovery	sync	6a5b49f	5866501a1fa98737	Read the last review fixes: entry values in damaged frontmatter, one finding per key header line. Models re-run.	holds
+2026-12-25T15:51:30Z	sync-system-model	sync	6a5b49f	1aa88aa47d3bfc6d	Read the last review fixes: entry values in damaged frontmatter, one finding per key header line. Models re-run.	holds
+2026-12-25T15:51:30Z	privacy-secret-gate	sync	6a5b49f	d750b8cdf5eb36eb	Read the last review fixes: entry values in damaged frontmatter, one finding per key header line. Models re-run.	holds

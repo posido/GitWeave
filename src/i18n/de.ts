@@ -90,7 +90,8 @@ export const de: Record<TranslationKey, string> = {
 	secretOverride: 'Einmalig trotzdem pushen',
 	secretAllowAlways: 'Dauerhaft erlauben',
 	secretAllowAlwaysDesc:
-		'"Dauerhaft erlauben" pusht nach {{repository}} und merkt sich genau die hier gezeigten Zugangsdaten, und zwar für dieses Repository, diese Dateien und dieses Gerät. Ändern sie sich, fragt GitWeave wieder. Hochgeladene Zugangsdaten bleiben in der Git-Historie, auch wenn du sie später löschst.',
+		'"Dauerhaft erlauben" pusht und merkt sich genau die hier gezeigten Zugangsdaten, und zwar für dieses Repository, diese Dateien und dieses Gerät. Ändern sie sich, fragt GitWeave wieder. Hochgeladene Zugangsdaten bleiben in der Git-Historie, auch wenn du sie später löschst.',
+	secretDestination: 'Ziel des Uploads: {{destination}}',
 	secretAlwaysAllowed: 'Dauerhaft erlaubt, hält keinen Sync auf',
 	secretLineInfo: '{{path}} (Zeile {{line}}): {{rule}} - {{preview}}',
 	secretScanClean: 'Secret-Prüfung ohne Funde abgeschlossen.',
