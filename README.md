@@ -18,6 +18,12 @@
 </p>
 
 <p>
+  Deutsch:
+  <a href="docs/QUICKSTART.de.md">Schnellstart</a> &middot;
+  <a href="docs/FEATURES.de.md">Funktionen</a>
+</p>
+
+<p>
   <img src="https://img.shields.io/badge/Obsidian-1.13%2B-7c3aed?logo=obsidian&logoColor=white" alt="Obsidian 1.13+" />
   <img src="https://img.shields.io/badge/Desktop_%26_Mobile-HTTPS_only-2563eb" alt="Desktop and Mobile" />
   <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white" alt="TypeScript strict" />
@@ -70,11 +76,11 @@ GitWeave follows Obsidian Developer Policies and Community Scorecard rules:
 
 Requires Obsidian 1.13.0 or newer on desktop or mobile. Follow the full step-by-step setup guide in [docs/QUICKSTART.md](docs/QUICKSTART.md).
 
-1. Obsidian Community Plugins (recommended once listed): Open **Settings -> Community plugins -> Browse**, search for **GitWeave**, click **Install**, and click **Enable**.
+1. Obsidian Community Plugins (recommended): Open **Settings -> Community plugins -> Browse**, search for **GitWeave**, click **Install**, and click **Enable**.
 2. BRAT (1-click install and updates on desktop and mobile): Install **BRAT** from Community plugins, open **Settings -> BRAT -> Add Beta plugin**, and enter `https://github.com/posido/GitWeave`.
 3. Manual install from GitHub Releases: Download `main.js`, `manifest.json`, and `styles.css` from [GitHub Releases](https://github.com/posido/GitWeave/releases) into `<Vault>/.obsidian/plugins/gitweave/`. Reload plugins in Obsidian and toggle **GitWeave** on.
 
-See [docs/QUICKSTART.md](docs/QUICKSTART.md) for token scopes, folder mappings, and second-device setup, and [docs/FEATURES.md](docs/FEATURES.md) for the full feature guide.
+See [docs/QUICKSTART.md](docs/QUICKSTART.md) for token scopes, folder mappings, and second-device setup, and [docs/FEATURES.md](docs/FEATURES.md) for the full feature guide. Both guides are also available in German: [Schnellstart](docs/QUICKSTART.de.md) and [Funktionen](docs/FEATURES.de.md).
 
 ## Development and verification
 

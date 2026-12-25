@@ -1,12 +1,14 @@
 # GitWeave Quickstart
 
+English | [Deutsch](QUICKSTART.de.md)
+
 Get started with GitWeave in Obsidian on desktop or mobile in a few minutes.
 
 Requires Obsidian 1.13.0 or newer.
 
 ## 1. Install the plugin
 
-### Option A: Obsidian Community Plugins (recommended once listed)
+### Option A: Obsidian Community Plugins (recommended)
 
 1. Open **Settings -> Community plugins** and turn off **Restricted mode** if prompted.
 2. Click **Browse** and search for **GitWeave**.
@@ -14,7 +16,7 @@ Requires Obsidian 1.13.0 or newer.
 
 ### Option B: BRAT (1-click desktop and mobile install from GitHub Releases)
 
-Use [BRAT](https://github.com/TfTHacker/obsidian42-brat) to install and auto-update GitWeave directly from GitHub Releases before directory listing finishes.
+Use [BRAT](https://github.com/TfTHacker/obsidian42-brat) to install and auto-update GitWeave directly from GitHub Releases.
 
 1. Open **Settings -> Community plugins -> Browse**, install **BRAT**, and enable it.
 2. Open **Settings -> BRAT** and click **Add Beta plugin**.
@@ -50,9 +52,12 @@ GitWeave syncs over HTTPS and needs a scoped personal access token from your Git
 2. Enter a **Mapping label** and set **Vault folder**. Leave **Vault folder** empty to sync the entire vault, or enter a subfolder such as `Notes/Work`.
 3. Pick your **Forge account** and click **Load repositories**, or click **Create repository** to create a private repository right from Obsidian.
 4. Select your repository (`[Private]` or `[Not private]` badge shown), then click **Load branches** and pick your target branch (for example `main`).
+   - **Load branches** asks the host which branches the repository has and shows them as a list. It changes nothing in the repository or in your vault.
+   - An empty repository has no branches yet, so GitWeave reports `Loaded 0 branches.` Keep the name in **Target branch** (usually `main`). The first upload creates the branch.
+   - If the repository already has commits, use a branch that exists. GitWeave does not create a new target branch there.
 5. Keep **Require private repository** turned on unless you intentionally publish this folder to a public repository.
 6. Choose **Sync direction** (`Bidirectional`, `Push only`, or `Pull only`) and **Auto-sync schedule** (`Manual only`, `On interval`, `On file change`, or `On startup`).
-7. Choose **Commit mode** (`Direct commit to target branch` or `Draft branch and pull request`).
+7. Choose **Commit mode** (`Direct commit to target branch` or `Draft branch and pull request`). For an empty repository, run the first sync with `Direct commit to target branch`, because a pull request needs an existing target branch.
 8. Keep **Enable privacy gate** and **Enable pre-push secret guard** turned on.
 9. Optional: turn on **Enable end-to-end encryption** and enter an **Encryption passphrase** to encrypt files locally before upload.
 10. Click **Save mapping**. See [docs/FEATURES.md](FEATURES.md) for multi-forge fan-out, signature verification, private note sharing, vault changelogs, issue sync, and large-file rules.
@@ -75,6 +80,14 @@ GitWeave syncs over HTTPS and needs a scoped personal access token from your Git
 ## 7. Privacy controls and ignore rules
 
 - Exclude an entire note by adding `sync: false` or `private: true` to its YAML frontmatter.
-- Switch a mapping to opt-in publishing by turning on **Require frontmatter "publish: true"**.
+- Upload only notes you have marked by turning on **Require frontmatter "publish: true"**. GitWeave then skips every note that does not have this entry in its YAML frontmatter:
+
+  ```yaml
+  ---
+  publish: true
+  ---
+  ```
+
+  Leave the option off if you want to sync all your notes. [Upload only marked notes](FEATURES.md#upload-only-marked-notes) explains the details.
 - Strip private paragraphs only on upload by wrapping them in `%%private ... %%` or `<!-- gitweave:private -->...<!-- /gitweave:private -->`.
 - Add a `gitweave.ignore` file inside any mapped folder with gitignore-style patterns (one per line) for per-folder excludes.
