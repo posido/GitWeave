@@ -998,6 +998,11 @@ describe('note history across renames', () => {
 		await github.host.commit('create', { 'private/a.md': LONG });
 		await github.host.commit('move in', { 'private/a.md': null, 'docs/a.md': LONG });
 		expect(messages(await github.history('Notes/a.md'))).toEqual(['move in']);
+		await github.host.commit('move out', { 'docs/a.md': null, 'private/a.md': LONG });
+		await github.host.commit('move in again', { 'private/a.md': null, 'docs/a.md': LONG });
+		const page = await github.history('Notes/a.md');
+		expect(messages(page)).toEqual(['move in again']);
+		expect(page.next).toBeNull();
 	});
 
 	it('still shows the versions when the rename check fails', async () => {

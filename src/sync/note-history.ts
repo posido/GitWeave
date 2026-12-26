@@ -134,7 +134,7 @@ async function findRename(
 					return { renamedIn: sha, previousPath };
 				}
 				const status = check.value.find((change) => change.path === remotePath)?.status;
-				if (status === 'renamed' && (sha === lastSha || provider.kind === 'gitlab')) {
+				if (status === 'renamed') {
 					return { renamedIn: sha };
 				}
 				result.isShortPage = sha === lastSha && status === 'modified';
