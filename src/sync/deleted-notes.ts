@@ -1,4 +1,4 @@
-import { ForgeHttpError } from '../providers/http';
+import { isRefusal } from '../providers/http';
 import type {
 	CommitFileChange,
 	CommitPointer,
@@ -7,6 +7,7 @@ import type {
 	RemoteTreeEntry,
 } from '../providers/provider';
 import { isSafeRelativePath, stripPrefix } from '../util/paths';
+import { mayRemovePaths, readCommitClaim } from './commit-claim';
 import { baseNameOf, extensionOf, isSameNote } from './note-history';
 
 /** Commits whose changes are read one by one. */
@@ -70,40 +71,6 @@ export interface DeletedNotesQuery {
 	isEncrypted: boolean;
 	onProgress?: (checkedCommits: number) => void;
 	isCancelled?: () => boolean;
-}
-
-/** What a commit message by GitWeave says about files that lost their path. */
-export interface CommitClaim {
-	/** The commit deleted files, or may have done so. */
-	deletes: boolean;
-	renames: boolean;
-}
-
-/** Reads the summary in a commit message that GitWeave wrote. `null` for any other commit. */
-export function readCommitClaim(message: string, template: string): CommitClaim | null {
-	const start = template.indexOf('{{summary}}');
-	if (start === -1) {
-		return null;
-	}
-	const toPattern = (text: string): string =>
-		text
-			.split(/\{\{(?:mapping|timestamp|summary)\}\}/)
-			.map((fixed) => fixed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-			.join('.*');
-	const part = '(?:->|[+~-]|merge )\\d+';
-	const pattern = new RegExp(
-		`^${toPattern(template.slice(0, start))}(${part}(?:, ${part})*)${toPattern(template.slice(start + '{{summary}}'.length))}$`,
-	);
-	const summary = pattern.exec(message.trim())?.[1];
-	if (summary === undefined) {
-		return null;
-	}
-	const parts = summary.split(', ');
-	return {
-		// Up to version 0.1.3, a file that was deleted to resolve a conflict counted only as merged.
-		deletes: parts.some((item) => /^(?:-|merge )\d/.test(item)),
-		renames: parts.some((item) => item.startsWith('->')),
-	};
 }
 
 /**
@@ -346,8 +313,7 @@ class DeletedNotesSearch {
 			this.ensureNotCancelled();
 			const listed = await provider.listCommitPage(owner, repo, headSha, page, perPage);
 			for (const commit of listed) {
-				const claim = readCommitClaim(commit.message, commitMessageTemplate);
-				if (!claim || claim.deletes || claim.renames) {
+				if (mayRemovePaths(commit.message, commitMessageTemplate)) {
 					suspects.push(this.commits.length);
 				}
 				this.commits.push(commit);
@@ -636,13 +602,6 @@ class DeletedNotesSearch {
 			}
 		}
 	}
-}
-
-/** The host refuses further requests, so trying another way is pointless. */
-function isRefusal(error: unknown): boolean {
-	return (
-		error instanceof ForgeHttpError && (error.isRateLimit || error.status === 401 || error.status === 403)
-	);
 }
 
 function isLink(entry: RemoteTreeEntry): boolean {

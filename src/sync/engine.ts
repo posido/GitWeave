@@ -4074,6 +4074,7 @@ export class GitWeaveSyncEngine {
 				repo: target.repo,
 				remoteFolder: target.remotePath,
 				isEncrypted: mapping.encryption.enabled,
+				commitMessageTemplate: this.deps.getPersistedData().settings.commitMessageTemplate,
 				readContent: (commitSha, remotePath) =>
 					this.readRevisionBytesOrNull(mapping, target, commitSha, remotePath),
 			},

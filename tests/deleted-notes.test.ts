@@ -15,7 +15,8 @@ import type {
 	RemoteBranchTree,
 	RemoteTreeEntry,
 } from '../src/providers/provider';
-import { readCommitClaim, type DeletedNote } from '../src/sync/deleted-notes';
+import { readCommitClaim } from '../src/sync/commit-claim';
+import type { DeletedNote } from '../src/sync/deleted-notes';
 import { GitWeaveSyncEngine } from '../src/sync/engine';
 import { isSameNote, loadNoteHistoryPage, type NoteHistoryPage } from '../src/sync/note-history';
 import { BACKUP_ROOT_DIR, type VaultFileEntry, type VaultStorageAdapter } from '../src/sync/snapshots';
@@ -833,6 +834,51 @@ describe('note history across renames', () => {
 		expect(vault.fileExists('Notes/first.md')).toBe(false);
 	});
 
+	it.each([
+		['github', false, false],
+		['gitlab', false, false],
+		['gitlab', true, false],
+		['forgejo', false, false],
+		['github', false, true],
+	] as const)('goes through a name that the note had twice (%s, follows: %s, encrypted: %s)', async (kind, follows, enabled) => {
+		const { host, vault, sync, history } = setup(kind, enabled ? encrypted : {});
+		host.followsRenames = follows;
+		await vault.writeBinary('Notes/a.md', utf8ToBytes(LONG));
+		await vault.writeBinary('Notes/other.md', utf8ToBytes('other'));
+		await sync();
+		await vault.renameFile('Notes/a.md', 'Notes/b.md');
+		await sync();
+		await vault.writeBinary('Notes/b.md', utf8ToBytes(`${LONG}five\n`));
+		await sync();
+		await vault.renameFile('Notes/b.md', 'Notes/a.md');
+		await sync();
+		await vault.writeBinary('Notes/a.md', utf8ToBytes(`${LONG}six\n`));
+		await sync();
+		const page = await history('Notes/a.md');
+		expect(page.entries.map((entry) => entry.remotePath)).toEqual(['a.md', 'a.md', 'b.md', 'b.md', 'a.md']);
+		expect(new Set(page.entries.map((entry) => entry.sha)).size).toBe(5);
+		expect(page.next).toBeNull();
+	});
+
+	it('keeps the versions from before a note was deleted and restored', async () => {
+		const { host, history } = setup();
+		await host.commit('create', { 'a.md': LONG, 'x.md': 'x' });
+		await host.commit('drop', { 'a.md': null });
+		await host.commit('restore', { 'a.md': LONG });
+		expect(messages(await history('Notes/a.md'))).toEqual(['restore', 'drop', 'create']);
+	});
+
+	it('asks for the changes of a GitWeave commit only if it removed something', async () => {
+		const { host, vault, sync, history } = setup();
+		for (let index = 0; index < 8; index += 1) {
+			await vault.writeBinary('Notes/a.md', utf8ToBytes(`${LONG}${index}\n`));
+			await sync();
+		}
+		host.requests.length = 0;
+		expect((await history('Notes/a.md')).entries).toHaveLength(8);
+		expect(host.requests.filter((request) => request.startsWith('changes'))).toHaveLength(1);
+	});
+
 	it('splits the history of a server that follows renames without saying so', async () => {
 		const { host, history } = setup('gitlab');
 		host.followsRenames = true;
@@ -863,6 +909,7 @@ describe('note history across renames', () => {
 			repo: 'vault',
 			remoteFolder: '',
 			isEncrypted: false,
+			commitMessageTemplate: 'Vault sync: {{summary}} ({{timestamp}})',
 			readContent: () => Promise.resolve(null),
 		};
 		for (const limit of [1, 2, 3, 4, 25]) {

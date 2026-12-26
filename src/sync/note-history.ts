@@ -1,11 +1,16 @@
+import { isRefusal } from '../providers/http';
 import type { CommitFileChange, FileCommitEntry, GitForgeProvider } from '../providers/provider';
 import { tryDecodeStrictUtf8Text } from '../util/encoding';
 import { isSafeRelativePath, stripPrefix } from '../util/paths';
+import { mayRemovePaths } from './commit-claim';
 
 export const NOTE_HISTORY_PAGE_SIZE = 25;
 
 /** Names that one page follows back at most. Older ones come with the next page. */
 const MAX_RENAMES_PER_PAGE = 5;
+
+/** Commits that are checked for a rename at the same time. */
+const PARALLEL_CHECKS = 5;
 
 /** Removed files per commit that are compared with a new note to find its earlier name. */
 const MAX_RENAME_CANDIDATES = 6;
@@ -41,6 +46,7 @@ export interface NoteHistorySource {
 	/** Synced folder of the repository. A note that came from elsewhere starts its history here. */
 	remoteFolder: string;
 	isEncrypted: boolean;
+	commitMessageTemplate: string;
 	/** Decrypted content of a file at a commit. `null` if it cannot be read. */
 	readContent: (commitSha: string, remotePath: string) => Promise<Uint8Array | null>;
 }
@@ -58,78 +64,90 @@ export async function loadNoteHistoryPage(
 		const { remotePath, ref, page, skipSha } = cursor;
 		const listed = await provider.listFileHistory(owner, repo, ref, remotePath, limit, page);
 		const hasMore = listed.length >= limit;
-		let batch = listed.filter((entry) => entry.sha !== skipSha);
+		const batch = listed.filter((entry) => entry.sha !== skipSha);
 		const oldestSha = batch.at(-1)?.sha ?? cursor.oldestSha;
-		let previousPath: string | null = null;
-		let renamedIn: string | undefined;
-		let hasOlder = hasMore;
-		let renameCheckError: string | undefined;
-		if (oldestSha && (!hasMore || provider.kind === 'gitlab')) {
-			try {
-				renamedIn = oldestSha;
-				let changes = await provider.getCommitChanges(owner, repo, oldestSha);
-				if (provider.kind === 'gitlab' && !changes.some((change) => change.path === remotePath)) {
-					// This server followed the rename without saying so: the list continues under the earlier name.
-					const own = await cutAtRename(source, batch, remotePath);
-					if (own) {
-						batch = own.batch;
-						changes = own.changes;
-						renamedIn = batch.at(-1)?.sha;
-						hasOlder = false;
-					}
-				}
-				const status = changes.find((change) => change.path === remotePath)?.status;
-				if (status === 'renamed') {
-					// Whatever such a server lists from here on belongs to the earlier name.
-					hasOlder = false;
-				} else if (status === 'modified' && batch.length > 0) {
-					// This was not the note's first commit, so the server sent fewer entries than asked for.
-					hasOlder = true;
-				}
-				if (renamedIn) {
-					previousPath = await findPreviousPath(source, renamedIn, remotePath, changes);
-				}
-			} catch (error: unknown) {
-				// The versions found so far are still worth showing.
-				renameCheckError = error instanceof Error ? error.message : String(error);
-			}
-		}
-		entries.push(...batch.map((entry) => ({ ...entry, remotePath })));
-		if (previousPath && renamedIn) {
-			cursor = { remotePath: previousPath, ref: renamedIn, page: 1, skipSha: renamedIn };
-		} else {
+		const { renamedIn, previousPath, isShortPage, error } = await findRename(
+			source,
+			batch,
+			remotePath,
+			hasMore ? undefined : oldestSha,
+		);
+		// Older commits in the list belong to another note, or to a time when this one had the same name before.
+		const own = renamedIn === undefined ? batch : batch.slice(0, batch.findIndex(({ sha }) => sha === renamedIn) + 1);
+		entries.push(...own.map((entry) => ({ ...entry, remotePath })));
+		if (previousPath === undefined || renamedIn === undefined) {
+			const hasOlder = renamedIn === undefined && (hasMore || (isShortPage === true && batch.length > 0));
 			return {
 				entries,
 				next: hasOlder ? { ...cursor, page: page + 1, oldestSha } : null,
-				...(renameCheckError ? { renameCheckError } : {}),
+				...(error === undefined ? {} : { renameCheckError: error }),
 			};
 		}
+		cursor = { remotePath: previousPath, ref: renamedIn, page: 1, skipSha: renamedIn };
 		if (entries.length >= limit || renames >= MAX_RENAMES_PER_PAGE) {
 			return { entries, next: cursor };
 		}
 	}
 }
 
-/** The commits of `batch` that changed the note under its current name, and what the oldest of them changed. */
-async function cutAtRename(
+interface RenameCheck {
+	/** Newest commit that gave the note its current name. The history under this name ends there. */
+	renamedIn?: string;
+	/** What the note was called before, if that name belongs to the synced folder. */
+	previousPath?: string;
+	/** The last commit did not create the note, so the server sent fewer entries than asked for. */
+	isShortPage?: boolean;
+	/** Why a commit could not be checked. */
+	error?: string;
+}
+
+/**
+ * Finds the newest commit of `batch` that renamed the note. The list can go on behind it, because the note had
+ * the same name before, or because the server follows renames without saying so. `lastSha` is the oldest commit
+ * of a list that is complete.
+ */
+async function findRename(
 	source: NoteHistorySource,
 	batch: readonly FileCommitEntry[],
 	remotePath: string,
-): Promise<{ batch: FileCommitEntry[]; changes: CommitFileChange[] } | null> {
-	let own: { batch: FileCommitEntry[]; changes: CommitFileChange[] } | null = null;
-	let from = 0;
-	let to = batch.length - 1;
-	while (from < to) {
-		const middle = Math.floor((from + to) / 2);
-		const changes = await source.provider.getCommitChanges(source.owner, source.repo, batch[middle]?.sha ?? '');
-		if (changes.some((change) => change.path === remotePath)) {
-			own = { batch: batch.slice(0, middle + 1), changes };
-			from = middle + 1;
-		} else {
-			to = middle;
+	lastSha: string | undefined,
+): Promise<RenameCheck> {
+	const { provider, owner, repo, commitMessageTemplate } = source;
+	const suspects = batch
+		.filter(({ sha, message }) => sha !== lastSha && mayRemovePaths(message, commitMessageTemplate))
+		.map(({ sha }) => sha);
+	if (lastSha !== undefined) {
+		suspects.push(lastSha);
+	}
+	const result: RenameCheck = {};
+	for (let start = 0; start < suspects.length; start += PARALLEL_CHECKS) {
+		const shas = suspects.slice(start, start + PARALLEL_CHECKS);
+		const checks = await Promise.allSettled(shas.map((sha) => provider.getCommitChanges(owner, repo, sha)));
+		for (const [index, check] of checks.entries()) {
+			const sha = shas[index];
+			try {
+				if (check.status === 'rejected') {
+					throw check.reason;
+				}
+				const previousPath = await findPreviousPath(source, sha ?? '', remotePath, check.value);
+				if (previousPath !== null) {
+					return { renamedIn: sha, previousPath };
+				}
+				const status = check.value.find((change) => change.path === remotePath)?.status;
+				if (status === 'renamed' && (sha === lastSha || provider.kind === 'gitlab')) {
+					return { renamedIn: sha };
+				}
+				result.isShortPage = sha === lastSha && status === 'modified';
+			} catch (error: unknown) {
+				// The versions found so far are still worth showing.
+				result.error ??= error instanceof Error ? error.message : String(error);
+				if (isRefusal(error)) {
+					return result;
+				}
+			}
 		}
 	}
-	return own;
+	return result;
 }
 
 /** What the note was called before a commit gave it its current name. `null` if the commit created it. */
