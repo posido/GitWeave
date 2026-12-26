@@ -510,6 +510,42 @@ describe('finding deleted notes', () => {
 		await expect(find()).rejects.toThrow('Limit reached');
 	});
 
+	it('uses the answers that still arrive after the request limit is reached, and asks for nothing more', async () => {
+		const { host, find } = setup();
+		await host.commit('start', Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`n${index}.md`, `${index}`])));
+		for (let index = 0; index < 12; index += 1) {
+			await host.commit('drop', { [`n${index}.md`]: null });
+		}
+		const [refused] = host.commits.slice(-3);
+		const answer = host.getCommitChanges.bind(host);
+		host.getCommitChanges = async (owner, repo, sha) => {
+			if (sha === refused?.sha) {
+				throw new ForgeHttpError(429, '', 'Limit reached', true);
+			}
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			return answer(owner, repo, sha);
+		};
+		const result = await find();
+		expect(paths(result.notes)).toEqual(['n11.md', 'n10.md']);
+		expect(result.stoppedBy).toBe('Limit reached');
+		const count = host.requests.length;
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		expect(host.requests.length).toBe(count);
+	});
+
+	it('restores the last version although the changes of the last deletion cannot be read', async () => {
+		const { host, vault, find, engine, mapping, target } = setup();
+		await host.commit('create', { 'a.md': 'old', 'x.md': 'x' });
+		await host.commit('delete', { 'a.md': null });
+		await host.commit('recreate', { 'a.md': 'new' });
+		const last = await host.commit('delete again', { 'a.md': null });
+		host.fail = (request) => (request === `changes ${last}` ? new ForgeHttpError(422, '', 'diff too large') : undefined);
+		const { notes } = await find();
+		expect(notes.map((note) => [note.path, note.lastSeenIn?.message])).toEqual([['a.md', 'recreate']]);
+		await engine.restoreDeletedNote(mapping, target, notes[0]!);
+		expect(vault.text('Notes/a.md')).toBe('new');
+	});
+
 	it('stops when the dialog is closed', async () => {
 		const { host, find } = setup();
 		for (let index = 0; index < 30; index += 1) {
@@ -682,6 +718,22 @@ describe('syncing after a restore', () => {
 	});
 });
 
+describe('files that appear during a restore', () => {
+	it('are not replaced', async () => {
+		const { host, vault, find, engine, mapping, target } = setup();
+		await host.commit('start', { 'a.md': 'a', 'b.md': 'b' });
+		await host.commit('drop', { 'a.md': null });
+		const [note] = (await find()).notes;
+		const read = host.readFileAtCommit.bind(host);
+		host.readFileAtCommit = async (...args) => {
+			await vault.writeBinary('Notes/a.md', utf8ToBytes('written meanwhile'));
+			return read(...args);
+		};
+		await expect(engine.restoreDeletedNote(mapping, target, note!)).rejects.toThrow('already exists');
+		expect(vault.text('Notes/a.md')).toBe('written meanwhile');
+	});
+});
+
 describe('restoring deleted notes from encrypted repositories', () => {
 	it('decrypts the last version', async () => {
 		const { host, vault, sync, find, engine, mapping, target } = setup('github', encrypted);
@@ -783,6 +835,29 @@ describe('note history across renames', () => {
 			}
 			expect(seen, `limit ${limit}`).toEqual(['edit b', 'rename', 'edit a', 'create']);
 		}
+	});
+
+	it('ends where a note came from outside the synced folder, also if the server follows the rename', async () => {
+		const { host, history } = setup('gitlab', {}, { remotePath: 'docs' });
+		host.followsRenames = true;
+		await host.commit('create', { 'private/a.md': LONG });
+		for (let index = 0; index < 20; index += 1) {
+			await host.commit(`private ${index}`, { 'private/a.md': `${LONG}${index}\n` });
+		}
+		await host.commit('move in', { 'private/a.md': null, 'docs/a.md': `${LONG}19\n` });
+		for (let index = 0; index < 9; index += 1) {
+			await host.commit(`docs ${index}`, { 'docs/a.md': `${LONG}d${index}\n` });
+		}
+		const page = await history('Notes/a.md');
+		expect(page.entries).toHaveLength(10);
+		expect(page.entries.at(-1)?.message).toBe('move in');
+		expect(page.next).toBeNull();
+	});
+
+	it('counts repeated lines when it compares notes', () => {
+		const tasks = (line: string): Uint8Array => utf8ToBytes(`# Tasks\n${`- ${line}\n`.repeat(200)}`);
+		expect(isSameNote(tasks('old task'), tasks('new task'))).toBe(false);
+		expect(isSameNote(tasks('old task'), utf8ToBytes(`# Done\n${'- old task\n'.repeat(150)}`))).toBe(true);
 	});
 
 	it('goes on when a server sends smaller pages than asked for', async () => {

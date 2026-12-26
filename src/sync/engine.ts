@@ -4176,15 +4176,23 @@ export class GitWeaveSyncEngine {
 		note: DeletedNote,
 		version?: { sha: string; remotePath: string },
 	): Promise<string> {
+		const { vault } = this.deps;
 		const vaultPath = joinPosixPath(mapping.localFolder, note.path);
-		const restore = async (sha: string, remotePath: string): Promise<string> => {
-			if (this.deps.vault.fileExists(vaultPath)) {
+		const ensureMissing = (): void => {
+			this.ensureCanRestore(mapping);
+			if (vault.fileExists(vaultPath)) {
 				throw new Error(this.t('deletedNoteExists', { path: vaultPath }));
 			}
-			await this.restoreNoteRevision(mapping, target, sha, vaultPath, false, remotePath);
+		};
+		const restore = async (sha: string, remotePath: string): Promise<string> => {
+			const bytes = await this.readRevisionBytes(mapping, target, sha, remotePath);
+			// A sync or the user can have created the file during the download.
+			ensureMissing();
+			await vault.writeBinary(vaultPath, bytes);
 			await this.forgetDeletion(mapping, target, note);
 			return vaultPath;
 		};
+		ensureMissing();
 		if (version) {
 			return restore(version.sha, version.remotePath);
 		}
@@ -4317,6 +4325,16 @@ export class GitWeaveSyncEngine {
 		return tryDecodeStrictUtf8Text(bytes) ?? (/\.md$/i.test(remotePath) ? bytesToUtf8(bytes) : null);
 	}
 
+	private ensureCanRestore(mapping: FolderMapping): void {
+		if (this.deps.isDisposed?.()) {
+			throw new Error('GitWeave restore aborted because the plugin instance was unloaded.');
+		}
+		const folder = normalizePosixPath(mapping.localFolder);
+		if (folder && !this.deps.vault.folderExists(folder)) {
+			throw new Error(this.t('recoveryFolderMissing', { folder }));
+		}
+	}
+
 	async restoreNoteRevision(
 		mapping: FolderMapping,
 		target: MappingTarget,
@@ -4326,19 +4344,7 @@ export class GitWeaveSyncEngine {
 		/** Path of the note in the repository at that commit, if it had another name then. */
 		revisionRemotePath?: string,
 	): Promise<{ targetPath: string; snapshotDir: string | null }> {
-		const ensureNotDisposed = (): void => {
-			if (this.deps.isDisposed?.()) {
-				throw new Error('GitWeave restore aborted because the plugin instance was unloaded.');
-			}
-		};
-		const cleanLocalFolder = normalizePosixPath(mapping.localFolder);
-		const ensureMappedFolderPresent = (): void => {
-			if (cleanLocalFolder && !this.deps.vault.folderExists(cleanLocalFolder)) {
-				throw new Error(this.t('recoveryFolderMissing', { folder: cleanLocalFolder }));
-			}
-		};
-		ensureNotDisposed();
-		ensureMappedFolderPresent();
+		this.ensureCanRestore(mapping);
 		const cleanPath = normalizePosixPath(vaultFilePath);
 		const relPath = stripPrefix(cleanPath, mapping.localFolder);
 		if (!relPath) {
@@ -4350,8 +4356,7 @@ export class GitWeaveSyncEngine {
 			commitSha,
 			revisionRemotePath ?? joinPosixPath(target.remotePath, relPath),
 		);
-		ensureNotDisposed();
-		ensureMappedFolderPresent();
+		this.ensureCanRestore(mapping);
 
 		if (saveAsCopy) {
 			const lastSlash = cleanPath.lastIndexOf('/');
@@ -4370,8 +4375,7 @@ export class GitWeaveSyncEngine {
 				copyPath = `${base} (${shortSha}-${suffix})${ext}`;
 				suffix += 1;
 			}
-			ensureNotDisposed();
-			ensureMappedFolderPresent();
+			this.ensureCanRestore(mapping);
 			await this.deps.vault.writeBinary(copyPath, contentBytes);
 			return { targetPath: copyPath, snapshotDir: null };
 		}
@@ -4387,8 +4391,7 @@ export class GitWeaveSyncEngine {
 					this.deps.isDisposed,
 				)
 			: null;
-		ensureNotDisposed();
-		ensureMappedFolderPresent();
+		this.ensureCanRestore(mapping);
 		await this.deps.vault.writeBinary(cleanPath, contentBytes);
 		return { targetPath: cleanPath, snapshotDir };
 	}

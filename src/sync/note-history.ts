@@ -75,11 +75,17 @@ export async function loadNoteHistoryPage(
 						batch = own.batch;
 						changes = own.changes;
 						renamedIn = batch.at(-1)?.sha;
+						hasOlder = false;
 					}
 				}
-				// Some servers send fewer entries than asked for. A note's first commit does not modify it.
-				hasOlder ||=
-					batch.length > 0 && changes.some((change) => change.path === remotePath && change.status === 'modified');
+				const status = changes.find((change) => change.path === remotePath)?.status;
+				if (status === 'renamed') {
+					// Whatever such a server lists from here on belongs to the earlier name.
+					hasOlder = false;
+				} else if (status === 'modified' && batch.length > 0) {
+					// This was not the note's first commit, so the server sent fewer entries than asked for.
+					hasOlder = true;
+				}
 				if (renamedIn) {
 					previousPath = await findPreviousPath(source, renamedIn, remotePath, changes);
 				}
@@ -177,19 +183,22 @@ export function isSameNote(before: Uint8Array, after: Uint8Array): boolean {
 	if (beforeText === null || afterText === null) {
 		return false;
 	}
-	const beforeLines = contentLines(beforeText);
-	const afterLines = contentLines(afterText);
-	const shared = [...beforeLines].filter((line) => afterLines.has(line)).length;
-	return shared > 0 && shared * 2 >= Math.max(beforeLines.size, afterLines.size);
+	const beforeLines = countLines(beforeText);
+	const afterLines = countLines(afterText);
+	const total = (lines: ReadonlyMap<string, number>): number => [...lines.values()].reduce((sum, count) => sum + count, 0);
+	const shared = [...beforeLines].reduce((sum, [line, count]) => sum + Math.min(count, afterLines.get(line) ?? 0), 0);
+	return shared > 0 && shared * 2 >= Math.max(total(beforeLines), total(afterLines));
 }
 
-function contentLines(text: string): Set<string> {
-	return new Set(
-		text
-			.split('\n')
-			.map((line) => line.trim())
-			.filter((line) => line !== '' && line !== '---'),
-	);
+/** How often each line occurs, without empty ones and the marks around frontmatter. */
+function countLines(text: string): Map<string, number> {
+	const counts = new Map<string, number>();
+	for (const line of text.split('\n').map((item) => item.trim())) {
+		if (line !== '' && line !== '---') {
+			counts.set(line, (counts.get(line) ?? 0) + 1);
+		}
+	}
+	return counts;
 }
 
 export function baseNameOf(path: string): string {

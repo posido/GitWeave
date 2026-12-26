@@ -181,6 +181,23 @@ function addToList(lists: Map<string, string[]>, key: string, path: string): voi
 	}
 }
 
+/** What the host sent about the commits, by position in the commit list. The newest commit has position 0. */
+interface CommitEvidence {
+	changes: Map<number, CommitFileChange[]>;
+	/** Checked commits whose changes the host did not send. */
+	unreadable: Set<number>;
+	/** Commits whose complete file list is compared. */
+	points: Map<number, CommitPointer>;
+	trees: Map<number, ReadonlyMap<string, RemoteTreeEntry>>;
+}
+
+/** Files that a commit removed, and new ones that may have taken their place. */
+interface UnclearRemovals {
+	position: number;
+	removed: string[];
+	added: NewFiles;
+}
+
 class DeletedNotesSearch {
 	private readonly query: DeletedNotesQuery;
 	private readonly head: RemoteBranchTree;
@@ -210,10 +227,7 @@ class DeletedNotesSearch {
 		try {
 			if (this.head.commitSha) {
 				await this.collectPending(this.head.commitSha);
-				const suspects = await this.listSuspects(this.head.commitSha);
-				const checked = suspects.slice(0, MAX_CHECKED_COMMITS);
-				const unreadable = await this.checkCommits(checked);
-				await this.compareTrees(suspects[MAX_CHECKED_COMMITS] ?? this.commits.length, checked.length, unreadable);
+				await this.searchCommits(await this.listSuspects(this.head.commitSha));
 			}
 		} catch (error: unknown) {
 			this.ensureNotCancelled();
@@ -345,61 +359,96 @@ class DeletedNotesSearch {
 		return suspects;
 	}
 
-	/** Returns the positions of commits whose changes the host did not send. */
-	private async checkCommits(positions: readonly number[]): Promise<number[]> {
-		const { provider, owner, repo } = this.query;
-		const changesByPosition = new Map<number, CommitFileChange[]>();
-		const unreadable: number[] = [];
-		let failure: Error | undefined;
+	private async searchCommits(suspects: readonly number[]): Promise<void> {
+		const checked = suspects.slice(0, MAX_CHECKED_COMMITS);
+		const evidence: CommitEvidence = { changes: new Map(), unreadable: new Set(), points: new Map(), trees: new Map() };
+		let unclear: UnclearRemovals[];
+		let oldest: CommitPointer | undefined;
+		let isComplete = false;
 		try {
-			await forEachInParallel(positions, async (position) => {
-				this.ensureNotCancelled();
-				try {
-					const sha = this.commits[position]?.sha ?? '';
-					changesByPosition.set(position, await provider.getCommitChanges(owner, repo, sha));
-				} catch (error: unknown) {
-					if (isRefusal(error)) {
-						throw error;
-					}
-					unreadable.push(position);
-				}
-				this.reportProgress(changesByPosition.size);
-			});
-		} catch (error: unknown) {
-			failure = error instanceof Error ? error : new Error(String(error));
+			await this.loadChanges(checked, evidence);
+			oldest = await this.planComparisons(suspects[MAX_CHECKED_COMMITS] ?? this.commits.length, checked.length, evidence);
+			await this.loadTrees(evidence);
+			isComplete = true;
+		} finally {
+			unclear = this.collectEvidence(checked, evidence, isComplete);
 		}
-		const unclear: Array<{ position: number; removed: string[]; added: NewFiles }> = [];
-		for (const position of positions) {
-			const commit = this.commits[position];
-			const changes = changesByPosition.get(position);
-			if (commit && changes) {
+		this.searchedSince = oldest?.dateIso ?? null;
+		// Forgejo reports no renames, and no host recognizes them between encrypted files.
+		if (this.query.provider.kind === 'forgejo' || this.query.isEncrypted) {
+			await this.compareContents(unclear);
+		}
+	}
+
+	private async loadChanges(positions: readonly number[], evidence: CommitEvidence): Promise<void> {
+		const { provider, owner, repo } = this.query;
+		await forEachInParallel(positions, async (position) => {
+			this.ensureNotCancelled();
+			try {
+				const sha = this.commits[position]?.sha ?? '';
+				evidence.changes.set(position, await provider.getCommitChanges(owner, repo, sha));
+			} catch (error: unknown) {
+				if (isRefusal(error)) {
+					throw error;
+				}
+				evidence.unreadable.add(position);
+			}
+			this.reportProgress(evidence.changes.size);
+		});
+	}
+
+	/**
+	 * Goes through the evidence from the newest commit to the oldest, because the newest event decides about a
+	 * path. If the search ended early, the first commit without evidence is the end: an older deletion could be
+	 * outdated by what happened there.
+	 */
+	private collectEvidence(checked: readonly number[], evidence: CommitEvidence, isComplete: boolean): UnclearRemovals[] {
+		const { changes, unreadable, points, trees } = evidence;
+		const toCheck = new Set(checked);
+		const unclear: UnclearRemovals[] = [];
+		let newer = this.headFiles;
+		for (const position of [...new Set([...checked, ...points.keys()])].sort((a, b) => a - b)) {
+			const commit = this.commits[position] ?? points.get(position);
+			if (!commit) {
+				continue;
+			}
+			// The files as this commit left them say more about what came later than its own changes do.
+			const tree = trees.get(position);
+			if (tree) {
+				this.collectMissing(commit, tree, newer);
+				newer = tree;
+			}
+			if (!toCheck.has(position)) {
+				continue;
+			}
+			const found = changes.get(position);
+			if (found) {
 				this.searchedSince = commit.dateIso;
-				unclear.push({ position, ...this.collectRemoved(commit, changes) });
+				unclear.push({ position, ...this.collectRemoved(commit, found) });
+			} else if (!isComplete && !(unreadable.has(position) && trees.has(position + 1))) {
+				break;
 			}
 		}
-		if (failure) {
-			throw failure;
-		}
-		// Forgejo reports no renames, and no host recognizes them between encrypted files.
-		if (provider.kind === 'forgejo' || this.query.isEncrypted) {
-			await forEachInParallel(unclear, async ({ position, removed, added }) => {
-				const sha = this.commits[position]?.sha;
-				const lastSha = this.commits[position + 1]?.sha;
-				for (const remotePath of sha && lastSha ? removed : []) {
-					if (this.comparedFiles >= MAX_COMPARED_FILES) {
-						return;
-					}
-					this.comparedFiles += 1;
-					const movedTo = await this.findRenamed(lastSha ?? '', remotePath, added, (path) =>
-						this.readCommitted(sha ?? '', path),
-					);
-					if (movedTo !== undefined) {
-						this.successors.set(remotePath, movedTo);
-					}
+		return unclear;
+	}
+
+	private async compareContents(unclear: readonly UnclearRemovals[]): Promise<void> {
+		await forEachInParallel(unclear, async ({ position, removed, added }) => {
+			const sha = this.commits[position]?.sha;
+			const lastSha = this.commits[position + 1]?.sha;
+			for (const remotePath of sha && lastSha ? removed : []) {
+				if (this.comparedFiles >= MAX_COMPARED_FILES) {
+					return;
 				}
-			});
-		}
-		return unreadable;
+				this.comparedFiles += 1;
+				const movedTo = await this.findRenamed(lastSha ?? '', remotePath, added, (path) =>
+					this.readCommitted(sha ?? '', path),
+				);
+				if (movedTo !== undefined) {
+					this.successors.set(remotePath, movedTo);
+				}
+			}
+		});
 	}
 
 	/** Lists what a commit deleted. Returns the files that may just as well have been renamed. */
@@ -437,14 +486,18 @@ class DeletedNotesSearch {
 	}
 
 	/**
-	 * Compares older versions of the repository with today's: from position `checkedUntil` on, right before the
-	 * unreadable commits, and a few in the range where commits were skipped because of their message.
+	 * Picks the older versions of the repository that are compared: from position `checkedUntil` on, right before
+	 * the unreadable commits, and a few in the range where commits were skipped because of their message. Returns
+	 * the oldest commit that the search covers.
 	 */
-	private async compareTrees(checkedUntil: number, checkedCount: number, unreadable: readonly number[]): Promise<void> {
+	private async planComparisons(
+		checkedUntil: number,
+		checkedCount: number,
+		{ unreadable, points }: CommitEvidence,
+	): Promise<CommitPointer | undefined> {
 		const { provider, owner, repo } = this.query;
 		const requestsPerTree = provider.kind === 'gitlab' ? Math.ceil((this.head.entries.length + 1) / 100) : 1;
 		const maxTrees = Math.max(3, Math.min(MAX_COMPARED_TREES, Math.floor(MAX_GITLAB_TREE_REQUESTS / requestsPerTree)));
-		const points = new Map<number, CommitPointer>();
 		const addPoint = async (position: number): Promise<boolean> => {
 			this.ensureNotCancelled();
 			const commit =
@@ -455,10 +508,10 @@ class DeletedNotesSearch {
 			}
 			return commit !== undefined;
 		};
-		for (const position of unreadable.slice(0, maxTrees)) {
+		for (const position of [...unreadable].sort((a, b) => a - b).slice(0, maxTrees)) {
 			await addPoint(position + 1);
 		}
-		this.hasGaps ||= unreadable.length > maxTrees;
+		this.hasGaps ||= unreadable.size > maxTrees;
 		// Large repositories on GitLab need so many requests per tree that they do without the second look.
 		const secondLooks = checkedCount < checkedUntil ? Math.min(4, maxTrees - 3) : 0;
 		for (let count = 0, position = checkedUntil - 1; position > 0 && count < secondLooks; count += 1) {
@@ -477,32 +530,23 @@ class DeletedNotesSearch {
 			await addPoint(oldest);
 		}
 		this.hasGaps ||= oldest !== -1;
-		const positions = [...points.keys()].sort((a, b) => a - b);
-		const trees = new Map<number, ReadonlyMap<string, RemoteTreeEntry>>();
-		try {
-			await forEachInParallel(positions, async (point) => {
-				this.ensureNotCancelled();
-				const entries = await provider.getCommitTree(owner, repo, points.get(point)?.sha ?? '');
-				trees.set(point, readableFiles(entries));
-				for (const entry of entries) {
-					if (isLink(entry)) {
-						this.linkPaths.add(entry.path);
-					}
-				}
-				this.reportProgress(point + 1);
-			});
-		} finally {
-			let newer = this.headFiles;
-			for (const point of positions) {
-				const commit = points.get(point);
-				const tree = trees.get(point);
-				if (commit && tree) {
-					this.collectMissing(commit, tree, newer);
-					newer = tree;
+		return points.get(oldest) ?? this.commits.at(-1);
+	}
+
+	private async loadTrees({ points, trees }: CommitEvidence): Promise<void> {
+		const { provider, owner, repo } = this.query;
+		const newestFirst = [...points].sort(([a], [b]) => a - b);
+		await forEachInParallel(newestFirst, async ([position, { sha }]) => {
+			this.ensureNotCancelled();
+			const entries = await provider.getCommitTree(owner, repo, sha);
+			trees.set(position, readableFiles(entries));
+			for (const entry of entries) {
+				if (isLink(entry)) {
+					this.linkPaths.add(entry.path);
 				}
 			}
-		}
-		this.searchedSince = (points.get(oldest) ?? this.commits.at(-1))?.dateIso ?? null;
+			this.reportProgress(position + 1);
+		});
 	}
 
 	private collectMissing(
@@ -579,12 +623,21 @@ function compareNotes(a: DeletedNote, b: DeletedNote): number {
 	return rank(a) - rank(b) || time(b) - time(a) || a.path.localeCompare(b.path);
 }
 
+/** After a failure, no new item is started, and the requests that already run are awaited for their results. */
 async function forEachInParallel<T>(items: readonly T[], run: (item: T) => Promise<void>): Promise<void> {
 	const queue = [...items];
 	const work = async (): Promise<void> => {
-		for (let item = queue.shift(); item !== undefined; item = queue.shift()) {
-			await run(item);
+		try {
+			for (let item = queue.shift(); item !== undefined; item = queue.shift()) {
+				await run(item);
+			}
+		} finally {
+			queue.length = 0;
 		}
 	};
-	await Promise.all(Array.from({ length: PARALLEL_REQUESTS }, work));
+	const outcomes = await Promise.allSettled(Array.from({ length: PARALLEL_REQUESTS }, work));
+	const failed = outcomes.find((outcome) => outcome.status === 'rejected');
+	if (failed) {
+		throw failed.reason;
+	}
 }
