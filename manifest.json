@@ -1,7 +1,7 @@
 {
   "id": "gitweave",
   "name": "GitWeave",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "minAppVersion": "1.13.0",
   "description": "Sync vault folders or your entire vault with GitHub, GitLab, and Forgejo repositories using atomic commits, secret scanning, visual diffs, and note history.",
   "author": "posido",
