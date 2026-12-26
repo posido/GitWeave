@@ -23,11 +23,12 @@ import { ForgejoProvider } from '../src/providers/forgejo';
 import { GitHubProvider } from '../src/providers/github';
 import { GitLabProvider } from '../src/providers/gitlab';
 import {
-	validateRepositoryName,
 	type AtomicCommitRequest,
 	type AtomicCommitResult,
 	type BranchCommitDetail,
 	type CommitComparisonResult,
+	type CommitFileChange,
+	type CommitPointer,
 	type ConnectionTestResult,
 	type CreateIssueParams,
 	type CreateRepositoryParams,
@@ -38,7 +39,9 @@ import {
 	type RemoteBranchTree,
 	type RemoteIssue,
 	type RemoteRepository,
+	type RemoteTreeEntry,
 	type UpsertNoteShareParams,
+	validateRepositoryName,
 } from '../src/providers/provider';
 import { GitWeaveSyncEngine } from '../src/sync/engine';
 import {
@@ -254,6 +257,18 @@ class MockFeatureProvider implements GitForgeProvider {
 
 	readFileAtCommit(): Promise<Uint8Array> {
 		return Promise.resolve(new Uint8Array());
+	}
+
+	listCommitPage(): Promise<CommitPointer[]> {
+		return Promise.resolve([]);
+	}
+
+	getCommitTree(): Promise<RemoteTreeEntry[]> {
+		return Promise.resolve([]);
+	}
+
+	getCommitChanges(): Promise<CommitFileChange[]> {
+		return Promise.resolve([]);
 	}
 
 	listRecentBranchCommits(): Promise<BranchCommitDetail[]> {

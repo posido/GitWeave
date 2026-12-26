@@ -1,0 +1,360 @@
+import { ForgeHttpError } from '../providers/http';
+import type {
+	CommitFileChange,
+	CommitPointer,
+	GitForgeProvider,
+	RemoteBranchTree,
+	RemoteTreeEntry,
+} from '../providers/provider';
+import { isSafeRelativePath, stripPrefix } from '../util/paths';
+import { baseNameOf } from './note-history';
+
+/** Commits whose changes are read one by one. */
+const MAX_CHECKED_COMMITS = 60;
+/** Commits that are listed to find the ones worth checking. */
+const MAX_LISTED_COMMITS = 500;
+/** Older versions of the repository that are compared with today's. */
+const MAX_COMPARED_TREES = 12;
+/** GitLab sends 100 files per request, so large repositories get fewer comparisons there. */
+const MAX_GITLAB_TREE_REQUESTS = 300;
+const PARALLEL_REQUESTS = 4;
+
+export interface DeletedNote {
+	/** Path inside the mapped folder. */
+	path: string;
+	remotePath: string;
+	/** Commit that deleted the note, if that commit was checked. */
+	deletedIn?: CommitPointer;
+	/** Newest compared commit that still contains the note. */
+	lastSeenIn?: CommitPointer;
+	/** Deleted in the vault, but not yet on the host. */
+	isPending?: boolean;
+	/** Remote path of a file with the same name that took its place: the note was probably only moved. */
+	movedTo?: string;
+}
+
+export interface DeletedNotesResult {
+	notes: DeletedNote[];
+	/** Date of the oldest commit that was looked at. */
+	searchedSince: string | null;
+	/** Some commits were skipped, so notes that existed only between them can be missing. */
+	hasGaps: boolean;
+	/** Why the search ended early. The notes found until then are listed. */
+	stoppedBy?: string;
+}
+
+export interface DeletedNotesQuery {
+	provider: GitForgeProvider;
+	owner: string;
+	repo: string;
+	branch: string;
+	/** Synced folder of the repository. */
+	remoteFolder: string;
+	commitMessageTemplate: string;
+	/** Whether a path inside the mapped folder may be listed: it is synced and not in the vault. */
+	isRestorable: (path: string) => boolean;
+	/** Whether the file was in the vault at the last sync. */
+	wasSynced: (path: string) => boolean;
+	onProgress?: (checkedCommits: number) => void;
+	isCancelled?: () => boolean;
+}
+
+/** What a commit message by GitWeave says about files that lost their path. */
+export interface CommitClaim {
+	deletes: boolean;
+	renames: boolean;
+}
+
+/** Reads the summary in a commit message that GitWeave wrote. `null` for any other commit. */
+export function readCommitClaim(message: string, template: string): CommitClaim | null {
+	const start = template.indexOf('{{summary}}');
+	if (start === -1) {
+		return null;
+	}
+	const toPattern = (text: string): string =>
+		text
+			.split(/\{\{(?:mapping|timestamp|summary)\}\}/)
+			.map((fixed) => fixed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+			.join('.*');
+	const part = '(?:->|[+~-]|merge )\\d+';
+	const pattern = new RegExp(
+		`^${toPattern(template.slice(0, start))}(${part}(?:, ${part})*)${toPattern(template.slice(start + '{{summary}}'.length))}$`,
+	);
+	const summary = pattern.exec(message.trim())?.[1];
+	if (summary === undefined) {
+		return null;
+	}
+	const parts = summary.split(', ');
+	return {
+		deletes: parts.some((item) => /^-\d/.test(item)),
+		renames: parts.some((item) => item.startsWith('->')),
+	};
+}
+
+/**
+ * Finds files that the repository no longer contains. Recent commits are checked one by one, except those that
+ * deleted nothing according to GitWeave's own message. Beyond that, older versions of the repository are
+ * compared with today's at growing distances.
+ */
+export async function findDeletedNotes(query: DeletedNotesQuery): Promise<DeletedNotesResult> {
+	const head = await query.provider.getBranchHeadTree(query.owner, query.repo, query.branch);
+	return new DeletedNotesSearch(query, head).run();
+}
+
+class DeletedNotesSearch {
+	private readonly query: DeletedNotesQuery;
+	private readonly head: RemoteBranchTree;
+	private readonly headFiles: ReadonlyMap<string, RemoteTreeEntry>;
+	private readonly notes = new Map<string, DeletedNote>();
+	/** Remote paths whose fate is known. The newest event decides. */
+	private readonly settled: Set<string>;
+	private readonly commits: CommitPointer[] = [];
+	private searchedSince: string | null = null;
+	private hasGaps = false;
+	private checkedCommits = 0;
+
+	constructor(query: DeletedNotesQuery, head: RemoteBranchTree) {
+		this.query = query;
+		this.head = head;
+		this.headFiles = readableFiles(head.entries);
+		this.settled = new Set(head.entries.map((entry) => entry.path));
+	}
+
+	async run(): Promise<DeletedNotesResult> {
+		let stoppedBy: string | undefined;
+		this.collectPending();
+		try {
+			if (this.head.commitSha) {
+				const suspects = await this.listSuspects(this.head.commitSha);
+				const unreadable = await this.checkCommits(suspects.slice(0, MAX_CHECKED_COMMITS));
+				await this.compareTrees(suspects[MAX_CHECKED_COMMITS] ?? this.commits.length, unreadable);
+			}
+		} catch (error: unknown) {
+			this.ensureNotCancelled();
+			if (this.notes.size === 0) {
+				throw error;
+			}
+			stoppedBy = error instanceof Error ? error.message : String(error);
+		}
+		return {
+			notes: [...this.notes.values()].sort(compareNotes),
+			searchedSince: this.searchedSince,
+			hasGaps: this.hasGaps,
+			...(stoppedBy === undefined ? {} : { stoppedBy }),
+		};
+	}
+
+	private ensureNotCancelled(): void {
+		if (this.query.isCancelled?.()) {
+			throw new Error('The search for deleted notes was cancelled.');
+		}
+	}
+
+	/** Requests run in parallel and finish in any order, so the count only goes up. */
+	private reportProgress(checkedCommits: number): void {
+		this.checkedCommits = Math.max(this.checkedCommits, checkedCommits);
+		this.query.onProgress?.(this.checkedCommits);
+	}
+
+	/** Path inside the mapped folder, or `null` if the file must not be listed. */
+	private toListedPath(remotePath: string): string | null {
+		const path = isSafeRelativePath(remotePath) ? stripPrefix(remotePath, this.query.remoteFolder) : null;
+		return path && this.query.isRestorable(path) ? path : null;
+	}
+
+	private collectPending(): void {
+		for (const remotePath of this.headFiles.keys()) {
+			const path = this.toListedPath(remotePath);
+			if (path && this.query.wasSynced(path)) {
+				this.notes.set(remotePath, { path, remotePath, isPending: true });
+			}
+		}
+	}
+
+	/** Fills `commits` and returns the positions of those that may have deleted something. */
+	private async listSuspects(headSha: string): Promise<number[]> {
+		const { provider, owner, repo, commitMessageTemplate } = this.query;
+		// Forgejo returns at most 50 commits per page.
+		const perPage = provider.kind === 'forgejo' ? 50 : 100;
+		const suspects: number[] = [];
+		for (let page = 1; this.commits.length < MAX_LISTED_COMMITS && suspects.length <= MAX_CHECKED_COMMITS; page += 1) {
+			this.ensureNotCancelled();
+			const listed = await provider.listCommitPage(owner, repo, headSha, page, perPage);
+			for (const commit of listed) {
+				const claim = readCommitClaim(commit.message, commitMessageTemplate);
+				if (!claim || claim.deletes || claim.renames) {
+					suspects.push(this.commits.length);
+				}
+				this.commits.push(commit);
+			}
+			if (listed.length < perPage) {
+				break;
+			}
+		}
+		return suspects;
+	}
+
+	/** Returns the positions of commits whose changes the host did not send. */
+	private async checkCommits(positions: readonly number[]): Promise<number[]> {
+		const { provider, owner, repo } = this.query;
+		const changesByPosition = new Map<number, CommitFileChange[]>();
+		const unreadable: number[] = [];
+		let failure: Error | undefined;
+		try {
+			await forEachInParallel(positions, async (position) => {
+				this.ensureNotCancelled();
+				try {
+					const sha = this.commits[position]?.sha ?? '';
+					changesByPosition.set(position, await provider.getCommitChanges(owner, repo, sha));
+				} catch (error: unknown) {
+					if (error instanceof ForgeHttpError && (error.isRateLimit || error.status === 401 || error.status === 403)) {
+						throw error;
+					}
+					unreadable.push(position);
+				}
+				this.reportProgress(changesByPosition.size);
+			});
+		} catch (error: unknown) {
+			failure = error instanceof Error ? error : new Error(String(error));
+		}
+		for (const position of positions) {
+			const commit = this.commits[position];
+			const changes = changesByPosition.get(position);
+			if (commit && changes) {
+				this.searchedSince = commit.dateIso;
+				this.collectRemoved(commit, changes);
+			}
+		}
+		if (failure) {
+			this.hasGaps = true;
+			throw failure;
+		}
+		return unreadable;
+	}
+
+	private collectRemoved(commit: CommitPointer, changes: readonly CommitFileChange[]): void {
+		const claim = readCommitClaim(commit.message, this.query.commitMessageTemplate);
+		// Forgejo and encrypted files show a rename as one removed and one added file.
+		const hasOnlyRenames = claim !== null && !claim.deletes;
+		const addedPaths = changes.filter((change) => change.status === 'added').map((change) => change.path);
+		for (const change of changes) {
+			const oldPath = change.status === 'removed' ? change.path : change.previousPath;
+			if (oldPath === undefined || this.settled.has(oldPath)) {
+				continue;
+			}
+			this.settled.add(oldPath);
+			const path = change.status === 'removed' && !hasOnlyRenames ? this.toListedPath(oldPath) : null;
+			if (path) {
+				this.addNote({ path, remotePath: oldPath, deletedIn: commit }, addedPaths);
+			}
+		}
+	}
+
+	private addNote(note: DeletedNote, newerPaths: readonly string[]): void {
+		const movedTo = newerPaths.find(
+			(remotePath) => this.headFiles.has(remotePath) && baseNameOf(remotePath) === baseNameOf(note.remotePath),
+		);
+		this.notes.set(note.remotePath, movedTo === undefined ? note : { ...note, movedTo });
+	}
+
+	/** Compares versions from position `checkedUntil` on, and those right before the unreadable commits. */
+	private async compareTrees(checkedUntil: number, unreadable: readonly number[]): Promise<void> {
+		const { provider, owner, repo } = this.query;
+		const requestsPerTree = provider.kind === 'gitlab' ? Math.ceil((this.head.entries.length + 1) / 100) : 1;
+		const maxTrees = Math.max(3, Math.min(MAX_COMPARED_TREES, Math.floor(MAX_GITLAB_TREE_REQUESTS / requestsPerTree)));
+		const points = new Map<number, CommitPointer>();
+		const addPoint = async (position: number): Promise<boolean> => {
+			this.ensureNotCancelled();
+			const commit =
+				this.commits[position] ??
+				(await provider.listCommitPage(owner, repo, this.head.commitSha ?? '', position + 1, 1))[0];
+			if (commit) {
+				points.set(position, commit);
+			}
+			return commit !== undefined;
+		};
+		for (const position of unreadable.slice(0, maxTrees)) {
+			await addPoint(position + 1);
+		}
+		let position = checkedUntil;
+		let oldest = -1;
+		// The first request behind the listed commits also tells whether the list was complete.
+		for (let count = 0; count < maxTrees && (await addPoint(position)); count += 1) {
+			oldest = position;
+			position += Math.max(1, Math.floor(position / 2));
+		}
+		if (oldest !== -1 && !points.has(position) && oldest < this.commits.length - 1) {
+			oldest = this.commits.length - 1;
+			await addPoint(oldest);
+		}
+		this.hasGaps = oldest !== -1;
+		this.searchedSince = (points.get(oldest) ?? this.commits.at(-1))?.dateIso ?? null;
+
+		const positions = [...points.keys()].sort((a, b) => a - b);
+		const trees = new Map<number, ReadonlyMap<string, RemoteTreeEntry>>();
+		try {
+			await forEachInParallel(positions, async (point) => {
+				this.ensureNotCancelled();
+				const entries = await provider.getCommitTree(owner, repo, points.get(point)?.sha ?? '');
+				trees.set(point, readableFiles(entries));
+				this.reportProgress(point + 1);
+			});
+		} finally {
+			let newer = this.headFiles;
+			for (const point of positions) {
+				const commit = points.get(point);
+				const tree = trees.get(point);
+				if (commit && tree) {
+					this.collectMissing(commit, tree, newer);
+					newer = tree;
+				}
+			}
+		}
+	}
+
+	private collectMissing(
+		commit: CommitPointer,
+		tree: ReadonlyMap<string, RemoteTreeEntry>,
+		newer: ReadonlyMap<string, RemoteTreeEntry>,
+	): void {
+		// The same content under a path that did not exist yet is a moved file.
+		const movedShas = new Set([...newer].filter(([path]) => !tree.has(path)).map(([, entry]) => entry.sha));
+		const newerPaths = [...this.headFiles.keys()].filter((path) => !tree.has(path));
+		for (const [remotePath, entry] of tree) {
+			if (this.settled.has(remotePath)) {
+				continue;
+			}
+			this.settled.add(remotePath);
+			const path = movedShas.has(entry.sha) ? null : this.toListedPath(remotePath);
+			if (path) {
+				this.addNote({ path, remotePath, lastSeenIn: commit }, newerPaths);
+			}
+		}
+	}
+}
+
+/** Files with content of their own, without symbolic links and submodules. */
+function readableFiles(entries: readonly RemoteTreeEntry[]): Map<string, RemoteTreeEntry> {
+	return new Map(
+		entries
+			.filter((entry) => entry.type === 'blob' && entry.mode !== '120000' && entry.mode !== '160000')
+			.map((entry) => [entry.path, entry]),
+	);
+}
+
+/** Pending deletions first, then the latest ones. Notes that were probably only moved come last. */
+function compareNotes(a: DeletedNote, b: DeletedNote): number {
+	const rank = (note: DeletedNote): number => (note.isPending ? 0 : note.movedTo === undefined ? 1 : 2);
+	const time = (note: DeletedNote): number => Date.parse((note.deletedIn ?? note.lastSeenIn)?.dateIso ?? '') || 0;
+	return rank(a) - rank(b) || time(b) - time(a) || a.path.localeCompare(b.path);
+}
+
+async function forEachInParallel<T>(items: readonly T[], run: (item: T) => Promise<void>): Promise<void> {
+	const queue = [...items];
+	const work = async (): Promise<void> => {
+		for (let item = queue.shift(); item !== undefined; item = queue.shift()) {
+			await run(item);
+		}
+	};
+	await Promise.all(Array.from({ length: PARALLEL_REQUESTS }, work));
+}

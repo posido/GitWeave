@@ -57,7 +57,14 @@ import {
 	parseIgnoreFile,
 	stripPrefix,
 } from '../util/paths';
+import {
+	findDeletedNotes,
+	type DeletedNote,
+	type DeletedNotesQuery,
+	type DeletedNotesResult,
+} from './deleted-notes';
 import { createJournalEntry, recoverFromJournal, transitionJournal, type JournalRecoveryAction } from './journal';
+import { loadNoteHistoryPage, type NoteHistoryCursor, type NoteHistoryPage } from './note-history';
 import {
 	computePlanSummary,
 	computeSecretFindingFingerprint,
@@ -384,6 +391,18 @@ async function computeOutboundPayloadForLocal(
 		hasLossyOutboundTransform,
 		isReplaceable: isReplaceable && !hasLossyOutboundTransform,
 	};
+}
+
+/** A version of a note that the host has no readable content for. */
+class UnreadableRevisionError extends Error {
+	/** The file does not exist at that commit. */
+	readonly isMissing: boolean;
+
+	constructor(message: string, isMissing = false) {
+		super(message);
+		this.name = 'UnreadableRevisionError';
+		this.isMissing = isMissing;
+	}
 }
 
 export class GitWeaveSyncEngine {
@@ -2722,6 +2741,8 @@ export class GitWeaveSyncEngine {
 							}
 							activeDraftPaths.add(op.path);
 							if (remoteExistingSha) {
+								// The commit message names every deletion, which lets the search for deleted notes find it.
+								actionableSummary.pushDeletes += 1;
 								commitChanges.push({
 									operation: 'delete',
 									path: fullRemotePath,
@@ -4025,38 +4046,179 @@ export class GitWeaveSyncEngine {
 		return { recovery, restoredFiles, ...(failure ? { failure } : {}) };
 	}
 
-	async fetchNoteHistory(
+	/** Versions of a note, newest first, including those from before it was renamed. */
+	async loadNoteHistory(
 		mapping: FolderMapping,
 		target: MappingTarget,
 		vaultFilePath: string,
-		limit = 20,
-	): Promise<FileCommitEntry[]> {
+		cursor?: NoteHistoryCursor,
+	): Promise<NoteHistoryPage> {
 		const relPath = stripPrefix(normalizePosixPath(vaultFilePath), mapping.localFolder);
 		if (!relPath) {
-			return [];
+			return { entries: [], next: null };
 		}
 		const remotePath = joinPosixPath(target.remotePath, relPath);
-		const provider = await this.deps.getProvider(target.accountId);
-		return provider.listFileHistory(target.owner, target.repo, target.branch, remotePath, limit);
+		return this.loadHistoryPage(mapping, target, cursor ?? { remotePath, ref: target.branch, page: 1 });
 	}
 
-	private async readNoteRevisionBytes(
+	private async loadHistoryPage(
+		mapping: FolderMapping,
+		target: MappingTarget,
+		cursor: NoteHistoryCursor,
+	): Promise<NoteHistoryPage> {
+		return loadNoteHistoryPage(
+			{
+				provider: await this.deps.getProvider(target.accountId),
+				owner: target.owner,
+				repo: target.repo,
+				remoteFolder: target.remotePath,
+				isEncrypted: mapping.encryption.enabled,
+				readContent: async (commitSha, remotePath) => {
+					try {
+						return await this.readRevisionBytes(mapping, target, commitSha, remotePath);
+					} catch (error: unknown) {
+						if (error instanceof UnreadableRevisionError) {
+							return null;
+						}
+						throw error;
+					}
+				},
+			},
+			cursor,
+		);
+	}
+
+	/** Files that were deleted on the host, or in the vault since the last sync. */
+	async findDeletedNotes(
+		mapping: FolderMapping,
+		target: MappingTarget,
+		options: Pick<DeletedNotesQuery, 'onProgress' | 'isCancelled'> = {},
+	): Promise<DeletedNotesResult> {
+		const { vault } = this.deps;
+		const localFolder = normalizePosixPath(mapping.localFolder);
+		if (localFolder && !vault.folderExists(localFolder)) {
+			throw new Error(this.t('deletedFolderMissing', { folder: localFolder }));
+		}
+		const { settings, targetStates } = this.deps.getPersistedData();
+		const configDir = this.configDir();
+		const ignoreFilePath = joinPosixPath(localFolder, IGNORE_FILE_NAME);
+		const localExcludes = vault.fileExists(ignoreFilePath)
+			? parseIgnoreFile(tryDecodeStrictUtf8Text(await vault.readBinary(ignoreFilePath)) ?? '')
+			: [];
+		// Obsidian composes Unicode names, and most file systems ignore case.
+		const toComparable = (path: string): string => path.normalize('NFC').toLowerCase();
+		const localPaths = new Set(vault.listFilesUnder(localFolder).map((entry) => toComparable(entry.path)));
+		const syncedFiles = this.usableTargetState(targetStates[target.id], mapping)?.files ?? {};
+		return findDeletedNotes({
+			provider: await this.deps.getProvider(target.accountId),
+			owner: target.owner,
+			repo: target.repo,
+			branch: target.branch,
+			remoteFolder: target.remotePath,
+			commitMessageTemplate: settings.commitMessageTemplate,
+			isRestorable: (path) => {
+				const vaultPath = joinPosixPath(localFolder, path);
+				return (
+					!localPaths.has(toComparable(vaultPath)) &&
+					!isPathExcludedByLayers(path, settings.globalExcludes, localExcludes, configDir) &&
+					!isPathExcludedByLayers(vaultPath, settings.globalExcludes, [], configDir)
+				);
+			},
+			wasSynced: (path) => Object.prototype.hasOwnProperty.call(syncedFiles, path),
+			...options,
+		});
+	}
+
+	/** Versions of a deleted note, newest first. The commit that deleted it is left out. */
+	async loadDeletedNoteHistory(
+		mapping: FolderMapping,
+		target: MappingTarget,
+		note: DeletedNote,
+		cursor?: NoteHistoryCursor,
+	): Promise<NoteHistoryPage> {
+		if (cursor) {
+			return this.loadHistoryPage(mapping, target, cursor);
+		}
+		const { remotePath, deletedIn, lastSeenIn } = note;
+		if (deletedIn) {
+			return this.loadHistoryPage(mapping, target, { remotePath, ref: deletedIn.sha, page: 1, skipSha: deletedIn.sha });
+		}
+		const provider = await this.deps.getProvider(target.accountId);
+		const [latest] = await provider.listFileHistory(target.owner, target.repo, target.branch, remotePath, 1);
+		if (!latest && lastSeenIn) {
+			return this.loadHistoryPage(mapping, target, { remotePath, ref: lastSeenIn.sha, page: 1 });
+		}
+		const isDeletion =
+			latest !== undefined &&
+			!note.isPending &&
+			(await provider.getCommitChanges(target.owner, target.repo, latest.sha)).some(
+				(change) => change.status === 'removed' && change.path === remotePath,
+			);
+		return this.loadHistoryPage(mapping, target, {
+			remotePath,
+			ref: target.branch,
+			page: 1,
+			...(isDeletion ? { skipSha: latest.sha } : {}),
+		});
+	}
+
+	/** Writes the last version of a deleted note back into the vault and returns its path there. */
+	async restoreDeletedNote(mapping: FolderMapping, target: MappingTarget, note: DeletedNote): Promise<string> {
+		const vaultPath = joinPosixPath(mapping.localFolder, note.path);
+		if (this.deps.vault.fileExists(vaultPath)) {
+			throw new Error(this.t('deletedNoteExists', { path: vaultPath }));
+		}
+		const { deletedIn, lastSeenIn, remotePath } = note;
+		const provider = await this.deps.getProvider(target.accountId);
+		const versions = await provider.listFileHistory(
+			target.owner,
+			target.repo,
+			deletedIn?.sha ?? target.branch,
+			remotePath,
+			3,
+		);
+		const shas = versions.map((entry) => entry.sha).filter((sha) => sha !== deletedIn?.sha);
+		for (const sha of lastSeenIn ? [...shas, lastSeenIn.sha] : shas) {
+			try {
+				await this.restoreNoteRevision(mapping, target, sha, vaultPath, false, remotePath);
+				return vaultPath;
+			} catch (error: unknown) {
+				// The newest commit can be the one that deleted the note.
+				if (!(error instanceof UnreadableRevisionError && error.isMissing)) {
+					throw error;
+				}
+			}
+		}
+		throw new Error(this.t('deletedNoteUnreadable', { path: vaultPath }));
+	}
+
+	private async readRevisionBytes(
 		mapping: FolderMapping,
 		target: MappingTarget,
 		commitSha: string,
-		vaultFilePath: string,
+		remotePath: string,
 	): Promise<Uint8Array> {
-		const relPath = stripPrefix(normalizePosixPath(vaultFilePath), mapping.localFolder);
+		const relPath = stripPrefix(remotePath, target.remotePath);
 		if (!relPath) {
-			throw new Error(this.t('errVaultFileMissing', { path: vaultFilePath }));
+			throw new Error(this.t('errVaultFileMissing', { path: remotePath }));
 		}
-		const remotePath = joinPosixPath(target.remotePath, relPath);
 		const provider = await this.deps.getProvider(target.accountId);
 		const passphrase = await this.resolveE2eePassphrase(mapping);
 
-		const rawBytes = await provider.readFileAtCommit(target.owner, target.repo, commitSha, remotePath);
+		let rawBytes: Uint8Array;
+		try {
+			rawBytes = await provider.readFileAtCommit(target.owner, target.repo, commitSha, remotePath);
+		} catch (error: unknown) {
+			if (error instanceof ForgeHttpError && error.status === 404) {
+				throw new UnreadableRevisionError(this.t('historyRevisionMissing'), true);
+			}
+			throw error;
+		}
+		if (isLfsPointer(rawBytes)) {
+			throw new UnreadableRevisionError(this.t('historyRevisionLfs'));
+		}
 		if (!mapping.encryption.enabled && isEncryptedEnvelope(rawBytes)) {
-			throw new Error(this.t('historyRevisionEncrypted', { mapping: mapping.label }));
+			throw new UnreadableRevisionError(this.t('historyRevisionEncrypted', { mapping: mapping.label }));
 		}
 		// Revisions from before encryption was turned on are plaintext.
 		let bytes = rawBytes;
@@ -4064,7 +4226,7 @@ export class GitWeaveSyncEngine {
 			try {
 				bytes = await this.decryptRemoteBlobStrict(rawBytes, relPath, mapping, passphrase);
 			} catch {
-				throw new Error(this.t('historyRevisionEncrypted', { mapping: mapping.label }));
+				throw new UnreadableRevisionError(this.t('historyRevisionEncrypted', { mapping: mapping.label }));
 			}
 		}
 		if (mapping.transformProfile !== 'none') {
@@ -4085,14 +4247,15 @@ export class GitWeaveSyncEngine {
 		return relPath ? expandAssetEmbeds(text, this.transformOptions(mapping, relPath)) : text;
 	}
 
+	/** Text of a file at a commit, or `null` if it is not a text file. */
 	async readNoteRevisionText(
 		mapping: FolderMapping,
 		target: MappingTarget,
 		commitSha: string,
-		vaultFilePath: string,
-	): Promise<string> {
-		const bytes = await this.readNoteRevisionBytes(mapping, target, commitSha, vaultFilePath);
-		return tryDecodeStrictUtf8Text(bytes) ?? bytesToUtf8(bytes);
+		remotePath: string,
+	): Promise<string | null> {
+		const bytes = await this.readRevisionBytes(mapping, target, commitSha, remotePath);
+		return tryDecodeStrictUtf8Text(bytes) ?? (/\.md$/i.test(remotePath) ? bytesToUtf8(bytes) : null);
 	}
 
 	async restoreNoteRevision(
@@ -4101,6 +4264,8 @@ export class GitWeaveSyncEngine {
 		commitSha: string,
 		vaultFilePath: string,
 		saveAsCopy = false,
+		/** Path of the note in the repository at that commit, if it had another name then. */
+		revisionRemotePath?: string,
 	): Promise<{ targetPath: string; snapshotDir: string | null }> {
 		const ensureNotDisposed = (): void => {
 			if (this.deps.isDisposed?.()) {
@@ -4115,10 +4280,19 @@ export class GitWeaveSyncEngine {
 		};
 		ensureNotDisposed();
 		ensureMappedFolderPresent();
-		const contentBytes = await this.readNoteRevisionBytes(mapping, target, commitSha, vaultFilePath);
+		const cleanPath = normalizePosixPath(vaultFilePath);
+		const relPath = stripPrefix(cleanPath, mapping.localFolder);
+		if (!relPath) {
+			throw new Error(this.t('errVaultFileMissing', { path: vaultFilePath }));
+		}
+		const contentBytes = await this.readRevisionBytes(
+			mapping,
+			target,
+			commitSha,
+			revisionRemotePath ?? joinPosixPath(target.remotePath, relPath),
+		);
 		ensureNotDisposed();
 		ensureMappedFolderPresent();
-		const cleanPath = normalizePosixPath(vaultFilePath);
 
 		if (saveAsCopy) {
 			const lastSlash = cleanPath.lastIndexOf('/');
@@ -4143,17 +4317,17 @@ export class GitWeaveSyncEngine {
 			return { targetPath: copyPath, snapshotDir: null };
 		}
 
-		const relPath = stripPrefix(cleanPath, mapping.localFolder) ?? cleanPath;
-		ensureNotDisposed();
-		ensureMappedFolderPresent();
-		const snapshotDir = await createPreApplySnapshot(
-			this.deps.vault,
-			`restore-${commitSha.slice(0, 7)}`,
-			mapping.localFolder,
-			[relPath],
-			this.now().toISOString(),
-			this.deps.isDisposed,
-		);
+		// A deleted note has no current version to back up.
+		const snapshotDir = this.deps.vault.fileExists(cleanPath)
+			? await createPreApplySnapshot(
+					this.deps.vault,
+					`restore-${commitSha.slice(0, 7)}`,
+					mapping.localFolder,
+					[relPath],
+					this.now().toISOString(),
+					this.deps.isDisposed,
+				)
+			: null;
 		ensureNotDisposed();
 		ensureMappedFolderPresent();
 		await this.deps.vault.writeBinary(cleanPath, contentBytes);

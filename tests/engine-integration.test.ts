@@ -11,6 +11,8 @@ import type {
 	AtomicCommitResult,
 	BranchCommitDetail,
 	CommitComparisonResult,
+	CommitFileChange,
+	CommitPointer,
 	ConnectionTestResult,
 	CreateIssueParams,
 	CreateRepositoryParams,
@@ -21,6 +23,7 @@ import type {
 	RemoteBranchTree,
 	RemoteIssue,
 	RemoteRepository,
+	RemoteTreeEntry,
 	UpsertNoteShareParams,
 } from '../src/providers/provider';
 import { GitWeaveSyncEngine } from '../src/sync/engine';
@@ -264,6 +267,18 @@ class InMemoryForgeProvider implements GitForgeProvider {
 		return Promise.resolve(new Uint8Array(file));
 	}
 
+	listCommitPage(): Promise<CommitPointer[]> {
+		return Promise.resolve([]);
+	}
+
+	getCommitTree(): Promise<RemoteTreeEntry[]> {
+		return Promise.resolve([]);
+	}
+
+	getCommitChanges(): Promise<CommitFileChange[]> {
+		return Promise.resolve([]);
+	}
+
 	listRecentBranchCommits(): Promise<BranchCommitDetail[]> {
 		return Promise.resolve([]);
 	}
@@ -430,7 +445,7 @@ describe('two-device sync engine integration', () => {
 		);
 
 		// Note Time-Machine fetches commit history & restores initial commit with visible _gitweave-backups snapshot
-		const history = await engineB.fetchNoteHistory(mappingB, target, 'Notes/plan.md');
+		const { entries: history } = await engineB.loadNoteHistory(mappingB, target, 'Notes/plan.md');
 		expect(history.length).toBeGreaterThanOrEqual(2);
 		const firstCommit = history[history.length - 1];
 		expect(firstCommit).toBeDefined();

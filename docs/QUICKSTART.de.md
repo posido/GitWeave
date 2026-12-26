@@ -69,6 +69,7 @@ GitWeave synchronisiert über HTTPS und braucht dafür einen persönlichen Zugri
 3. Wähle einzelne Notizen aus oder ab und klicke auf **Diff-Vorschau**, um die Änderungen vor dem Upload Zeile für Zeile zu prüfen.
 4. Gib bei Bedarf eine Commit-Nachricht ein und klicke auf **Jetzt synchronisieren**.
 5. Öffne eine synchronisierte Notiz und führe **GitWeave: Notiz-Verlauf öffnen** aus, um frühere Stände vom Host zu vergleichen. **Stand wiederherstellen** legt vorher eine Sicherung unter `_gitweave-backups/` an, **Als Kopie speichern** lässt die Notiz unverändert.
+6. Hast du eine Notiz versehentlich gelöscht, führe **GitWeave: Gelöschte Notizen wiederherstellen** aus, wähle sie aus und klicke auf **Auswahl wiederherstellen**.
 
 ## 6. Zweites Gerät einrichten (Desktop oder mobil)
 

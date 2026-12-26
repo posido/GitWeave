@@ -9479,6 +9479,18 @@ export function stripPrivateBlocks(content: string): { text: string; count: numb
 	};
 }
 
+/** The configured frontmatter key as the gate compares it: lower case and without a typed colon. */
+export function normalizeExcludeKey(key: string): string {
+	return key.trim().replace(/[\s:]+$/, '').toLowerCase() || 'sync';
+}
+
+/** Whether this value of the exclude key keeps a note out of the sync. */
+export function isExcludeValue(value: unknown): boolean {
+	// Obsidian reads `0` as a number.
+	const text = typeof value === 'number' ? String(value) : value;
+	return text === false || (typeof text === 'string' && (isClearNo(text) || /^(?:false|exclude)$/i.test(text)));
+}
+
 export function evaluatePrivacyGate(
 	path: string,
 	content: string,
@@ -9501,7 +9513,7 @@ export function evaluatePrivacyGate(
 		};
 	}
 
-	const excludeKey = config.excludeFrontmatterKey.trim().replace(/[\s:]+$/, '').toLowerCase() || 'sync';
+	const excludeKey = normalizeExcludeKey(config.excludeFrontmatterKey);
 	const parsedFrontmatter = parseFrontmatter(content, new Set(['private', 'publish', 'sync', excludeKey]));
 	if (parsedFrontmatter.malformed) {
 		return {
@@ -9562,7 +9574,7 @@ export function evaluatePrivacyGate(
 	}
 
 	const excludeValue = properties[excludeKey];
-	if (isClearNo(excludeValue) || (typeof excludeValue === 'string' && excludeValue.toLowerCase() === 'exclude')) {
+	if (isExcludeValue(excludeValue)) {
 		return {
 			allowed: false,
 			reason: `Excluded by frontmatter "${excludeKey}: ${String(excludeValue)}"`,

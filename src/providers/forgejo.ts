@@ -14,6 +14,7 @@ import {
 	type BranchCommitDetail,
 	type CommitComparisonResult,
 	type CommitFileChange,
+	type CommitPointer,
 	type ConnectionTestResult,
 	type CreateIssueParams,
 	type CreateRepositoryParams,
@@ -392,6 +393,28 @@ export class ForgejoProvider implements GitForgeProvider {
 				`Forgejo returned a malformed branch commit SHA for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
 			);
 		}
+		const { entries, treeSha } = await this.readTree(owner, repo, commitSha, branch);
+		return {
+			branch,
+			commitSha,
+			treeSha,
+			entries,
+			isEmptyRepo: false,
+		};
+	}
+
+	async getCommitTree(owner: string, repo: string, commitSha: string): Promise<RemoteTreeEntry[]> {
+		return (await this.readTree(owner, repo, commitSha, commitSha.slice(0, 7))).entries;
+	}
+
+	private async readTree(
+		owner: string,
+		repo: string,
+		commitSha: string,
+		label: string,
+	): Promise<{ entries: RemoteTreeEntry[]; treeSha: string | null }> {
+		const encOwner = encodeURIComponent(owner);
+		const encRepo = encodeURIComponent(repo);
 		const entries: RemoteTreeEntry[] = [];
 		const seenPaths = new Set<string>();
 		let rootTreeSha: string | null = null;
@@ -430,7 +453,7 @@ export class ForgejoProvider implements GitForgeProvider {
 				(!Array.isArray(treeRes.json.tree) && !isValidEmptyOrTerminalNullTree)
 			) {
 				throw new Error(
-					`Forgejo returned a malformed repository tree response for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+					`Forgejo returned a malformed repository tree response for ${owner}/${repo}@${label}; aborting to prevent accidental deletions.`,
 				);
 			}
 
@@ -438,7 +461,7 @@ export class ForgejoProvider implements GitForgeProvider {
 				rootTreeSha = treeRes.json.sha;
 			} else if (rootTreeSha !== treeRes.json.sha) {
 				throw new Error(
-					`Forgejo repository tree SHA changed mid-pagination for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+					`Forgejo repository tree SHA changed mid-pagination for ${owner}/${repo}@${label}; aborting to prevent accidental deletions.`,
 				);
 			}
 
@@ -459,7 +482,7 @@ export class ForgejoProvider implements GitForgeProvider {
 							(item.mode !== undefined && typeof item.mode !== 'string')))
 				) {
 					throw new Error(
-						`Forgejo returned a malformed tree entry for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+						`Forgejo returned a malformed tree entry for ${owner}/${repo}@${label}; aborting to prevent accidental deletions.`,
 					);
 				}
 				if (seenPaths.has(item.path)) {
@@ -482,7 +505,7 @@ export class ForgejoProvider implements GitForgeProvider {
 
 			if (typeof treeRes.json.total_count === 'number' && treeRes.json.total_count < seenPaths.size) {
 				throw new Error(
-					`Forgejo returned contradictory tree total_count (${treeRes.json.total_count} < ${seenPaths.size}) for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+					`Forgejo returned contradictory tree total_count (${treeRes.json.total_count} < ${seenPaths.size}) for ${owner}/${repo}@${label}; aborting to prevent accidental deletions.`,
 				);
 			}
 			if (typeof treeRes.json.total_count === 'number' && seenPaths.size === treeRes.json.total_count) {
@@ -491,25 +514,19 @@ export class ForgejoProvider implements GitForgeProvider {
 			if (!treeRes.json.truncated) {
 				if (typeof treeRes.json.total_count === 'number' && seenPaths.size !== treeRes.json.total_count) {
 					throw new Error(
-						`Forgejo returned an incomplete repository tree for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+						`Forgejo returned an incomplete repository tree for ${owner}/${repo}@${label}; aborting to prevent accidental deletions.`,
 					);
 				}
 				break;
 			}
 			if (rawTree.length === 0 || newItemsOnPage === 0 || page >= MAX_FORGEJO_TREE_PAGES) {
 				throw new Error(
-					`Forgejo truncated the recursive tree for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+					`Forgejo truncated the recursive tree for ${owner}/${repo}@${label}; aborting to prevent accidental deletions.`,
 				);
 			}
 		}
 
-		return {
-			branch,
-			commitSha,
-			treeSha: rootTreeSha,
-			entries,
-			isEmptyRepo: false,
-		};
+		return { entries, treeSha: rootTreeSha };
 	}
 
 	async readBlob(owner: string, repo: string, blobSha: string): Promise<Uint8Array> {
@@ -825,14 +842,15 @@ export class ForgejoProvider implements GitForgeProvider {
 	async listFileHistory(
 		owner: string,
 		repo: string,
-		branch: string,
+		ref: string,
 		remotePath: string,
 		limit = 20,
+		page = 1,
 	): Promise<FileCommitEntry[]> {
 		const encOwner = encodeURIComponent(owner);
 		const encRepo = encodeURIComponent(repo);
 		const clampedLimit = clampLimit(limit, 100, 20);
-		const query = `sha=${encodeURIComponent(branch)}&path=${encodeURIComponent(remotePath)}&limit=${clampedLimit}`;
+		const query = `sha=${encodeURIComponent(ref)}&path=${encodeURIComponent(remotePath)}&limit=${clampedLimit}&page=${page}`;
 		const res = await this.http.request<ForgejoCommitListItem[]>({
 			method: 'GET',
 			path: `/repos/${encOwner}/${encRepo}/commits?${query}`,
@@ -842,9 +860,10 @@ export class ForgejoProvider implements GitForgeProvider {
 		});
 		if (res.status === 404) {
 			// Lost access and a deleted branch also answer 404; this request then reports the real problem.
+			const refPath = /^[0-9a-f]{40,64}$/i.test(ref) ? `git/commits/${ref}` : `branches/${encodePathSegments(ref)}`;
 			await this.http.request({
 				method: 'GET',
-				path: `/repos/${encOwner}/${encRepo}/branches/${encodePathSegments(branch)}`,
+				path: `/repos/${encOwner}/${encRepo}/${refPath}`,
 				headers: this.authHeaders,
 			});
 			return [];
@@ -858,6 +877,44 @@ export class ForgejoProvider implements GitForgeProvider {
 			);
 		}
 		return res.json.map(mapForgejoCommit);
+	}
+
+	async listCommitPage(
+		owner: string,
+		repo: string,
+		ref: string,
+		page: number,
+		perPage: number,
+	): Promise<CommitPointer[]> {
+		// Without these options, Forgejo also computes the changed files of every commit.
+		const query = `sha=${encodeURIComponent(ref)}&limit=${perPage}&page=${page}&stat=false&verification=false&files=false`;
+		const res = await this.http.request<ForgejoCommitListItem[]>({
+			method: 'GET',
+			path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?${query}`,
+			headers: this.authHeaders,
+			// 404: no commits this far back. 409: the repository is still empty.
+			allowStatuses: [404, 409],
+		});
+		if (res.status === 404 || res.status === 409) {
+			return [];
+		}
+		if (!Array.isArray(res.json)) {
+			throw new Error(`Forgejo returned a malformed commit list for ${owner}/${repo}.`);
+		}
+		return res.json.map(mapForgejoCommit);
+	}
+
+	/** Forgejo reports a rename as one removed and one added file. */
+	async getCommitChanges(owner: string, repo: string, commitSha: string): Promise<CommitFileChange[]> {
+		const res = await this.http.request<ForgejoCommitListItem>({
+			method: 'GET',
+			path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/commits/${encodeURIComponent(commitSha)}?stat=false&verification=false`,
+			headers: this.authHeaders,
+		});
+		return (res.json?.files ?? []).map((file) => ({
+			path: file.filename,
+			status: mapForgejoFileStatus(file.status),
+		}));
 	}
 
 	async listRecentBranchCommits(

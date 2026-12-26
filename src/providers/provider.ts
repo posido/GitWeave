@@ -122,6 +122,13 @@ export interface BranchCommitDetail extends FileCommitEntry {
 	filesOmitted?: boolean;
 }
 
+/** A commit of a branch without its files and signature. */
+export interface CommitPointer {
+	sha: string;
+	message: string;
+	dateIso: string;
+}
+
 export interface RemoteIssue {
 	number: number;
 	title: string;
@@ -163,13 +170,24 @@ export interface GitForgeProvider {
 	readBlob(owner: string, repo: string, blobSha: string, remotePath: string): Promise<Uint8Array>;
 	commitAtomicBatch(params: AtomicCommitRequest): Promise<AtomicCommitResult>;
 	ensurePullRequest(params: EnsurePullRequestParams): Promise<PullRequestResult>;
+	/**
+	 * Commits that touched exactly this path, newest first. Renames are not followed. `ref` is a branch or a
+	 * commit SHA to start from.
+	 */
 	listFileHistory(
 		owner: string,
 		repo: string,
-		branch: string,
+		ref: string,
 		remotePath: string,
 		limit?: number,
+		page?: number,
 	): Promise<FileCommitEntry[]>;
+	/** One page of commits that lead to `ref`, newest first. Empty behind the first commit. */
+	listCommitPage(owner: string, repo: string, ref: string, page: number, perPage: number): Promise<CommitPointer[]>;
+	/** All files as they were at a commit. */
+	getCommitTree(owner: string, repo: string, commitSha: string): Promise<RemoteTreeEntry[]>;
+	/** What a commit changed compared to the one before it. */
+	getCommitChanges(owner: string, repo: string, commitSha: string): Promise<CommitFileChange[]>;
 	listRecentBranchCommits(
 		owner: string,
 		repo: string,

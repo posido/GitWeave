@@ -69,6 +69,7 @@ GitWeave syncs over HTTPS and needs a scoped personal access token from your Git
 3. Stage or unstage individual notes and click **Preview diff** to inspect unified line diffs before upload.
 4. Enter an optional commit message and click **Sync now**.
 5. Open any synced note and run **GitWeave: Open note history** to compare remote revisions. Click **Restore revision** (saves a backup under `_gitweave-backups/`) or **Save as copy**.
+6. Deleted a note by mistake? Run **GitWeave: Restore deleted notes**, select it, and click **Restore selected**.
 
 ## 6. Sync a second device (desktop or mobile)
 

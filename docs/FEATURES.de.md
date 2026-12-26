@@ -174,7 +174,23 @@ Klicke bei einer zu großen Datei auf **Ausschließen...**. Du kannst dann genau
 
 Die Quellcodeverwaltung zeigt, was gesendet, empfangen oder zusammengeführt wird, dazu Konflikte und zu große Dateien. Notizen, die hochgeladen werden sollen, kannst du einzeln aus- und abwählen und ihre Änderungen vor dem Sync Zeile für Zeile ansehen.
 
-Mit **GitWeave: Notiz-Verlauf öffnen** siehst du die Commits einer zugeordneten Notiz auf dem Host, auf dem Desktop und mobil. Vergleiche einen früheren Stand mit deiner aktuellen Fassung, stelle ihn mit automatischer Sicherung wieder her oder speichere ihn als Kopie.
+Mit **GitWeave: Notiz-Verlauf öffnen** siehst du die Commits einer zugeordneten Notiz auf dem Host, auf dem Desktop und mobil. Vergleiche einen früheren Stand mit deiner aktuellen Fassung, stelle ihn mit automatischer Sicherung wieder her oder speichere ihn als Kopie. **Ältere Fassungen laden** am Ende der Liste geht weiter zurück.
+
+Der Verlauf reicht auch in die Zeit zurück, in der die Notiz anders hieß. GitHub und GitLab melden Umbenennungen selbst. Bei Forgejo und in verschlüsselten Zuordnungen vergleicht GitWeave die Notiz mit den Dateien, die derselbe Commit entfernt hat. Stimmt mindestens die Hälfte der Zeilen überein, gilt sie als umbenannt. Hast du eine Notiz gerade erst umbenannt, synchronisiere zuerst.
+
+Mit einem Rechtsklick auf eine Notiz, auf dem Handy durch langes Drücken, öffnest du ihren Verlauf, teilst sie oder schließt sie vom Sync aus. Beim Ausschließen setzt GitWeave den **Ausschluss-Schlüssel im Frontmatter**, mit **Wieder synchronisieren** entfernt es ihn.
+
+## Gelöschte Notizen wiederherstellen
+
+Führe **GitWeave: Gelöschte Notizen wiederherstellen** aus. Ein Rechtsklick auf einen Ordner zeigt nur die Notizen, die dort gelöscht wurden. Die Liste enthält Dateien, die in deinem Vault fehlen, aber im Commit-Verlauf des Repositorys noch vorhanden sind. Es spielt keine Rolle, ob du sie in Obsidian, auf einem anderen Gerät oder auf dem Host gelöscht hast. Klicke auf eine Notiz, um ihre Fassungen anzusehen, oder wähle mehrere aus und stelle von jeder die letzte Fassung wieder her.
+
+- Notizen, die du seit dem letzten Sync gelöscht hast, stehen ganz oben. Sie liegen bis zum nächsten Sync noch auf dem Host.
+- Ist inzwischen anderswo eine Datei mit demselben Namen aufgetaucht, weist die Liste darauf hin, dass die Notiz vermutlich nur verschoben wurde. **Alle auswählen** lässt solche Notizen aus.
+- Beim Wiederherstellen aus der Liste ersetzt GitWeave nie eine vorhandene Datei.
+- `%%private ... %%`-Blöcke und ausgeschlossene Notizen wurden nie hochgeladen und lassen sich deshalb nicht wiederherstellen.
+- Der zugeordnete Ordner muss vorhanden sein. Hast du ihn gelöscht, lege ihn zuerst wieder an.
+
+GitWeave prüft bis zu 60 Commits einzeln und überspringt eigene Commits, die laut ihrer Nachricht nichts gelöscht haben. Weiter zurück vergleicht es ältere Stände des Repositorys in wachsenden Abständen. Der Dialog weist dann darauf hin, dass Notizen, die es nur kurz gab, fehlen können. Die Suche braucht bis zu rund 100 Anfragen, bei GitLab mehr, wenn das Repository einige Hundert Dateien enthält.
 
 ## Abgebrochene Syncs, Sicherungen und Zusammenführen
 
