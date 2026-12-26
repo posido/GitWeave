@@ -2201,13 +2201,16 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		return stripLeadingFrontmatter(markdown);
 	}
 
+	/** Active mappings that contain the path. The one for the innermost folder comes first. */
 	private findMatchingMappingsForPath(cleanPath: string): FolderMapping[] {
-		return this.settings.mappings.filter(
-			(m) =>
-				m.enabled &&
-				m.targets.length > 0 &&
-				(m.localFolder === '' || stripPrefix(cleanPath, m.localFolder) !== null),
-		);
+		return this.settings.mappings
+			.filter(
+				(m) =>
+					m.enabled &&
+					m.targets.length > 0 &&
+					(m.localFolder === '' || stripPrefix(cleanPath, m.localFolder) !== null),
+			)
+			.sort((a, b) => b.localFolder.length - a.localFolder.length);
 	}
 
 	private findAllMappingsContainingPath(cleanPath: string): FolderMapping[] {
@@ -2688,9 +2691,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			return;
 		}
 		const cleanPath = normalizePosixPath(file.path);
-		const mapping = this.settings.mappings.find(
-			(m) => m.enabled && m.targets.length > 0 && (m.localFolder === '' || stripPrefix(cleanPath, m.localFolder) !== null),
-		);
+		const [mapping] = this.findMatchingMappingsForPath(cleanPath);
 		const target = mapping?.targets[0];
 		if (!mapping || !target) {
 			this.tell(translate(this.settings.locale, 'historyNoMapping'));
