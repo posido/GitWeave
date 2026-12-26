@@ -542,6 +542,8 @@ describe('finding deleted notes', () => {
 		host.fail = (request) => (request === `changes ${last}` ? new ForgeHttpError(422, '', 'diff too large') : undefined);
 		const { notes } = await find();
 		expect(notes.map((note) => [note.path, note.lastSeenIn?.message])).toEqual([['a.md', 'recreate']]);
+		const versions = await engine.loadDeletedNoteHistory(mapping, target, notes[0]!);
+		expect(messages(versions)).toEqual(['recreate', 'delete', 'create']);
 		await engine.restoreDeletedNote(mapping, target, notes[0]!);
 		expect(vault.text('Notes/a.md')).toBe('new');
 	});
@@ -682,6 +684,28 @@ describe('completeness of the search', () => {
 		host.links.add('link.md');
 		expect(paths((await find()).notes)).toEqual(['a.md']);
 	});
+
+	it('recognizes symbolic links also if every commit was checked, with few additional requests', async () => {
+		const { host, find } = setup();
+		await host.commit('start', { 'link.md': 'target.md', 'a.md': 'a', 'b.md': 'b', 'keep.md': 'k' });
+		host.links.add('link.md').add('late.md');
+		await host.commit('drop a', { 'a.md': null });
+		await host.commit('drop link', { 'link.md': null });
+		await host.commit('add', { 'late.md': 'target.md', 'c.md': 'c' });
+		await host.commit('drop the rest', { 'late.md': null, 'b.md': null, 'c.md': null });
+		host.requests.length = 0;
+		expect(paths((await find()).notes)).toEqual(['b.md', 'c.md', 'a.md']);
+		// Today's files, and those before the first and the last deletion.
+		expect(host.requests.filter((request) => request.startsWith('tree'))).toHaveLength(3);
+	});
+
+	it('still lists the notes if the check for symbolic links fails', async () => {
+		const { host, find } = setup();
+		const first = await host.commit('start', { 'a.md': 'a', 'b.md': 'b' });
+		await host.commit('drop', { 'a.md': null });
+		host.fail = (request) => (request === `tree ${first}` ? new ForgeHttpError(500, '', 'broken') : undefined);
+		expect(paths((await find()).notes)).toEqual(['a.md']);
+	});
 });
 
 describe('syncing after a restore', () => {
@@ -699,6 +723,22 @@ describe('syncing after a restore', () => {
 	it('uploads a note again that was deleted in the vault and on the host', async () => {
 		const { host, vault, sync, engine, mapping, target, note } = await deletedOnBothSides();
 		await engine.restoreDeletedNote(mapping, target, note);
+		await sync();
+		expect(vault.text('Notes/a.md')).toBe('a');
+		expect(host.commits.at(-1)?.files.has('a.md')).toBe(true);
+	});
+
+	it('notices that another device deleted the note on the host after the search', async () => {
+		const { host, vault, find, sync, engine, mapping, target } = setup();
+		await vault.writeBinary('Notes/a.md', utf8ToBytes('a'));
+		await vault.writeBinary('Notes/b.md', utf8ToBytes('b'));
+		await sync();
+		await vault.trashFile('Notes/a.md');
+		const [note] = (await find()).notes;
+		expect(note?.isPending).toBe(true);
+		await host.commit('drop on host', { 'a.md': null });
+		expect(messages(await engine.loadDeletedNoteHistory(mapping, target, note!))).toHaveLength(1);
+		await engine.restoreDeletedNote(mapping, target, note!);
 		await sync();
 		expect(vault.text('Notes/a.md')).toBe('a');
 		expect(host.commits.at(-1)?.files.has('a.md')).toBe(true);

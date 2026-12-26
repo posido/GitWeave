@@ -4151,13 +4151,7 @@ export class GitWeaveSyncEngine {
 			return this.loadHistoryPage(mapping, target, { remotePath, ref: lastSeenIn.sha, page: 1 });
 		}
 		// The commit that deleted or renamed the note is listed too, but it has no version to show.
-		const isDeletion =
-			latest !== undefined &&
-			!note.isPending &&
-			(await provider.getCommitChanges(target.owner, target.repo, latest.sha)).some(
-				(change) =>
-					change.previousPath === remotePath || (change.status === 'removed' && change.path === remotePath),
-			);
+		const isDeletion = latest !== undefined && !(await this.existsOnHost(target, latest.sha, remotePath));
 		return this.loadHistoryPage(mapping, target, {
 			remotePath,
 			ref: target.branch,
@@ -4186,10 +4180,12 @@ export class GitWeaveSyncEngine {
 		};
 		const restore = async (sha: string, remotePath: string): Promise<string> => {
 			const bytes = await this.readRevisionBytes(mapping, target, sha, remotePath);
+			// Another device can have deleted the note on the host since the search.
+			const isOnHost = note.isPending === true && (await this.existsOnHost(target, target.branch, note.remotePath));
 			// A sync or the user can have created the file during the download.
 			ensureMissing();
 			await vault.writeBinary(vaultPath, bytes);
-			await this.forgetDeletion(mapping, target, note);
+			await this.forgetDeletion(mapping, target, note, isOnHost);
 			return vaultPath;
 		};
 		ensureMissing();
@@ -4219,18 +4215,35 @@ export class GitWeaveSyncEngine {
 		throw new Error(this.t('deletedNoteUnreadable', { path: vaultPath }));
 	}
 
+	private async existsOnHost(target: MappingTarget, ref: string, remotePath: string): Promise<boolean> {
+		const provider = await this.deps.getProvider(target.accountId);
+		try {
+			await provider.readFileAtCommit(target.owner, target.repo, ref, remotePath);
+			return true;
+		} catch (error: unknown) {
+			if (error instanceof ForgeHttpError && error.status === 404) {
+				return false;
+			}
+			throw error;
+		}
+	}
+
 	/**
 	 * Makes the next sync treat a restored note as new. If it still counted as synced, a deletion on the host that
 	 * did not arrive here yet would move it to the trash again.
 	 */
-	private async forgetDeletion(mapping: FolderMapping, target: MappingTarget, note: DeletedNote): Promise<void> {
+	private async forgetDeletion(
+		mapping: FolderMapping,
+		target: MappingTarget,
+		note: DeletedNote,
+		isOnHost: boolean,
+	): Promise<void> {
 		const data = this.deps.getPersistedData();
 		const targetStates = { ...data.targetStates };
 		let isChanged = false;
 		for (const { id } of mapping.targets) {
 			const state = targetStates[id];
-			// The host of this target still has the note, so nothing was deleted there.
-			if (!state || (id === target.id && note.isPending) || !Object.keys(state.files).includes(note.path)) {
+			if (!state || (id === target.id && isOnHost) || !Object.keys(state.files).includes(note.path)) {
 				continue;
 			}
 			const files = { ...state.files };

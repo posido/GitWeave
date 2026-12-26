@@ -374,6 +374,7 @@ class DeletedNotesSearch {
 			unclear = this.collectEvidence(checked, evidence, isComplete);
 		}
 		this.searchedSince = oldest?.dateIso ?? null;
+		await this.findLinks(evidence);
 		// Forgejo reports no renames, and no host recognizes them between encrypted files.
 		if (this.query.provider.kind === 'forgejo' || this.query.isEncrypted) {
 			await this.compareContents(unclear);
@@ -430,6 +431,52 @@ class DeletedNotesSearch {
 			}
 		}
 		return unclear;
+	}
+
+	/**
+	 * The changes of a commit do not tell whether a deleted file was a symbolic link, but older file lists do. The
+	 * list from right before the oldest deletion usually contains all other deleted files as well.
+	 */
+	private async findLinks({ trees }: CommitEvidence): Promise<void> {
+		const { provider, owner, repo } = this.query;
+		const isSeen = (path: string): boolean =>
+			this.linkPaths.has(path) || [...trees.values()].some((tree) => tree.has(path));
+		const positions = new Map(this.commits.map((commit, position) => [commit.sha, position]));
+		let open = [...this.notes.values()]
+			.flatMap(({ remotePath, deletedIn }) =>
+				deletedIn && !isSeen(remotePath) ? [{ remotePath, position: positions.get(deletedIn.sha) ?? 0 }] : [],
+			)
+			.sort((a, b) => b.position - a.position);
+		for (let count = 0; open[0] && count < this.maxTrees; count += 1) {
+			this.ensureNotCancelled();
+			const { position } = open[0];
+			const before = this.commits[position + 1];
+			let entries: RemoteTreeEntry[] = [];
+			try {
+				entries = before ? await provider.getCommitTree(owner, repo, before.sha) : [];
+			} catch (error: unknown) {
+				if (isRefusal(error)) {
+					throw error;
+				}
+			}
+			this.addLinks(entries);
+			const listed = new Set(entries.map((entry) => entry.path));
+			open = open.filter((note) => note.position !== position && !listed.has(note.remotePath));
+		}
+	}
+
+	private addLinks(entries: readonly RemoteTreeEntry[]): void {
+		for (const entry of entries) {
+			if (isLink(entry)) {
+				this.linkPaths.add(entry.path);
+			}
+		}
+	}
+
+	/** How many complete file lists may be loaded for one purpose. */
+	private get maxTrees(): number {
+		const requestsPerTree = this.query.provider.kind === 'gitlab' ? Math.ceil((this.head.entries.length + 1) / 100) : 1;
+		return Math.max(3, Math.min(MAX_COMPARED_TREES, Math.floor(MAX_GITLAB_TREE_REQUESTS / requestsPerTree)));
 	}
 
 	private async compareContents(unclear: readonly UnclearRemovals[]): Promise<void> {
@@ -496,8 +543,7 @@ class DeletedNotesSearch {
 		{ unreadable, points }: CommitEvidence,
 	): Promise<CommitPointer | undefined> {
 		const { provider, owner, repo } = this.query;
-		const requestsPerTree = provider.kind === 'gitlab' ? Math.ceil((this.head.entries.length + 1) / 100) : 1;
-		const maxTrees = Math.max(3, Math.min(MAX_COMPARED_TREES, Math.floor(MAX_GITLAB_TREE_REQUESTS / requestsPerTree)));
+		const { maxTrees } = this;
 		const addPoint = async (position: number): Promise<boolean> => {
 			this.ensureNotCancelled();
 			const commit =
@@ -540,11 +586,7 @@ class DeletedNotesSearch {
 			this.ensureNotCancelled();
 			const entries = await provider.getCommitTree(owner, repo, sha);
 			trees.set(position, readableFiles(entries));
-			for (const entry of entries) {
-				if (isLink(entry)) {
-					this.linkPaths.add(entry.path);
-				}
-			}
+			this.addLinks(entries);
 			this.reportProgress(position + 1);
 		});
 	}
