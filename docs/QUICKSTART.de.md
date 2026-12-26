@@ -36,7 +36,7 @@ Du brauchst Obsidian 1.13.0 oder neuer.
 GitWeave synchronisiert über HTTPS und braucht dafür einen persönlichen Zugriffstoken von deinem Git-Anbieter.
 
 - GitHub (Fine-grained Token): Öffne **GitHub Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens**. Vergib **Contents: Read and write**, für Pull Requests aus einem Arbeits-Branch zusätzlich **Pull requests: Read and write** und für den Issue-Sync **Issues: Read and write**. Wenn du neue Repositories direkt in Obsidian anlegen willst, brauchst du auch **Administration: Read and write**. Zum Teilen von Notizen kommt die Kontoberechtigung **Gists: Read and write** dazu. Ein klassischer Token braucht den Scope `repo` und zum Teilen von Notizen zusätzlich `gist`.
-- GitLab: Lege einen **Project access token** oder einen **Personal access token** mit dem Scope `api` an. Ein Project Access Token braucht die Rolle Maintainer. Developer genügt, wenn du nur Arbeits-Branches nutzt oder der Ziel-Branch nicht geschützt ist. Zum Teilen von Notizen und zum Anlegen von Repositories brauchst du einen Personal Access Token: Ein Snippet, das mit einem Project Access Token erstellt wurde, gehört dessen Bot-Konto, und du kannst es nicht öffnen.
+- GitLab: Öffne **Edit profile -> Access -> Personal access tokens** und lege einen Token mit dem Scope `api` an. Fragt GitLab nach der Art, wähle **Legacy token**. Sicherer ist ein **Project access token** mit dem Scope `api`, weil er nur für ein Projekt gilt. Auf GitLab.com gibt es ihn nur mit Premium oder Ultimate, auf einem eigenen Server mit jeder Lizenz. Ein Project Access Token braucht die Rolle Maintainer. Developer genügt, wenn du nur Arbeits-Branches nutzt oder der Ziel-Branch nicht geschützt ist. Zum Teilen von Notizen und zum Anlegen von Repositories brauchst du einen Personal Access Token: Ein Snippet, das mit einem Project Access Token erstellt wurde, gehört dessen Bot-Konto, und du kannst es nicht öffnen.
 - Forgejo / Gitea: Öffne **Settings -> Applications** und lege einen Token mit **repository: read and write** und **user: read** an. Für den Issue-Sync kommt **issue: read and write** dazu. Um Repositories in Obsidian anzulegen, setze **user** auf read and write. Für Labels einer Organisation brauchst du **organization: read**, für neue Repositories in einer Organisation dort read and write.
 
 ## 3. Git-Konto verbinden
@@ -69,6 +69,7 @@ GitWeave synchronisiert über HTTPS und braucht dafür einen persönlichen Zugri
 3. Wähle einzelne Notizen aus oder ab und klicke auf **Diff-Vorschau**, um die Änderungen vor dem Upload Zeile für Zeile zu prüfen.
 4. Gib bei Bedarf eine Commit-Nachricht ein und klicke auf **Jetzt synchronisieren**.
 5. Öffne eine synchronisierte Notiz und führe **GitWeave: Notiz-Verlauf öffnen** aus, um frühere Stände vom Host zu vergleichen. **Stand wiederherstellen** legt vorher eine Sicherung unter `_gitweave-backups/` an, **Als Kopie speichern** lässt die Notiz unverändert.
+6. Hast du eine Notiz versehentlich gelöscht, führe **GitWeave: Gelöschte Notizen wiederherstellen** aus, wähle sie aus und klicke auf **Auswahl wiederherstellen**.
 
 ## 6. Zweites Gerät einrichten (Desktop oder mobil)
 

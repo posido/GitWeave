@@ -47,6 +47,11 @@ export class ForgeHttpError extends Error {
 	}
 }
 
+/** The host refuses further requests, so trying another way is pointless. */
+export function isRefusal(error: unknown): boolean {
+	return error instanceof ForgeHttpError && (error.isRateLimit || error.status === 401 || error.status === 403);
+}
+
 const MINUTE_MS = 60 * 1000;
 
 /** Names a time, not a countdown, so the message stays the same while scheduled syncs keep running into the limit. */

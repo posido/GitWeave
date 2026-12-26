@@ -1,4 +1,4 @@
-import { Modal, Notice, Platform, Plugin, TFile, TFolder, type TAbstractFile } from 'obsidian';
+import { Modal, Notice, Platform, Plugin, TFile, TFolder, type Menu, type TAbstractFile } from 'obsidian';
 import type {
 	FolderMapping,
 	GitWeavePersistedData,
@@ -14,15 +14,16 @@ import type {
 } from './types';
 import { CHANGELOG_FOLDER, generateVaultChangelogNote } from './changelog/changelog-generator';
 import { clearEncryptionKeyCache } from './crypto/e2ee';
-import { formatLocalTime, translate } from './i18n';
+import { formatLocalTime, translate, type TranslationKey } from './i18n';
 import { buildIssueRepoFolder, syncRepositoryIssues } from './issues/issue-sync';
-import { evaluatePrivacyGate, stripLeadingFrontmatter } from './privacy/frontmatter-gate';
+import { evaluatePrivacyGate, isExcludeValue, normalizeExcludeKey, stripLeadingFrontmatter } from './privacy/frontmatter-gate';
 import { approveSecrets, clearApprovedSecrets, readApprovedSecrets } from './privacy/secret-approvals';
 import { scanForSecrets, withOriginalLines } from './privacy/secret-scanner';
 import { createForgeProvider } from './providers/factory';
-import { validateApiBaseUrl } from './providers/http';
+import { ForgeHttpError, validateApiBaseUrl } from './providers/http';
 import type { GitForgeProvider } from './providers/provider';
 import { GitWeaveSettingTab, type GitWeaveSettingsPluginHost } from './settings';
+import type { DeletedNote } from './sync/deleted-notes';
 import {
 	DRAFT_PASSPHRASE_CHANGED,
 	GitWeaveSyncEngine,
@@ -37,6 +38,7 @@ import { IGNORE_FILE_NAME, ObsidianVaultAdapter } from './sync/snapshots';
 import { transformMarkdownOutbound } from './transforms/markdown-pipeline';
 import { ChangelogModal } from './ui/changelog-modal';
 import { ConflictModal, isEnteredText } from './ui/conflict-modal';
+import { DeletedNotesModal, type RestoredNotes } from './ui/deleted-notes-modal';
 import { DryRunModal } from './ui/dry-run-modal';
 import { CreateIssueModal, SyncIssuesModal } from './ui/issue-modal';
 import { LargeFileModal } from './ui/large-file-modal';
@@ -44,7 +46,7 @@ import { SecretGuardModal } from './ui/secret-guard-modal';
 import { ShareNoteModal } from './ui/share-note-modal';
 import { SourceControlView, VIEW_TYPE_SOURCE_CONTROL, type SourceControlHost } from './ui/source-control-view';
 import { GitWeaveStatusBar, type StatusBarState } from './ui/status-bar';
-import { TimeMachineModal } from './ui/time-machine-modal';
+import { TimeMachineModal, type TimeMachineModalOptions } from './ui/time-machine-modal';
 import { bytesToHex, decodeFallbackSecretScanText, tryDecodeStrictUtf8Text } from './util/encoding';
 import {
 	isHardExcludedPath,
@@ -88,6 +90,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 	private readonly activeDryRunModals = new Map<string, Set<Modal>>();
 	private readonly activeLargeFileModals = new Map<string, Set<Modal>>();
 	private readonly activeTimeMachineModals = new Map<string, Set<Modal>>();
+	private readonly activeDeletedNotesModals = new Set<DeletedNotesModal>();
 	private isUnloaded = false;
 	private runningSyncs = 0;
 	private readonly pendingIntervalRuns = new Set<string>();
@@ -176,6 +179,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		}
 
 		this.registerCommands();
+		this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => this.addMenuItems(menu, file)));
 
 		this.app.workspace.onLayoutReady(() => {
 			if (this.isUnloaded) {
@@ -215,6 +219,9 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			}
 		}
 		this.activeTimeMachineModals.clear();
+		for (const modal of Array.from(this.activeDeletedNotesModals)) {
+			modal.close();
+		}
 		this.recentNoteShares.clear();
 		clearEncryptionKeyCache();
 	}
@@ -434,6 +441,12 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		});
 
 		this.addCommand({
+			id: 'restore-deleted-notes',
+			name: translate(this.settings.locale, 'cmdRestoreDeleted'),
+			callback: () => this.openDeletedNotesModal(),
+		});
+
+		this.addCommand({
 			id: 'scan-mapped-secrets',
 			name: translate(this.settings.locale, 'cmdScanSecrets'),
 			callback: () => {
@@ -503,6 +516,78 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				return true;
 			},
 		});
+	}
+
+	/** Adds the actions for a file or folder to its context menu. */
+	private addMenuItems(menu: Menu, file: TAbstractFile): void {
+		const path = normalizePosixPath(file.path);
+		const mappings = this.findMatchingMappingsForPath(path);
+		const [mapping] = mappings;
+		if (this.isUnloaded || !mapping || isHardExcludedPath(path, this.app.vault.configDir)) {
+			return;
+		}
+		const addItem = (key: TranslationKey, icon: string, action: () => Promise<void> | void): void => {
+			menu.addItem((item) =>
+				item
+					.setSection('gitweave')
+					.setTitle(translate(this.settings.locale, key))
+					.setIcon(icon)
+					.onClick(() => this.runUserAction(async () => action())),
+			);
+		};
+		if (file instanceof TFolder) {
+			const folder = stripPrefix(path, mapping.localFolder);
+			addItem('menuRestoreDeleted', 'archive-restore', () =>
+				this.openDeletedNotesModal(mapping.id, folder ? `/${folder}/` : ''),
+			);
+			return;
+		}
+		if (!(file instanceof TFile)) {
+			return;
+		}
+		addItem('menuHistory', 'history', () => this.openTimeMachineForFile(file));
+		if (file.extension !== 'md') {
+			return;
+		}
+		if (this.settings.accounts.some((account) => account.kind === 'github' || account.kind === 'gitlab')) {
+			addItem('menuShare', 'share-2', () => this.openShareNoteModalForFile(file));
+		}
+		// Without the privacy gate, a mapping uploads the note whatever its frontmatter says.
+		if (mappings.some((item) => !item.privacyGate.enabled)) {
+			return;
+		}
+		const frontmatter: Record<string, unknown> = this.app.metadataCache.getFileCache(file)?.frontmatter ?? {};
+		const keys = [...new Set(mappings.map((item) => normalizeExcludeKey(item.privacyGate.excludeFrontmatterKey)))];
+		const excludedBy = Object.keys(frontmatter).filter(
+			(key) => keys.includes(key.toLowerCase()) && isExcludeValue(frontmatter[key]),
+		);
+		if (excludedBy.length > 0) {
+			addItem('menuInclude', 'refresh-cw', () => this.setNoteExclusion(file, excludedBy, false));
+		} else if (frontmatter['private'] === undefined || isExcludeValue(frontmatter['private'])) {
+			addItem('menuExclude', 'refresh-cw-off', () => this.setNoteExclusion(file, keys, true));
+		}
+	}
+
+	/** Sets the frontmatter keys that keep a note out of the sync, or removes them. */
+	private async setNoteExclusion(file: TFile, keys: readonly string[], isExcluded: boolean): Promise<void> {
+		await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+			for (const key of keys) {
+				// The same key in other letters would count as a duplicate.
+				const existing = Object.keys(frontmatter).filter((name) => name.toLowerCase() === key.toLowerCase());
+				for (const name of existing) {
+					delete frontmatter[name];
+				}
+				if (isExcluded) {
+					frontmatter[existing[0] ?? key] = false;
+				}
+			}
+		});
+		this.tell(
+			translate(this.settings.locale, isExcluded ? 'menuExcluded' : 'menuIncluded', {
+				note: file.basename,
+				key: keys.join(', '),
+			}),
+		);
 	}
 
 	private scheduleOnSaveForPath(vaultPath: string): void {
@@ -974,6 +1059,11 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 				for (const modal of Array.from(modalSet)) {
 					modal.close();
 				}
+			}
+		}
+		for (const modal of Array.from(this.activeDeletedNotesModals)) {
+			if (!remainingTargetIds.has(modal.selectedTargetId)) {
+				modal.close();
 			}
 		}
 	}
@@ -2111,13 +2201,16 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 		return stripLeadingFrontmatter(markdown);
 	}
 
+	/** Active mappings that contain the path. The one for the innermost folder comes first. */
 	private findMatchingMappingsForPath(cleanPath: string): FolderMapping[] {
-		return this.settings.mappings.filter(
-			(m) =>
-				m.enabled &&
-				m.targets.length > 0 &&
-				(m.localFolder === '' || stripPrefix(cleanPath, m.localFolder) !== null),
-		);
+		return this.settings.mappings
+			.filter(
+				(m) =>
+					m.enabled &&
+					m.targets.length > 0 &&
+					(m.localFolder === '' || stripPrefix(cleanPath, m.localFolder) !== null),
+			)
+			.sort((a, b) => b.localFolder.length - a.localFolder.length);
 	}
 
 	private findAllMappingsContainingPath(cleanPath: string): FolderMapping[] {
@@ -2598,9 +2691,7 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			return;
 		}
 		const cleanPath = normalizePosixPath(file.path);
-		const mapping = this.settings.mappings.find(
-			(m) => m.enabled && m.targets.length > 0 && (m.localFolder === '' || stripPrefix(cleanPath, m.localFolder) !== null),
-		);
+		const [mapping] = this.findMatchingMappingsForPath(cleanPath);
 		const target = mapping?.targets[0];
 		if (!mapping || !target) {
 			this.tell(translate(this.settings.locale, 'historyNoMapping'));
@@ -2626,44 +2717,150 @@ export default class GitWeavePlugin extends Plugin implements GitWeaveSettingsPl
 			}
 			return live;
 		};
-		const modal = new TimeMachineModal({
-			app: this.app,
-			locale: this.settings.locale,
+		this.openTimeMachineModal(target.id, {
 			filePath: cleanPath,
 			currentText: this.engine.normalizeForHistory(mapping, cleanPath, currentText),
-			loadHistory: async () => {
+			loadHistory: async (cursor) => {
 				const livePair = requireLivePair();
-				return this.engine.fetchNoteHistory(livePair.mapping, livePair.target, cleanPath, 25);
+				return this.engine.loadNoteHistory(livePair.mapping, livePair.target, cleanPath, cursor);
 			},
-			loadRevisionText: async (sha) => {
+			loadRevisionText: async (entry) => {
 				const livePair = requireLivePair();
-				return this.engine.readNoteRevisionText(livePair.mapping, livePair.target, sha, cleanPath);
+				return this.engine.readNoteRevisionText(livePair.mapping, livePair.target, entry.sha, entry.remotePath);
 			},
-			restoreRevision: async (sha, asCopy) => {
+			restoreRevision: async (entry, asCopy) => {
 				const restored = await this.enqueueSync(() => {
 					const livePair = requireLivePair();
-					return this.engine.restoreNoteRevision(livePair.mapping, livePair.target, sha, cleanPath, asCopy);
+					return this.engine.restoreNoteRevision(
+						livePair.mapping,
+						livePair.target,
+						entry.sha,
+						cleanPath,
+						asCopy,
+						entry.remotePath,
+					);
 				});
 				// GitWeave ignores its own writes, but a restored note is a change the user wants to sync.
 				this.scheduleOnSaveForPath(restored.targetPath);
 				return restored;
 			},
+		});
+	}
+
+	/** Opens the dialog and remembers it, so it closes when its target is removed. */
+	private openTimeMachineModal(
+		targetId: string,
+		options: Omit<TimeMachineModalOptions, 'app' | 'locale' | 'onModalClose'>,
+	): void {
+		const modal = new TimeMachineModal({
+			app: this.app,
+			locale: this.settings.locale,
+			...options,
 			onModalClose: () => {
-				const set = this.activeTimeMachineModals.get(target.id);
-				if (set) {
-					set.delete(modal);
-					if (set.size === 0) {
-						this.activeTimeMachineModals.delete(target.id);
-					}
+				const set = this.activeTimeMachineModals.get(targetId);
+				set?.delete(modal);
+				if (set?.size === 0) {
+					this.activeTimeMachineModals.delete(targetId);
 				}
 			},
 		});
-		let modalSet = this.activeTimeMachineModals.get(target.id);
-		if (!modalSet) {
-			modalSet = new Set<Modal>();
-			this.activeTimeMachineModals.set(target.id, modalSet);
-		}
+		const modalSet = this.activeTimeMachineModals.get(targetId) ?? new Set<Modal>();
 		modalSet.add(modal);
+		this.activeTimeMachineModals.set(targetId, modalSet);
+		modal.open();
+	}
+
+	// ---- Deleted Notes ----
+
+	openDeletedNotesModal(mappingId?: string, filter?: string): void {
+		if (this.isUnloaded || !this.isVaultReady(true)) {
+			return;
+		}
+		const mappings = this.settings.mappings.filter((m) => m.enabled && m.targets.length > 0);
+		if (mappings.length === 0) {
+			this.tellNoActiveMapping();
+			return;
+		}
+		const requirePair = (id: string, targetId: string): { mapping: FolderMapping; target: MappingTarget } => {
+			if (this.isUnloaded) {
+				throw new Error('GitWeave plugin instance was unloaded.');
+			}
+			const pair = this.findMappingAndTarget(id, targetId);
+			if (!pair) {
+				throw this.missingMappingError(mappings, id);
+			}
+			return pair;
+		};
+		const modal = new DeletedNotesModal({
+			app: this.app,
+			locale: this.settings.locale,
+			mappings,
+			mappingId,
+			filter,
+			search: async (id, targetId, hooks) => {
+				const { mapping, target } = requirePair(id, targetId);
+				return this.engine.findDeletedNotes(mapping, target, {
+					onProgress: hooks.onProgress,
+					isCancelled: () => this.isUnloaded || hooks.isCancelled(),
+				});
+			},
+			restore: async (id, targetId, notes, hooks) => {
+				const restoredPaths: string[] = [];
+				const outcome = await this.enqueueSync(async () => {
+					const restored: DeletedNote[] = [];
+					const failures: RestoredNotes['failures'] = [];
+					for (const [index, note] of notes.entries()) {
+						if (this.isUnloaded || hooks.isCancelled()) {
+							break;
+						}
+						try {
+							const { mapping, target } = requirePair(id, targetId);
+							restoredPaths.push(await this.engine.restoreDeletedNote(mapping, target, note));
+							restored.push(note);
+						} catch (error: unknown) {
+							failures.push({ note, error: error instanceof Error ? error.message : String(error) });
+							if (error instanceof ForgeHttpError && error.isRateLimit) {
+								failures.push(...notes.slice(index + 1).map((rest) => ({ note: rest, error: error.message })));
+								break;
+							}
+						}
+						hooks.onProgress(index + 1);
+					}
+					return { restored, failures };
+				});
+				for (const path of restoredPaths) {
+					// GitWeave ignores its own writes, but a restored note is a change the user wants to sync.
+					this.scheduleOnSaveForPath(path);
+				}
+				return outcome;
+			},
+			openPreview: (id, targetId, note, onRestored) => {
+				const vaultPath = joinPosixPath(requirePair(id, targetId).mapping.localFolder, note.path);
+				this.openTimeMachineModal(targetId, {
+					filePath: vaultPath,
+					currentText: null,
+					loadHistory: async (cursor) => {
+						const { mapping, target } = requirePair(id, targetId);
+						return this.engine.loadDeletedNoteHistory(mapping, target, note, cursor);
+					},
+					loadRevisionText: async (entry) => {
+						const { mapping, target } = requirePair(id, targetId);
+						return this.engine.readNoteRevisionText(mapping, target, entry.sha, entry.remotePath);
+					},
+					restoreRevision: async (entry) => {
+						const targetPath = await this.enqueueSync(() => {
+							const { mapping, target } = requirePair(id, targetId);
+							return this.engine.restoreDeletedNote(mapping, target, note, entry);
+						});
+						this.scheduleOnSaveForPath(targetPath);
+						onRestored();
+						return { targetPath, snapshotDir: null };
+					},
+				});
+			},
+			onModalClose: () => this.activeDeletedNotesModals.delete(modal),
+		});
+		this.activeDeletedNotesModals.add(modal);
 		modal.open();
 	}
 

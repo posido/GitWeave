@@ -14,6 +14,7 @@ import {
 	type BranchCommitDetail,
 	type CommitComparisonResult,
 	type CommitFileChange,
+	type CommitPointer,
 	type ConnectionTestResult,
 	type CreateIssueParams,
 	type CreateRepositoryParams,
@@ -426,17 +427,32 @@ export class GitLabProvider implements GitForgeProvider {
 				`GitLab returned a malformed commit SHA for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
 			);
 		}
+		return {
+			branch,
+			commitSha: pinnedCommitSha,
+			treeSha: pinnedCommitSha,
+			entries: await this.readTree(owner, repo, pinnedCommitSha, branch),
+			isEmptyRepo: false,
+		};
+	}
+
+	getCommitTree(owner: string, repo: string, commitSha: string): Promise<RemoteTreeEntry[]> {
+		return this.readTree(owner, repo, commitSha, commitSha.slice(0, 7));
+	}
+
+	private async readTree(owner: string, repo: string, commitSha: string, label: string): Promise<RemoteTreeEntry[]> {
+		const projectId = encodeProjectId(owner, repo);
 		const entries: RemoteTreeEntry[] = [];
 		let page = 1;
 		while (page <= MAX_GITLAB_TREE_PAGES) {
 			const treeRes = await this.http.request<GitLabTreeItem[]>({
 				method: 'GET',
-				path: `/projects/${projectId}/repository/tree?ref=${encodeURIComponent(pinnedCommitSha)}&recursive=true&per_page=100&page=${page}`,
+				path: `/projects/${projectId}/repository/tree?ref=${encodeURIComponent(commitSha)}&recursive=true&per_page=100&page=${page}`,
 				headers: this.authHeaders,
 			});
 			if (!Array.isArray(treeRes.json)) {
 				throw new Error(
-					`GitLab returned a non-array repository tree response for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+					`GitLab returned a non-array repository tree response for ${owner}/${repo}@${label}; aborting to prevent accidental deletions.`,
 				);
 			}
 			const items = treeRes.json;
@@ -453,7 +469,7 @@ export class GitLabProvider implements GitForgeProvider {
 							(item.mode !== undefined && typeof item.mode !== 'string')))
 				) {
 					throw new Error(
-						`GitLab returned a malformed tree entry for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+						`GitLab returned a malformed tree entry for ${owner}/${repo}@${label}; aborting to prevent accidental deletions.`,
 					);
 				}
 				if (item.type === 'blob') {
@@ -474,7 +490,7 @@ export class GitLabProvider implements GitForgeProvider {
 				items.length,
 				100,
 				MAX_GITLAB_TREE_PAGES,
-				`repository tree for ${owner}/${repo}@${branch}`,
+				`repository tree for ${owner}/${repo}@${label}`,
 				true,
 			);
 			if (nextPage === null) {
@@ -482,14 +498,7 @@ export class GitLabProvider implements GitForgeProvider {
 			}
 			page = nextPage;
 		}
-
-		return {
-			branch,
-			commitSha: pinnedCommitSha,
-			treeSha: pinnedCommitSha,
-			entries,
-			isEmptyRepo: false,
-		};
+		return entries;
 	}
 
 	async readBlob(owner: string, repo: string, blobSha: string): Promise<Uint8Array> {
@@ -768,13 +777,16 @@ export class GitLabProvider implements GitForgeProvider {
 	async listFileHistory(
 		owner: string,
 		repo: string,
-		branch: string,
+		ref: string,
 		remotePath: string,
 		limit = 20,
+		page = 1,
 	): Promise<FileCommitEntry[]> {
 		const projectId = encodeProjectId(owner, repo);
 		const clampedLimit = clampLimit(limit, 100, 20);
-		const query = `ref_name=${encodeURIComponent(branch)}&path=${encodeURIComponent(remotePath)}&per_page=${clampedLimit}`;
+		// GitLab follows renames unless told otherwise, but does not report the earlier names. Servers before
+		// 18.10 do not know the parameter and follow them anyway.
+		const query = `ref_name=${encodeURIComponent(ref)}&path=${encodeURIComponent(remotePath)}&follow=false&per_page=${clampedLimit}&page=${page}`;
 		const res = await this.http.request<GitLabCommitResponse[]>({
 			method: 'GET',
 			path: `/projects/${projectId}/repository/commits?${query}`,
@@ -790,6 +802,71 @@ export class GitLabProvider implements GitForgeProvider {
 			res.json.map((item) => item.id),
 		);
 		return res.json.map((item) => mapGitLabCommit(item, verifications.get(item.id)));
+	}
+
+	async listCommitPage(
+		owner: string,
+		repo: string,
+		ref: string,
+		page: number,
+		perPage: number,
+	): Promise<CommitPointer[]> {
+		const query = `ref_name=${encodeURIComponent(ref)}&per_page=${perPage}&page=${page}`;
+		const res = await this.http.request<GitLabCommitResponse[]>({
+			method: 'GET',
+			path: `/projects/${encodeProjectId(owner, repo)}/repository/commits?${query}`,
+			headers: this.authHeaders,
+		});
+		if (!Array.isArray(res.json)) {
+			throw new Error(`GitLab returned a malformed commit list for ${owner}/${repo}.`);
+		}
+		return res.json.map((item) => mapGitLabCommit(item));
+	}
+
+	async getCommitChanges(owner: string, repo: string, commitSha: string): Promise<CommitFileChange[]> {
+		const projectId = encodeProjectId(owner, repo);
+		const collected: CommitFileChange[] = [];
+		let diffPage = 1;
+		while (diffPage <= MAX_GITLAB_DIFF_PAGES) {
+			const diffRes = await this.http.request<GitLabCommitDiffItem[]>({
+				method: 'GET',
+				path: `/projects/${projectId}/repository/commits/${encodeURIComponent(commitSha)}/diff?per_page=100&page=${diffPage}`,
+				headers: this.authHeaders,
+			});
+			if (!Array.isArray(diffRes.json)) {
+				throw new Error(
+					`GitLab returned a malformed commit diff for ${commitSha.slice(0, 7)}; aborting to prevent incomplete results.`,
+				);
+			}
+			const diffBatch = diffRes.json;
+			for (const d of diffBatch) {
+				collected.push({
+					path: d.new_path,
+					status: d.deleted_file
+						? 'removed'
+						: d.renamed_file
+							? 'renamed'
+							: d.new_file
+								? 'added'
+								: 'modified',
+					previousPath: d.renamed_file ? d.old_path : undefined,
+				});
+			}
+			const nextDiffPage = resolveGitLabNextPage(
+				diffRes.headers,
+				diffPage,
+				diffBatch.length,
+				100,
+				MAX_GITLAB_DIFF_PAGES,
+				`commit diff for ${commitSha}`,
+				/* failOnCap */ true,
+			);
+			if (nextDiffPage === null) {
+				break;
+			}
+			diffPage = nextDiffPage;
+		}
+		return collected;
 	}
 
 	async listRecentBranchCommits(
@@ -843,48 +920,7 @@ export class GitLabProvider implements GitForgeProvider {
 			const base = mapGitLabCommit(item, verifications.get(item.id));
 			let files: CommitFileChange[] = [];
 			if (includeFiles && i < fileLimit) {
-				const collected: CommitFileChange[] = [];
-				let diffPage = 1;
-				while (diffPage <= MAX_GITLAB_DIFF_PAGES) {
-					const diffRes = await this.http.request<GitLabCommitDiffItem[]>({
-						method: 'GET',
-						path: `/projects/${projectId}/repository/commits/${encodeURIComponent(item.id)}/diff?per_page=100&page=${diffPage}`,
-						headers: this.authHeaders,
-					});
-					if (!Array.isArray(diffRes.json)) {
-						throw new Error(
-							`GitLab returned a malformed commit diff for ${item.id.slice(0, 7)}; aborting to prevent incomplete results.`,
-						);
-					}
-					const diffBatch = diffRes.json;
-					for (const d of diffBatch) {
-						collected.push({
-							path: d.new_path,
-							status: d.deleted_file
-								? 'removed'
-								: d.renamed_file
-									? 'renamed'
-									: d.new_file
-										? 'added'
-										: 'modified',
-							previousPath: d.renamed_file ? d.old_path : undefined,
-						});
-					}
-					const nextDiffPage = resolveGitLabNextPage(
-						diffRes.headers,
-						diffPage,
-						diffBatch.length,
-						100,
-						MAX_GITLAB_DIFF_PAGES,
-						`commit diff for ${item.id}`,
-						/* failOnCap */ true,
-					);
-					if (nextDiffPage === null) {
-						break;
-					}
-					diffPage = nextDiffPage;
-				}
-				files = collected;
+				files = await this.getCommitChanges(owner, repo, item.id);
 			}
 			const filesOmitted = includeFiles && i >= fileLimit;
 			out.push({ ...base, files, ...(filesOmitted ? { filesOmitted: true } : {}) });

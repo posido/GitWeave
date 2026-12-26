@@ -26,6 +26,8 @@ import type {
 	AtomicCommitResult,
 	BranchCommitDetail,
 	CommitComparisonResult,
+	CommitFileChange,
+	CommitPointer,
 	ConnectionTestResult,
 	CreateIssueParams,
 	CreateRepositoryParams,
@@ -36,6 +38,7 @@ import type {
 	RemoteBranchTree,
 	RemoteIssue,
 	RemoteRepository,
+	RemoteTreeEntry,
 	UpsertNoteShareParams,
 } from '../src/providers/provider';
 import { GitWeaveSyncEngine, type SyncEngineDependencies } from '../src/sync/engine';
@@ -300,6 +303,18 @@ class MockProvider implements GitForgeProvider {
 	}
 
 	listFileHistory(): Promise<FileCommitEntry[]> {
+		return Promise.resolve([]);
+	}
+
+	listCommitPage(): Promise<CommitPointer[]> {
+		return Promise.resolve([]);
+	}
+
+	getCommitTree(): Promise<RemoteTreeEntry[]> {
+		return Promise.resolve([]);
+	}
+
+	getCommitChanges(): Promise<CommitFileChange[]> {
 		return Promise.resolve([]);
 	}
 
@@ -1506,11 +1521,11 @@ describe('final review, round 2: encryption changes on several devices', () => {
 	it('shows old revisions and previews without advice that would decrypt the repository', async () => {
 		const { provider, a } = await twoDevices(true);
 		provider.readFileAtCommit = () => Promise.resolve(utf8ToBytes('before encryption'));
-		expect(await a.engine.readNoteRevisionText(a.pair.mapping, a.pair.target, 'c', 'Notes/note.md')).toBe('before encryption');
+		expect(await a.engine.readNoteRevisionText(a.pair.mapping, a.pair.target, 'c', 'note.md')).toBe('before encryption');
 		const blob = provider.branches.get('main')!.files.get('note.md')!.bytes;
 		provider.readFileAtCommit = () => Promise.resolve(blob);
 		a.configure({ encryption: { ...DEFAULT_ENCRYPTION, secretKeyId: 'k' } });
-		await expect(a.engine.readNoteRevisionText(a.pair.mapping, a.pair.target, 'c', 'Notes/note.md')).rejects.toThrow(
+		await expect(a.engine.readNoteRevisionText(a.pair.mapping, a.pair.target, 'c', 'note.md')).rejects.toThrow(
 			'This version cannot be decrypted',
 		);
 		const ctx = await a.plan();

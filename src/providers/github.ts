@@ -15,6 +15,7 @@ import {
 	type BranchCommitDetail,
 	type CommitComparisonResult,
 	type CommitFileChange,
+	type CommitPointer,
 	type ConnectionTestResult,
 	type CreateIssueParams,
 	type CreateRepositoryParams,
@@ -441,6 +442,23 @@ export class GitHubProvider implements GitForgeProvider {
 			);
 		}
 
+		return {
+			branch,
+			commitSha,
+			treeSha,
+			entries: await this.readTree(owner, repo, treeSha, branch),
+			isEmptyRepo: false,
+		};
+	}
+
+	/** GitHub also accepts the SHA of a commit in place of its tree. */
+	getCommitTree(owner: string, repo: string, commitSha: string): Promise<RemoteTreeEntry[]> {
+		return this.readTree(owner, repo, commitSha, commitSha.slice(0, 7));
+	}
+
+	private async readTree(owner: string, repo: string, treeSha: string, label: string): Promise<RemoteTreeEntry[]> {
+		const encOwner = encodeURIComponent(owner);
+		const encRepo = encodeURIComponent(repo);
 		const treeRes = await this.http.request<GitHubTreeResponse>({
 			method: 'GET',
 			path: `/repos/${encOwner}/${encRepo}/git/trees/${encodeURIComponent(treeSha)}?recursive=1`,
@@ -454,12 +472,12 @@ export class GitHubProvider implements GitForgeProvider {
 			!Array.isArray(treeRes.json.tree)
 		) {
 			throw new Error(
-				`GitHub returned a malformed repository tree response for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+				`GitHub returned a malformed repository tree response for ${owner}/${repo}@${label}; aborting to prevent accidental deletions.`,
 			);
 		}
 		if (treeRes.json.truncated) {
 			throw new Error(
-				`GitHub truncated the recursive tree for ${owner}/${repo}@${branch}. Sync a smaller subfolder or split the repository to prevent accidental deletions.`,
+				`GitHub truncated the recursive tree for ${owner}/${repo}@${label}. Sync a smaller subfolder or split the repository to prevent accidental deletions.`,
 			);
 		}
 
@@ -479,7 +497,7 @@ export class GitHubProvider implements GitForgeProvider {
 						(item.mode !== undefined && typeof item.mode !== 'string')))
 			) {
 				throw new Error(
-					`GitHub returned a malformed tree entry for ${owner}/${repo}@${branch}; aborting to prevent accidental deletions.`,
+					`GitHub returned a malformed tree entry for ${owner}/${repo}@${label}; aborting to prevent accidental deletions.`,
 				);
 			}
 			if (item.type === 'blob') {
@@ -494,14 +512,7 @@ export class GitHubProvider implements GitForgeProvider {
 				entries.push({ path: item.path, sha: item.sha ?? '', size: 0, type: 'commit', mode: '160000' });
 			}
 		}
-
-		return {
-			branch,
-			commitSha,
-			treeSha,
-			entries,
-			isEmptyRepo: false,
-		};
+		return entries;
 	}
 
 	async readBlob(owner: string, repo: string, blobSha: string): Promise<Uint8Array> {
@@ -807,14 +818,15 @@ export class GitHubProvider implements GitForgeProvider {
 	async listFileHistory(
 		owner: string,
 		repo: string,
-		branch: string,
+		ref: string,
 		remotePath: string,
 		limit = 20,
+		page = 1,
 	): Promise<FileCommitEntry[]> {
 		const encOwner = encodeURIComponent(owner);
 		const encRepo = encodeURIComponent(repo);
 		const clampedLimit = clampLimit(limit, 100, 20);
-		const query = `sha=${encodeURIComponent(branch)}&path=${encodeURIComponent(remotePath)}&per_page=${clampedLimit}`;
+		const query = `sha=${encodeURIComponent(ref)}&path=${encodeURIComponent(remotePath)}&per_page=${clampedLimit}&page=${page}`;
 		const res = await this.http.request<GitHubCommitListItem[]>({
 			method: 'GET',
 			path: `/repos/${encOwner}/${encRepo}/commits?${query}`,
@@ -831,6 +843,82 @@ export class GitHubProvider implements GitForgeProvider {
 			);
 		}
 		return res.json.map(mapGitHubCommit);
+	}
+
+	async listCommitPage(
+		owner: string,
+		repo: string,
+		ref: string,
+		page: number,
+		perPage: number,
+	): Promise<CommitPointer[]> {
+		const query = `sha=${encodeURIComponent(ref)}&per_page=${perPage}&page=${page}`;
+		const res = await this.http.request<GitHubCommitListItem[]>({
+			method: 'GET',
+			path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?${query}`,
+			headers: this.authHeaders,
+			// 409: the repository is still empty.
+			allowStatuses: [409],
+		});
+		if (res.status === 409) {
+			return [];
+		}
+		if (!Array.isArray(res.json)) {
+			throw new Error(`GitHub returned a malformed commit list for ${owner}/${repo}.`);
+		}
+		return res.json.map(mapGitHubCommit);
+	}
+
+	async getCommitChanges(owner: string, repo: string, commitSha: string): Promise<CommitFileChange[]> {
+		const encOwner = encodeURIComponent(owner);
+		const encRepo = encodeURIComponent(repo);
+		const collectedFiles: CommitFileChange[] = [];
+		for (let filePage = 1; filePage <= MAX_GITHUB_COMMIT_FILE_PAGES; filePage += 1) {
+			const detail = await this.http.request<GitHubCommitDetailResponse>({
+				method: 'GET',
+				path: `/repos/${encOwner}/${encRepo}/commits/${encodeURIComponent(commitSha)}?per_page=100&page=${filePage}`,
+				headers: this.authHeaders,
+			});
+			if (!Array.isArray(detail.json?.files)) {
+				throw new Error(
+					`GitHub returned a malformed commit detail for ${commitSha.slice(0, 7)}; aborting to prevent incomplete results.`,
+				);
+			}
+			const pageFiles = detail.json.files;
+			for (const f of pageFiles) {
+				collectedFiles.push({
+					path: f.filename,
+					status: mapGitHubFileStatus(f.status),
+					previousPath: f.previous_filename,
+				});
+			}
+			if (pageFiles.length < 100) {
+				break;
+			}
+			if (filePage === MAX_GITHUB_COMMIT_FILE_PAGES) {
+				const linkHeader = getHeaderCaseInsensitive(detail.headers, 'link') ?? '';
+				let hasNextPage = /rel\s*=\s*"?next"?/i.test(linkHeader);
+				if (!linkHeader) {
+					const probe = await this.http.request<GitHubCommitDetailResponse>({
+						method: 'GET',
+						path: `/repos/${encOwner}/${encRepo}/commits/${encodeURIComponent(commitSha)}?per_page=100&page=${filePage + 1}`,
+						headers: this.authHeaders,
+					});
+					if (!Array.isArray(probe.json?.files)) {
+						throw new Error(
+							`GitHub returned a malformed commit detail for ${commitSha.slice(0, 7)}; aborting to prevent incomplete results.`,
+						);
+					}
+					hasNextPage = probe.json.files.length > 0;
+				}
+				if (hasNextPage) {
+					throw new Error(
+						`GitHub commit ${commitSha.slice(0, 7)} file list exceeded ${MAX_GITHUB_COMMIT_FILE_PAGES * 100} files; aborting to prevent incomplete results.`,
+					);
+				}
+			}
+		}
+		return collectedFiles;
 	}
 
 	async listRecentBranchCommits(
@@ -877,53 +965,7 @@ export class GitHubProvider implements GitForgeProvider {
 			const base = mapGitHubCommit(item);
 			let files: CommitFileChange[] = [];
 			if (includeFiles && i < fileLimit) {
-				const collectedFiles: CommitFileChange[] = [];
-				for (let filePage = 1; filePage <= MAX_GITHUB_COMMIT_FILE_PAGES; filePage += 1) {
-					const detail = await this.http.request<GitHubCommitDetailResponse>({
-						method: 'GET',
-						path: `/repos/${encOwner}/${encRepo}/commits/${encodeURIComponent(item.sha)}?per_page=100&page=${filePage}`,
-						headers: this.authHeaders,
-					});
-					if (!Array.isArray(detail.json?.files)) {
-						throw new Error(
-							`GitHub returned a malformed commit detail for ${item.sha.slice(0, 7)}; aborting to prevent incomplete results.`,
-						);
-					}
-					const pageFiles = detail.json.files;
-					for (const f of pageFiles) {
-						collectedFiles.push({
-							path: f.filename,
-							status: mapGitHubFileStatus(f.status),
-							previousPath: f.previous_filename,
-						});
-					}
-					if (pageFiles.length < 100) {
-						break;
-					}
-					if (filePage === MAX_GITHUB_COMMIT_FILE_PAGES) {
-						const linkHeader = getHeaderCaseInsensitive(detail.headers, 'link') ?? '';
-						let hasNextPage = /rel\s*=\s*"?next"?/i.test(linkHeader);
-						if (!linkHeader) {
-							const probe = await this.http.request<GitHubCommitDetailResponse>({
-								method: 'GET',
-								path: `/repos/${encOwner}/${encRepo}/commits/${encodeURIComponent(item.sha)}?per_page=100&page=${filePage + 1}`,
-								headers: this.authHeaders,
-							});
-							if (!Array.isArray(probe.json?.files)) {
-								throw new Error(
-									`GitHub returned a malformed commit detail for ${item.sha.slice(0, 7)}; aborting to prevent incomplete results.`,
-								);
-							}
-							hasNextPage = probe.json.files.length > 0;
-						}
-						if (hasNextPage) {
-							throw new Error(
-								`GitHub commit ${item.sha.slice(0, 7)} file list exceeded ${MAX_GITHUB_COMMIT_FILE_PAGES * 100} files; aborting to prevent incomplete results.`,
-							);
-						}
-					}
-				}
-				files = collectedFiles;
+				files = await this.getCommitChanges(owner, repo, item.sha);
 			}
 			const filesOmitted = includeFiles && i >= fileLimit;
 			out.push({ ...base, files, ...(filesOmitted ? { filesOmitted: true } : {}) });

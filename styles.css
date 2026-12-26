@@ -521,6 +521,38 @@
 	font-size: var(--font-ui-small);
 }
 
+.gitweave-plain-text {
+	padding: 8px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.gitweave-deleted-tools {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 16px;
+}
+
+.gitweave-deleted-tools input.gitweave-deleted-filter {
+	flex: 1 1 200px;
+	min-width: 0;
+}
+
+.gitweave-deleted-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	max-height: 440px;
+	overflow-y: auto;
+}
+
+.gitweave-change-row button.gitweave-deleted-btn {
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 2px;
+}
+
 .gitweave-history-actions,
 .gitweave-conflict-actions,
 .gitweave-modal-footer {
@@ -633,6 +665,7 @@
 @media (pointer: coarse), (width <= 1200px) {
 	.gitweave-select,
 	.gitweave-commit-input,
+	.gitweave-deleted-tools input.gitweave-deleted-filter,
 	.gitweave-pr-toggle,
 	.gitweave-btn,
 	.gitweave-link-btn,

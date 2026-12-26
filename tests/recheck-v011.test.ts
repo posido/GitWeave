@@ -36,6 +36,8 @@ import type {
 	AtomicCommitResult,
 	BranchCommitDetail,
 	CommitComparisonResult,
+	CommitFileChange,
+	CommitPointer,
 	ConnectionTestResult,
 	CreateIssueParams,
 	CreateRepositoryParams,
@@ -46,6 +48,7 @@ import type {
 	RemoteBranchTree,
 	RemoteIssue,
 	RemoteRepository,
+	RemoteTreeEntry,
 	UpsertNoteShareParams,
 } from '../src/providers/provider';
 import { GitWeaveSyncEngine } from '../src/sync/engine';
@@ -305,6 +308,18 @@ class MockProvider implements GitForgeProvider {
 	}
 
 	listFileHistory(): Promise<FileCommitEntry[]> {
+		return Promise.resolve([]);
+	}
+
+	listCommitPage(): Promise<CommitPointer[]> {
+		return Promise.resolve([]);
+	}
+
+	getCommitTree(): Promise<RemoteTreeEntry[]> {
+		return Promise.resolve([]);
+	}
+
+	getCommitChanges(): Promise<CommitFileChange[]> {
 		return Promise.resolve([]);
 	}
 

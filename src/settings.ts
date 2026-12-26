@@ -26,6 +26,7 @@ export interface GitWeaveSettingsPluginHost {
 	deleteMapping(mappingId: string): Promise<void>;
 	reorderMappings(oldIndex: number, newIndex: number): Promise<void>;
 	openSourceControlView(): Promise<void>;
+	openDeletedNotesModal(): void;
 	scanAllMappedFoldersForSecrets(): Promise<void>;
 	runUserAction(action: () => Promise<void>): void;
 }
@@ -346,6 +347,12 @@ export class GitWeaveSettingTab extends PluginSettingTab {
 						name: translate(locale, 'settingsOpenSourceControl'),
 						action: () => {
 							this.host.runUserAction(() => this.host.openSourceControlView());
+						},
+					},
+					{
+						name: translate(locale, 'cmdRestoreDeleted'),
+						action: () => {
+							this.host.openDeletedNotesModal();
 						},
 					},
 					{

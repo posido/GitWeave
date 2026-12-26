@@ -36,7 +36,7 @@ Use [BRAT](https://github.com/TfTHacker/obsidian42-brat) to install and auto-upd
 GitWeave syncs over HTTPS and needs a scoped personal access token from your Git host.
 
 - GitHub (fine-grained token): Open **GitHub Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens**. Grant **Contents: Read and write**, plus **Pull requests: Read and write** for draft PR mode and **Issues: Read and write** for issue sync. Add **Administration: Read and write** if you create new repositories from inside Obsidian, and the account permission **Gists: Read and write** if you share notes. A classic token needs the `repo` scope, plus `gist` for sharing notes.
-- GitLab: Create a **Project access token** or **Personal access token** with the `api` scope. Give a project access token the Maintainer role. Developer is enough if you only use draft branches or the target branch is not protected. To share notes or create repositories, use a personal access token: a snippet made with a project access token belongs to its bot user, and you cannot open it.
+- GitLab: Open **Edit profile -> Access -> Personal access tokens** and create a token with the `api` scope. If GitLab asks for the type, choose **Legacy token**. A **Project access token** with the `api` scope is the safer choice, because it reaches only one project. GitLab.com offers it only with Premium or Ultimate, your own server with any license. Give a project access token the Maintainer role. Developer is enough if you only use draft branches or the target branch is not protected. To share notes or create repositories, use a personal access token: a snippet made with a project access token belongs to its bot user, and you cannot open it.
 - Forgejo / Gitea: Open **Settings -> Applications** and create a token with **repository: read and write** and **user: read**. Add **issue: read and write** for issue sync. To create repositories from inside Obsidian, set **user** to read and write. For organization labels add **organization: read**, and to create repositories in an organization set it to read and write.
 
 ## 3. Connect your forge account
@@ -69,6 +69,7 @@ GitWeave syncs over HTTPS and needs a scoped personal access token from your Git
 3. Stage or unstage individual notes and click **Preview diff** to inspect unified line diffs before upload.
 4. Enter an optional commit message and click **Sync now**.
 5. Open any synced note and run **GitWeave: Open note history** to compare remote revisions. Click **Restore revision** (saves a backup under `_gitweave-backups/`) or **Save as copy**.
+6. Deleted a note by mistake? Run **GitWeave: Restore deleted notes**, select it, and click **Restore selected**.
 
 ## 6. Sync a second device (desktop or mobile)
 
