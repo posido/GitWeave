@@ -7,7 +7,7 @@ import type {
 	RemoteTreeEntry,
 } from '../providers/provider';
 import { isSafeRelativePath, stripPrefix } from '../util/paths';
-import { baseNameOf } from './note-history';
+import { baseNameOf, extensionOf, isSameNote } from './note-history';
 
 /** Commits whose changes are read one by one. */
 const MAX_CHECKED_COMMITS = 60;
@@ -17,7 +17,14 @@ const MAX_LISTED_COMMITS = 500;
 const MAX_COMPARED_TREES = 12;
 /** GitLab sends 100 files per request, so large repositories get fewer comparisons there. */
 const MAX_GITLAB_TREE_REQUESTS = 300;
+/** Files that are downloaded to recognize renames the host does not report. */
+const MAX_COMPARED_FILES = 40;
+/** Files missing in the vault that are downloaded to recognize renames since the last sync. */
+const MAX_COMPARED_PENDING = 20;
+/** New files that are compared with a missing one. */
+const MAX_RENAME_CANDIDATES = 6;
 const PARALLEL_REQUESTS = 4;
+const EMPTY_BLOB_SHA = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391';
 
 export interface DeletedNote {
 	/** Path inside the mapped folder. */
@@ -29,7 +36,7 @@ export interface DeletedNote {
 	lastSeenIn?: CommitPointer;
 	/** Deleted in the vault, but not yet on the host. */
 	isPending?: boolean;
-	/** Remote path of a file with the same name that took its place: the note was probably only moved. */
+	/** Path of a file that took its place: the note was probably only moved or renamed. */
 	movedTo?: string;
 }
 
@@ -55,12 +62,19 @@ export interface DeletedNotesQuery {
 	isRestorable: (path: string) => boolean;
 	/** Whether the file was in the vault at the last sync. */
 	wasSynced: (path: string) => boolean;
+	/** Files inside the mapped folder that were added since the last sync. */
+	newLocalFiles: ReadonlyArray<{ path: string; size: number }>;
+	readLocalFile: (path: string) => Promise<Uint8Array>;
+	/** Decrypted content of a file at a commit. `null` if it cannot be read. */
+	readContent: (commitSha: string, remotePath: string) => Promise<Uint8Array | null>;
+	isEncrypted: boolean;
 	onProgress?: (checkedCommits: number) => void;
 	isCancelled?: () => boolean;
 }
 
 /** What a commit message by GitWeave says about files that lost their path. */
 export interface CommitClaim {
+	/** The commit deleted files, or may have done so. */
 	deletes: boolean;
 	renames: boolean;
 }
@@ -86,19 +100,85 @@ export function readCommitClaim(message: string, template: string): CommitClaim 
 	}
 	const parts = summary.split(', ');
 	return {
-		deletes: parts.some((item) => /^-\d/.test(item)),
+		// Up to version 0.1.3, a file that was deleted to resolve a conflict counted only as merged.
+		deletes: parts.some((item) => /^(?:-|merge )\d/.test(item)),
 		renames: parts.some((item) => item.startsWith('->')),
 	};
 }
 
 /**
  * Finds files that the repository no longer contains. Recent commits are checked one by one, except those that
- * deleted nothing according to GitWeave's own message. Beyond that, older versions of the repository are
- * compared with today's at growing distances.
+ * deleted nothing according to GitWeave's own message. Beyond that, and as a second look at the skipped
+ * commits, older versions of the repository are compared with today's at growing distances.
  */
 export async function findDeletedNotes(query: DeletedNotesQuery): Promise<DeletedNotesResult> {
 	const head = await query.provider.getBranchHeadTree(query.owner, query.repo, query.branch);
 	return new DeletedNotesSearch(query, head).run();
+}
+
+/** Files that appeared while others went missing. Each of them can take the place of only one missing file. */
+class NewFiles {
+	private readonly free: Map<string, { size?: number; sha?: string }>;
+	private readonly byName = new Map<string, string[]>();
+	private readonly bySha = new Map<string, string[]>();
+
+	constructor(files: Iterable<{ path: string; size?: number; sha?: string }>) {
+		this.free = new Map([...files].map((file) => [file.path, file]));
+		for (const [path, { sha }] of this.free) {
+			addToList(this.byName, baseNameOf(path), path);
+			if (sha !== undefined) {
+				addToList(this.bySha, sha, path);
+			}
+		}
+	}
+
+	/** Takes the file with the same name as `path`, preferably one that also has the content `sha`. */
+	takeSameName(path: string, sha?: string): string | undefined {
+		const named = this.available(this.byName.get(baseNameOf(path)));
+		return this.take(named.find((candidate) => this.free.get(candidate)?.sha === sha) ?? named[0]);
+	}
+
+	takeSameContent(sha: string): string | undefined {
+		return this.take(this.available(this.bySha.get(sha))[0]);
+	}
+
+	/** Returns `false` if another missing file was faster. */
+	claim(path: string): boolean {
+		return this.free.delete(path);
+	}
+
+	/** Files of the same type as `path`. Those with a similar size come first, if sizes are known. */
+	listSimilar(path: string, size: number): string[] {
+		const distance = (candidate: string): number => Math.abs((this.free.get(candidate)?.size ?? size) - size);
+		return [...this.free.keys()]
+			.filter((candidate) => extensionOf(candidate) === extensionOf(path))
+			.sort((a, b) => distance(a) - distance(b))
+			.slice(0, MAX_RENAME_CANDIDATES);
+	}
+
+	get isEmpty(): boolean {
+		return this.free.size === 0;
+	}
+
+	private available(paths: readonly string[] = []): string[] {
+		return paths.filter((path) => this.free.has(path));
+	}
+
+	private take(path: string | undefined): string | undefined {
+		if (path !== undefined) {
+			this.free.delete(path);
+		}
+		return path;
+	}
+}
+
+function addToList(lists: Map<string, string[]>, key: string, path: string): void {
+	const list = lists.get(key);
+	if (list) {
+		list.push(path);
+	} else {
+		lists.set(key, [path]);
+	}
 }
 
 class DeletedNotesSearch {
@@ -108,10 +188,15 @@ class DeletedNotesSearch {
 	private readonly notes = new Map<string, DeletedNote>();
 	/** Remote paths whose fate is known. The newest event decides. */
 	private readonly settled: Set<string>;
+	/** New remote path of a file that was probably moved, by its old one. */
+	private readonly successors = new Map<string, string>();
+	/** Symbolic links and submodules. Hosts answer with the content of another file for them. */
+	private readonly linkPaths = new Set<string>();
 	private readonly commits: CommitPointer[] = [];
 	private searchedSince: string | null = null;
 	private hasGaps = false;
 	private checkedCommits = 0;
+	private comparedFiles = 0;
 
 	constructor(query: DeletedNotesQuery, head: RemoteBranchTree) {
 		this.query = query;
@@ -122,22 +207,25 @@ class DeletedNotesSearch {
 
 	async run(): Promise<DeletedNotesResult> {
 		let stoppedBy: string | undefined;
-		this.collectPending();
 		try {
 			if (this.head.commitSha) {
+				await this.collectPending(this.head.commitSha);
 				const suspects = await this.listSuspects(this.head.commitSha);
-				const unreadable = await this.checkCommits(suspects.slice(0, MAX_CHECKED_COMMITS));
-				await this.compareTrees(suspects[MAX_CHECKED_COMMITS] ?? this.commits.length, unreadable);
+				const checked = suspects.slice(0, MAX_CHECKED_COMMITS);
+				const unreadable = await this.checkCommits(checked);
+				await this.compareTrees(suspects[MAX_CHECKED_COMMITS] ?? this.commits.length, checked.length, unreadable);
 			}
 		} catch (error: unknown) {
 			this.ensureNotCancelled();
 			if (this.notes.size === 0) {
 				throw error;
 			}
+			this.hasGaps = true;
 			stoppedBy = error instanceof Error ? error.message : String(error);
 		}
+		this.markMoved();
 		return {
-			notes: [...this.notes.values()].sort(compareNotes),
+			notes: [...this.notes.values()].filter((note) => !this.linkPaths.has(note.remotePath)).sort(compareNotes),
 			searchedSince: this.searchedSince,
 			hasGaps: this.hasGaps,
 			...(stoppedBy === undefined ? {} : { stoppedBy }),
@@ -162,13 +250,76 @@ class DeletedNotesSearch {
 		return path && this.query.isRestorable(path) ? path : null;
 	}
 
-	private collectPending(): void {
+	/** Files that are missing in the vault, but still on the host. */
+	private async collectPending(headSha: string): Promise<void> {
+		const { newLocalFiles, readLocalFile } = this.query;
+		const newFiles = new NewFiles(newLocalFiles);
+		const unmatched: DeletedNote[] = [];
 		for (const remotePath of this.headFiles.keys()) {
 			const path = this.toListedPath(remotePath);
-			if (path && this.query.wasSynced(path)) {
-				this.notes.set(remotePath, { path, remotePath, isPending: true });
+			if (!path || !this.query.wasSynced(path)) {
+				continue;
+			}
+			const note: DeletedNote = { path, remotePath, isPending: true };
+			this.notes.set(remotePath, note);
+			const movedTo = newFiles.takeSameName(path);
+			if (movedTo === undefined) {
+				unmatched.push(note);
+			} else {
+				note.movedTo = movedTo;
 			}
 		}
+		await forEachInParallel(unmatched.slice(0, MAX_COMPARED_PENDING), async (note) => {
+			const movedTo = await this.findRenamed(headSha, note.remotePath, newFiles, readLocalFile);
+			if (movedTo !== undefined) {
+				note.movedTo = movedTo;
+			}
+		});
+	}
+
+	/** Takes the one of `newFiles` that has the content of a file that is missing since `lastSha`. */
+	private async findRenamed(
+		lastSha: string,
+		remotePath: string,
+		newFiles: NewFiles,
+		readNewFile: (path: string) => Promise<Uint8Array | null>,
+	): Promise<string | undefined> {
+		if (newFiles.listSimilar(remotePath, 0).length === 0) {
+			return undefined;
+		}
+		const before = await this.readForComparison(() => this.query.readContent(lastSha, remotePath));
+		if (!before || before.byteLength === 0) {
+			return undefined;
+		}
+		for (const path of newFiles.listSimilar(remotePath, before.byteLength)) {
+			const after = await this.readForComparison(() => readNewFile(path));
+			if (after && isSameNote(before, after) && newFiles.claim(path)) {
+				return path;
+			}
+		}
+		return undefined;
+	}
+
+	/** A file that cannot be read matches nothing, so the search goes on without it. */
+	private async readForComparison(read: () => Promise<Uint8Array | null>): Promise<Uint8Array | null> {
+		this.ensureNotCancelled();
+		try {
+			return await read();
+		} catch (error: unknown) {
+			if (isRefusal(error)) {
+				throw error;
+			}
+			return null;
+		}
+	}
+
+	/** Reads a file of a checked commit while the budget for such downloads lasts. */
+	private async readCommitted(commitSha: string, remotePath: string): Promise<Uint8Array | null> {
+		if (this.comparedFiles >= MAX_COMPARED_FILES) {
+			return null;
+		}
+		this.comparedFiles += 1;
+		return this.query.readContent(commitSha, remotePath);
 	}
 
 	/** Fills `commits` and returns the positions of those that may have deleted something. */
@@ -207,7 +358,7 @@ class DeletedNotesSearch {
 					const sha = this.commits[position]?.sha ?? '';
 					changesByPosition.set(position, await provider.getCommitChanges(owner, repo, sha));
 				} catch (error: unknown) {
-					if (error instanceof ForgeHttpError && (error.isRateLimit || error.status === 401 || error.status === 403)) {
+					if (isRefusal(error)) {
 						throw error;
 					}
 					unreadable.push(position);
@@ -217,48 +368,79 @@ class DeletedNotesSearch {
 		} catch (error: unknown) {
 			failure = error instanceof Error ? error : new Error(String(error));
 		}
+		const unclear: Array<{ position: number; removed: string[]; added: NewFiles }> = [];
 		for (const position of positions) {
 			const commit = this.commits[position];
 			const changes = changesByPosition.get(position);
 			if (commit && changes) {
 				this.searchedSince = commit.dateIso;
-				this.collectRemoved(commit, changes);
+				unclear.push({ position, ...this.collectRemoved(commit, changes) });
 			}
 		}
 		if (failure) {
-			this.hasGaps = true;
 			throw failure;
+		}
+		// Forgejo reports no renames, and no host recognizes them between encrypted files.
+		if (provider.kind === 'forgejo' || this.query.isEncrypted) {
+			await forEachInParallel(unclear, async ({ position, removed, added }) => {
+				const sha = this.commits[position]?.sha;
+				const lastSha = this.commits[position + 1]?.sha;
+				for (const remotePath of sha && lastSha ? removed : []) {
+					if (this.comparedFiles >= MAX_COMPARED_FILES) {
+						return;
+					}
+					this.comparedFiles += 1;
+					const movedTo = await this.findRenamed(lastSha ?? '', remotePath, added, (path) =>
+						this.readCommitted(sha ?? '', path),
+					);
+					if (movedTo !== undefined) {
+						this.successors.set(remotePath, movedTo);
+					}
+				}
+			});
 		}
 		return unreadable;
 	}
 
-	private collectRemoved(commit: CommitPointer, changes: readonly CommitFileChange[]): void {
+	/** Lists what a commit deleted. Returns the files that may just as well have been renamed. */
+	private collectRemoved(
+		commit: CommitPointer,
+		changes: readonly CommitFileChange[],
+	): { removed: string[]; added: NewFiles } {
 		const claim = readCommitClaim(commit.message, this.query.commitMessageTemplate);
-		// Forgejo and encrypted files show a rename as one removed and one added file.
+		// GitWeave counts a rename only if the content is the same, so nothing is lost with the old path.
 		const hasOnlyRenames = claim !== null && !claim.deletes;
-		const addedPaths = changes.filter((change) => change.status === 'added').map((change) => change.path);
+		const added = new NewFiles(changes.filter((change) => change.status === 'added'));
+		const removed: string[] = [];
 		for (const change of changes) {
 			const oldPath = change.status === 'removed' ? change.path : change.previousPath;
 			if (oldPath === undefined || this.settled.has(oldPath)) {
 				continue;
 			}
 			this.settled.add(oldPath);
-			const path = change.status === 'removed' && !hasOnlyRenames ? this.toListedPath(oldPath) : null;
-			if (path) {
-				this.addNote({ path, remotePath: oldPath, deletedIn: commit }, addedPaths);
+			const path = this.toListedPath(oldPath);
+			if (!path) {
+				continue;
+			}
+			const successor = change.status === 'removed' ? added.takeSameName(oldPath) : change.path;
+			if (successor !== undefined) {
+				this.successors.set(oldPath, successor);
+			}
+			if (!hasOnlyRenames) {
+				this.notes.set(oldPath, { path, remotePath: oldPath, deletedIn: commit });
+				if (successor === undefined) {
+					removed.push(oldPath);
+				}
 			}
 		}
+		return { removed: added.isEmpty ? [] : removed, added };
 	}
 
-	private addNote(note: DeletedNote, newerPaths: readonly string[]): void {
-		const movedTo = newerPaths.find(
-			(remotePath) => this.headFiles.has(remotePath) && baseNameOf(remotePath) === baseNameOf(note.remotePath),
-		);
-		this.notes.set(note.remotePath, movedTo === undefined ? note : { ...note, movedTo });
-	}
-
-	/** Compares versions from position `checkedUntil` on, and those right before the unreadable commits. */
-	private async compareTrees(checkedUntil: number, unreadable: readonly number[]): Promise<void> {
+	/**
+	 * Compares older versions of the repository with today's: from position `checkedUntil` on, right before the
+	 * unreadable commits, and a few in the range where commits were skipped because of their message.
+	 */
+	private async compareTrees(checkedUntil: number, checkedCount: number, unreadable: readonly number[]): Promise<void> {
 		const { provider, owner, repo } = this.query;
 		const requestsPerTree = provider.kind === 'gitlab' ? Math.ceil((this.head.entries.length + 1) / 100) : 1;
 		const maxTrees = Math.max(3, Math.min(MAX_COMPARED_TREES, Math.floor(MAX_GITLAB_TREE_REQUESTS / requestsPerTree)));
@@ -276,6 +458,13 @@ class DeletedNotesSearch {
 		for (const position of unreadable.slice(0, maxTrees)) {
 			await addPoint(position + 1);
 		}
+		this.hasGaps ||= unreadable.length > maxTrees;
+		// Large repositories on GitLab need so many requests per tree that they do without the second look.
+		const secondLooks = checkedCount < checkedUntil ? Math.min(4, maxTrees - 3) : 0;
+		for (let count = 0, position = checkedUntil - 1; position > 0 && count < secondLooks; count += 1) {
+			await addPoint(position);
+			position = Math.floor(position / 2);
+		}
 		let position = checkedUntil;
 		let oldest = -1;
 		// The first request behind the listed commits also tells whether the list was complete.
@@ -287,9 +476,7 @@ class DeletedNotesSearch {
 			oldest = this.commits.length - 1;
 			await addPoint(oldest);
 		}
-		this.hasGaps = oldest !== -1;
-		this.searchedSince = (points.get(oldest) ?? this.commits.at(-1))?.dateIso ?? null;
-
+		this.hasGaps ||= oldest !== -1;
 		const positions = [...points.keys()].sort((a, b) => a - b);
 		const trees = new Map<number, ReadonlyMap<string, RemoteTreeEntry>>();
 		try {
@@ -297,6 +484,11 @@ class DeletedNotesSearch {
 				this.ensureNotCancelled();
 				const entries = await provider.getCommitTree(owner, repo, points.get(point)?.sha ?? '');
 				trees.set(point, readableFiles(entries));
+				for (const entry of entries) {
+					if (isLink(entry)) {
+						this.linkPaths.add(entry.path);
+					}
+				}
 				this.reportProgress(point + 1);
 			});
 		} finally {
@@ -310,6 +502,7 @@ class DeletedNotesSearch {
 				}
 			}
 		}
+		this.searchedSince = (points.get(oldest) ?? this.commits.at(-1))?.dateIso ?? null;
 	}
 
 	private collectMissing(
@@ -317,34 +510,71 @@ class DeletedNotesSearch {
 		tree: ReadonlyMap<string, RemoteTreeEntry>,
 		newer: ReadonlyMap<string, RemoteTreeEntry>,
 	): void {
-		// The same content under a path that did not exist yet is a moved file.
-		const movedShas = new Set([...newer].filter(([path]) => !tree.has(path)).map(([, entry]) => entry.sha));
-		const newerPaths = [...this.headFiles.keys()].filter((path) => !tree.has(path));
+		const appeared = new NewFiles([...newer.values()].filter((entry) => !tree.has(entry.path)));
 		for (const [remotePath, entry] of tree) {
 			if (this.settled.has(remotePath)) {
 				continue;
 			}
 			this.settled.add(remotePath);
-			const path = movedShas.has(entry.sha) ? null : this.toListedPath(remotePath);
-			if (path) {
-				this.addNote({ path, remotePath, lastSeenIn: commit }, newerPaths);
+			const path = this.toListedPath(remotePath);
+			if (!path) {
+				continue;
+			}
+			this.notes.set(remotePath, { path, remotePath, lastSeenIn: commit });
+			// Empty files are all the same, so only their name says something.
+			const successor =
+				appeared.takeSameName(remotePath, entry.sha) ??
+				(entry.sha === EMPTY_BLOB_SHA ? undefined : appeared.takeSameContent(entry.sha));
+			if (successor !== undefined) {
+				this.successors.set(remotePath, successor);
 			}
 		}
 	}
+
+	/** Follows moved files to where they are today, or to where they were deleted. */
+	private markMoved(): void {
+		for (const [oldPath, firstPath] of this.successors) {
+			const note = this.notes.get(oldPath);
+			const seen = new Set([oldPath]);
+			let current: string | undefined = firstPath;
+			while (current !== undefined && !this.headFiles.has(current) && !seen.has(current)) {
+				seen.add(current);
+				const next: string | undefined = this.successors.get(current);
+				if (next === undefined) {
+					break;
+				}
+				current = next;
+			}
+			if (note && current !== undefined && current !== oldPath && (this.headFiles.has(current) || this.notes.has(current))) {
+				note.movedTo = stripPrefix(current, this.query.remoteFolder) || current;
+			}
+		}
+	}
+}
+
+/** The host refuses further requests, so trying another way is pointless. */
+function isRefusal(error: unknown): boolean {
+	return (
+		error instanceof ForgeHttpError && (error.isRateLimit || error.status === 401 || error.status === 403)
+	);
+}
+
+function isLink(entry: RemoteTreeEntry): boolean {
+	return entry.type === 'commit' || entry.mode === '120000' || entry.mode === '160000';
 }
 
 /** Files with content of their own, without symbolic links and submodules. */
 function readableFiles(entries: readonly RemoteTreeEntry[]): Map<string, RemoteTreeEntry> {
 	return new Map(
 		entries
-			.filter((entry) => entry.type === 'blob' && entry.mode !== '120000' && entry.mode !== '160000')
+			.filter((entry) => entry.type === 'blob' && !isLink(entry))
 			.map((entry) => [entry.path, entry]),
 	);
 }
 
 /** Pending deletions first, then the latest ones. Notes that were probably only moved come last. */
 function compareNotes(a: DeletedNote, b: DeletedNote): number {
-	const rank = (note: DeletedNote): number => (note.isPending ? 0 : note.movedTo === undefined ? 1 : 2);
+	const rank = (note: DeletedNote): number => (note.movedTo === undefined ? (note.isPending ? 0 : 1) : 2);
 	const time = (note: DeletedNote): number => Date.parse((note.deletedIn ?? note.lastSeenIn)?.dateIso ?? '') || 0;
 	return rank(a) - rank(b) || time(b) - time(a) || a.path.localeCompare(b.path);
 }

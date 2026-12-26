@@ -185,12 +185,12 @@ Mit einem Rechtsklick auf eine Notiz, auf dem Handy durch langes Drücken, öffn
 Führe **GitWeave: Gelöschte Notizen wiederherstellen** aus. Ein Rechtsklick auf einen Ordner zeigt nur die Notizen, die dort gelöscht wurden. Die Liste enthält Dateien, die in deinem Vault fehlen, aber im Commit-Verlauf des Repositorys noch vorhanden sind. Es spielt keine Rolle, ob du sie in Obsidian, auf einem anderen Gerät oder auf dem Host gelöscht hast. Klicke auf eine Notiz, um ihre Fassungen anzusehen, oder wähle mehrere aus und stelle von jeder die letzte Fassung wieder her.
 
 - Notizen, die du seit dem letzten Sync gelöscht hast, stehen ganz oben. Sie liegen bis zum nächsten Sync noch auf dem Host.
-- Ist inzwischen anderswo eine Datei mit demselben Namen aufgetaucht, weist die Liste darauf hin, dass die Notiz vermutlich nur verschoben wurde. **Alle auswählen** lässt solche Notizen aus.
+- Ist inzwischen anderswo eine Datei mit demselben Namen oder Inhalt aufgetaucht, weist die Liste darauf hin, dass die Notiz vermutlich nur verschoben oder umbenannt wurde. **Alle auswählen** lässt solche Notizen aus. GitWeave erkennt nicht jede Umbenennung, vor allem nicht bei Forgejo und in verschlüsselten Zuordnungen. Sieh die Liste also durch, bevor du viele Notizen auf einmal wiederherstellst.
 - Beim Wiederherstellen aus der Liste ersetzt GitWeave nie eine vorhandene Datei.
 - `%%private ... %%`-Blöcke und ausgeschlossene Notizen wurden nie hochgeladen und lassen sich deshalb nicht wiederherstellen.
 - Der zugeordnete Ordner muss vorhanden sein. Hast du ihn gelöscht, lege ihn zuerst wieder an.
 
-GitWeave prüft bis zu 60 Commits einzeln und überspringt eigene Commits, die laut ihrer Nachricht nichts gelöscht haben. Weiter zurück vergleicht es ältere Stände des Repositorys in wachsenden Abständen. Der Dialog weist dann darauf hin, dass Notizen, die es nur kurz gab, fehlen können. Die Suche braucht bis zu rund 100 Anfragen, bei GitLab mehr, wenn das Repository einige Hundert Dateien enthält.
+GitWeave prüft bis zu 60 Commits einzeln und überspringt eigene Commits, die laut ihrer Nachricht nichts gelöscht haben. Weiter zurück vergleicht es ältere Stände des Repositorys in wachsenden Abständen. Der Dialog weist dann darauf hin, dass Notizen, die es nur kurz gab, fehlen können. Die Suche braucht bis zu rund 150 Anfragen, bei GitLab mehr, wenn das Repository einige Hundert Dateien enthält.
 
 ## Abgebrochene Syncs, Sicherungen und Zusammenführen
 

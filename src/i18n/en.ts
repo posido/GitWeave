@@ -99,7 +99,7 @@ export const en = {
 	deletedOn: 'Deleted on {{date}}',
 	deletedLastSeen: 'Deleted after {{date}}',
 	deletedPending: 'Deleted in the vault, still on the host until the next sync',
-	deletedMoved: 'Probably moved to {{path}}',
+	deletedMoved: 'Probably moved or renamed to {{path}}',
 	deletedMore: '{{count}} more. Use the filter to narrow the list.',
 	deletedSearchedSince: 'Searched back to {{date}}.',
 	deletedHasGaps: 'Older commits were only checked in steps, so notes that existed for a short time may be missing.',

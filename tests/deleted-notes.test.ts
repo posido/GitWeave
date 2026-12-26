@@ -74,6 +74,10 @@ class FakeHost {
 	/** Servers before GitLab 18.10 follow renames in a file's history whatever the request says. */
 	followsRenames = false;
 	fail: ((request: string) => Error | undefined) | null = null;
+	/** Paths that are symbolic links. */
+	readonly links = new Set<string>();
+	/** Most entries this server puts on one page. */
+	maxPerPage = 100;
 
 	constructor(readonly kind: ProviderKind) {}
 
@@ -100,7 +104,7 @@ class FakeHost {
 			}
 		}
 		const index = this.commits.length;
-		const sha = index.toString(16).padStart(40, 'c');
+		const sha = index.toString(16).padStart(40, '0');
 		// One commit per hour.
 		this.commits.push({ sha, message, dateIso: new Date(Date.UTC(2026, 0, 1, index)).toISOString(), files });
 		return sha;
@@ -161,7 +165,7 @@ class FakeHost {
 				sha: file.sha,
 				size: file.bytes.byteLength,
 				type: 'blob',
-				mode: '100644',
+				mode: this.links.has(path) ? '120000' : '100644',
 			})),
 		);
 	}
@@ -182,9 +186,10 @@ class FakeHost {
 		_r: string,
 		ref: string,
 		path: string,
-		limit = 20,
+		requested = 20,
 		page = 1,
 	): Promise<FileCommitEntry[]> {
+		const limit = Math.min(requested, this.maxPerPage);
 		this.count(`history ${path}`);
 		const found: FileCommitEntry[] = [];
 		let current = path;
@@ -320,7 +325,8 @@ describe('readCommitClaim', () => {
 		expect(readCommitClaim('Vault sync: +1, ~2 (2026-12-26 05:00)', template)).toEqual({ deletes: false, renames: false });
 		expect(readCommitClaim('Vault sync: +1, -3 (2026-12-26 05:00)', template)).toEqual({ deletes: true, renames: false });
 		expect(readCommitClaim('Vault sync: ->1, merge 2 (2026-12-26 05:00)', template)).toEqual({
-			deletes: false,
+			// Older versions counted a conflict that ended in a deletion only as merged.
+			deletes: true,
 			renames: true,
 		});
 		expect(readCommitClaim('[Notes] ~1', '[{{mapping}}] {{summary}}')).toEqual({ deletes: false, renames: false });
@@ -450,7 +456,7 @@ describe('finding deleted notes', () => {
 		expect(paths(result.notes)).toEqual(['a.md']);
 		expect(result.hasGaps).toBe(false);
 		expect(host.requests.filter((request) => request.startsWith('changes'))).toHaveLength(2);
-		expect(host.requests.length).toBeLessThan(10);
+		expect(host.requests.length).toBeLessThan(15);
 	});
 
 	it('finds old deletions by comparing older versions, and says that it skipped commits', async () => {
@@ -464,7 +470,10 @@ describe('finding deleted notes', () => {
 			await host.commit('edit', { 'keep.md': `k${index}` });
 		}
 		const result = await find();
-		expect(paths(result.notes)).toEqual(['old.md']);
+		expect(result.notes.map((note) => [note.path, note.movedTo])).toEqual([
+			['old.md', undefined],
+			['renamed-from.md', 'renamed-to.md'],
+		]);
 		expect(result.notes[0]?.deletedIn).toBeUndefined();
 		expect(result.hasGaps).toBe(true);
 		expect(host.requests.length).toBeLessThan(100);
@@ -532,6 +541,144 @@ describe('finding deleted notes', () => {
 		expect(result.status, result.message).toBe('synced');
 		expect(host.commits.at(-1)?.message).toContain('~1, -1');
 		expect(paths((await find()).notes)).toEqual(['a.md']);
+	});
+});
+
+describe('telling renames and deletions apart', () => {
+	const moves = (notes: readonly DeletedNote[]) => notes.map((note) => [note.path, note.movedTo]);
+
+	it('recognizes a note that was renamed or moved in the vault since the last sync', async () => {
+		const { vault, sync, find } = setup();
+		await vault.writeBinary('Notes/old name.md', utf8ToBytes(LONG));
+		await vault.writeBinary('Notes/a/moved.md', utf8ToBytes('text'));
+		await vault.writeBinary('Notes/gone.md', utf8ToBytes('gone'));
+		await sync();
+		await vault.renameFile('Notes/old name.md', 'Notes/new name.md');
+		await vault.renameFile('Notes/a/moved.md', 'Notes/b/moved.md');
+		await vault.trashFile('Notes/gone.md');
+		await vault.writeBinary('Notes/unrelated.md', utf8ToBytes('something else'));
+		const { notes } = await find();
+		expect(moves(notes)).toEqual([
+			['gone.md', undefined],
+			['a/moved.md', 'b/moved.md'],
+			['old name.md', 'new name.md'],
+		]);
+		expect(notes.every((note) => note.isPending)).toBe(true);
+	});
+
+	it.each([
+		['Forgejo', 'forgejo', {}],
+		['an encrypted mapping', 'github', encrypted],
+	] as const)('compares contents where the host reports no renames: %s', async (_name, kind, overrides) => {
+		const { host, vault, sync, find } = setup(kind, overrides);
+		await vault.writeBinary('Notes/old.md', utf8ToBytes(LONG));
+		await vault.writeBinary('Notes/other.md', utf8ToBytes('other'));
+		await sync();
+		await vault.trashFile('Notes/old.md');
+		await vault.trashFile('Notes/other.md');
+		await vault.writeBinary('Notes/new.md', utf8ToBytes(`${LONG}more\n`));
+		await sync();
+		expect(host.commits.at(-1)?.message).toContain('+1, -2');
+		expect(moves((await find()).notes)).toEqual([
+			['other.md', undefined],
+			['old.md', 'new.md'],
+		]);
+	});
+
+	it('follows a renamed note through later renames', async () => {
+		const { host, find } = setup();
+		await host.commit('create', { 'a.md': LONG });
+		await host.commit('rename on the host', { 'a.md': null, 'b.md': LONG });
+		await host.commit('Vault sync: ->1 (2026-01-01 10:00)', { 'b.md': null, 'c.md': LONG });
+		expect(moves((await find()).notes)).toEqual([['a.md', 'c.md']]);
+	});
+
+	it('lists a note although new files have the same content', async () => {
+		const { host, find } = setup();
+		await host.commit('start', { 'Untitled.md': '', 'one.md': 'template', 'two.md': 'template', 'keep.md': 'k' });
+		for (let index = 0; index < 100; index += 1) {
+			await host.commit('edit', { 'keep.md': `a${index}` });
+		}
+		await host.commit('replace', {
+			'Untitled.md': null,
+			'one.md': null,
+			'two.md': null,
+			'scratch.md': '',
+			'three.md': 'template',
+		});
+		for (let index = 0; index < 100; index += 1) {
+			await host.commit('edit', { 'keep.md': `b${index}` });
+		}
+		expect(moves((await find()).notes)).toEqual([
+			['two.md', undefined],
+			['Untitled.md', undefined],
+			['one.md', 'three.md'],
+		]);
+	});
+});
+
+describe('completeness of the search', () => {
+	it('admits gaps when the host does not list the changes of many commits', async () => {
+		const { host, find } = setup();
+		await host.commit('start', Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`n${index}.md`, `${index}`])));
+		for (let index = 0; index < 20; index += 1) {
+			await host.commit('drop', { [`n${index}.md`]: null });
+		}
+		host.fail = (request) => (request.startsWith('changes') ? new ForgeHttpError(500, '', 'broken') : undefined);
+		const { notes, hasGaps } = await find();
+		expect(notes.length).toBeGreaterThanOrEqual(12);
+		expect(hasGaps).toBe(true);
+	});
+
+	it('finds a deletion that a commit message conceals', async () => {
+		const { host, find } = setup();
+		await host.commit('start', { 'a.md': 'a', 'b.md': 'b' });
+		await host.commit('Vault sync: +1 (2026-01-01 10:00)', { 'a.md': null, 'c.md': 'c' });
+		await host.commit('Vault sync: ~1 (2026-01-01 11:00)', { 'b.md': 'b2' });
+		expect(paths((await find()).notes)).toEqual(['a.md']);
+	});
+
+	it('does not offer symbolic links, for which hosts send the content of another file', async () => {
+		const { host, find } = setup();
+		await host.commit('start', { 'link.md': 'target.md', 'a.md': 'a', 'b.md': 'b' });
+		await host.commit('Vault sync: ~1 (2026-01-01 10:00)', { 'b.md': 'b2' });
+		await host.commit('cleanup', { 'link.md': null, 'a.md': null });
+		host.links.add('link.md');
+		expect(paths((await find()).notes)).toEqual(['a.md']);
+	});
+});
+
+describe('syncing after a restore', () => {
+	const deletedOnBothSides = async () => {
+		const context = setup();
+		const { host, vault, sync } = context;
+		await vault.writeBinary('Notes/a.md', utf8ToBytes('a'));
+		await vault.writeBinary('Notes/b.md', utf8ToBytes('b'));
+		await sync();
+		await vault.trashFile('Notes/a.md');
+		await host.commit('drop on host', { 'a.md': null });
+		return { ...context, note: (await context.find()).notes[0]! };
+	};
+
+	it('uploads a note again that was deleted in the vault and on the host', async () => {
+		const { host, vault, sync, engine, mapping, target, note } = await deletedOnBothSides();
+		await engine.restoreDeletedNote(mapping, target, note);
+		await sync();
+		expect(vault.text('Notes/a.md')).toBe('a');
+		expect(host.commits.at(-1)?.files.has('a.md')).toBe(true);
+	});
+
+	it('restores a chosen version the same way, and never over an existing file', async () => {
+		const { host, vault, sync, engine, mapping, target, note } = await deletedOnBothSides();
+		const [version] = (await engine.loadDeletedNoteHistory(mapping, target, note)).entries;
+		await vault.writeBinary('Notes/a.md', utf8ToBytes('written meanwhile'));
+		await expect(engine.restoreDeletedNote(mapping, target, note, version)).rejects.toThrow('already exists');
+		expect(vault.text('Notes/a.md')).toBe('written meanwhile');
+		await vault.trashFile('Notes/a.md');
+		await engine.restoreDeletedNote(mapping, target, note, version);
+		await sync();
+		expect(vault.text('Notes/a.md')).toBe('a');
+		expect(host.commits.at(-1)?.files.has('a.md')).toBe(true);
 	});
 });
 
@@ -636,6 +783,24 @@ describe('note history across renames', () => {
 			}
 			expect(seen, `limit ${limit}`).toEqual(['edit b', 'rename', 'edit a', 'create']);
 		}
+	});
+
+	it('goes on when a server sends smaller pages than asked for', async () => {
+		const { host, engine, mapping, target } = setup('forgejo');
+		host.maxPerPage = 2;
+		await host.commit('create', { 'a.md': '0' });
+		for (let index = 1; index < 5; index += 1) {
+			await host.commit(`edit ${index}`, { 'a.md': `${index}` });
+		}
+		const listed: string[] = [];
+		for (let page = await engine.loadNoteHistory(mapping, target, 'Notes/a.md'); ; ) {
+			listed.push(...messages(page));
+			if (!page.next) {
+				break;
+			}
+			page = await engine.loadNoteHistory(mapping, target, 'Notes/a.md', page.next);
+		}
+		expect(listed).toEqual(['edit 4', 'edit 3', 'edit 2', 'edit 1', 'create']);
 	});
 
 	it('does not attach the history of an unrelated or outside file', async () => {
@@ -748,6 +913,11 @@ describe('host requests', () => {
 			{ path: 'a.md', status: 'removed' },
 			{ path: 'b.md', status: 'added' },
 		]);
+		// Without a status, a deletion would pass for an edit.
+		for (const files of [undefined, [{ filename: 'a.md' }]]) {
+			const old = make('forgejo', () => respond({ sha: SHA, files }));
+			await expect(old.provider.getCommitChanges('o', 'r', SHA)).rejects.toThrow('did not report');
+		}
 	});
 
 	it('reports a missing commit instead of an empty history on Forgejo', async () => {

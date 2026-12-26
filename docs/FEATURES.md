@@ -185,12 +185,12 @@ Right-click a note, or press and hold it on a phone, to open its history, share 
 Run **GitWeave: Restore deleted notes**, or right-click a folder to see only the notes that were deleted there. The list shows files that are missing in your vault but still exist in the commit history of the repository, no matter whether you deleted them in Obsidian, on another device, or on the host. Click a note to preview its versions, or select several and restore the last version of each.
 
 - A note that you deleted since the last sync is listed first. It is still on the host until the next sync.
-- If a file with the same name appeared elsewhere in the meantime, the list says that the note was probably only moved. **Select all** leaves those out.
+- If a file with the same name or content appeared elsewhere in the meantime, the list says that the note was probably only moved or renamed. **Select all** leaves those out. GitWeave does not recognize every rename, above all on Forgejo and in encrypted mappings, so check the list before you restore many notes at once.
 - GitWeave never replaces an existing file when you restore from the list.
 - `%%private ... %%` blocks and excluded notes were never uploaded, so they cannot be restored.
 - The mapped folder must exist. If you deleted it, create it again first.
 
-GitWeave checks up to 60 commits one by one and skips its own commits that deleted nothing according to their message. Beyond that, it compares older versions of the repository in growing steps. The dialog then says that notes which existed only for a short time may be missing. The search uses up to about 100 requests, on GitLab more if the repository has several hundred files.
+GitWeave checks up to 60 commits one by one and skips its own commits that deleted nothing according to their message. Beyond that, it compares older versions of the repository in growing steps. The dialog then says that notes which existed only for a short time may be missing. The search uses up to about 150 requests, on GitLab more if the repository has several hundred files.
 
 ## Crash-safe journal, backups, and 3-way merge
 

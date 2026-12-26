@@ -101,7 +101,7 @@ export const de: Record<TranslationKey, string> = {
 	deletedOn: 'Gelöscht am {{date}}',
 	deletedLastSeen: 'Gelöscht nach dem {{date}}',
 	deletedPending: 'Im Vault gelöscht, bis zum nächsten Sync noch auf dem Host',
-	deletedMoved: 'Vermutlich verschoben nach {{path}}',
+	deletedMoved: 'Vermutlich verschoben oder umbenannt: {{path}}',
 	deletedMore: '{{count}} weitere. Mit dem Filter lässt sich die Liste eingrenzen.',
 	deletedSearchedSince: 'Durchsucht bis zurück zum {{date}}.',
 	deletedHasGaps: 'Ältere Commits wurden nur in Abständen geprüft. Notizen, die es nur kurz gab, können deshalb fehlen.',

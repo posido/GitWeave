@@ -19,7 +19,7 @@ export interface DeletedNotesModalOptions {
 	mappings: FolderMapping[];
 	/** Mapping that is selected first. */
 	mappingId?: string;
-	/** Text the filter starts with, such as the folder the dialog was opened from. */
+	/** Text the filter starts with. A leading slash matches from the mapped folder on, as in `/Projects/`. */
 	filter?: string;
 	search: (
 		mappingId: string,
@@ -30,9 +30,10 @@ export interface DeletedNotesModalOptions {
 		mappingId: string,
 		targetId: string,
 		notes: readonly DeletedNote[],
-		onProgress: (done: number) => void,
+		hooks: { onProgress: (done: number) => void; isCancelled: () => boolean },
 	) => Promise<RestoredNotes>;
 	openPreview: (mappingId: string, targetId: string, note: DeletedNote, onRestored: () => void) => void;
+	onModalClose: () => void;
 }
 
 interface ListView {
@@ -50,6 +51,7 @@ export class DeletedNotesModal extends Modal {
 	private filter: string;
 	private view: ListView | null = null;
 	private result: DeletedNotesResult | null = null;
+	private searchError: string | null = null;
 	/** Remote paths of the ticked notes. */
 	private readonly chosen = new Set<string>();
 	private activeSearchId = 0;
@@ -63,6 +65,10 @@ export class DeletedNotesModal extends Modal {
 		this.mappingId = first?.id ?? '';
 		this.targetId = first?.targets[0]?.id ?? '';
 		this.filter = opts.filter ?? '';
+	}
+
+	get selectedTargetId(): string {
+		return this.targetId;
 	}
 
 	onOpen(): void {
@@ -155,6 +161,7 @@ export class DeletedNotesModal extends Modal {
 		const isCancelled = (): boolean => this.isClosed || searchId !== this.activeSearchId;
 		const { locale } = this.opts;
 		this.result = null;
+		this.searchError = null;
 		this.chosen.clear();
 		this.renderList();
 		this.view?.statusEl.setText(translate(locale, 'deletedSearching'));
@@ -177,10 +184,8 @@ export class DeletedNotesModal extends Modal {
 			.catch((error: unknown) => {
 				if (!isCancelled()) {
 					this.view?.statusEl.setText('');
-					this.view?.listEl.createDiv({
-						cls: 'gitweave-alert is-danger',
-						text: error instanceof Error ? error.message : String(error),
-					});
+					this.searchError = error instanceof Error ? error.message : String(error);
+					this.renderList();
 				}
 			});
 	}
@@ -202,7 +207,10 @@ export class DeletedNotesModal extends Modal {
 
 	private matchingNotes(): DeletedNote[] {
 		const needle = this.filter.trim().toLowerCase();
-		return (this.result?.notes ?? []).filter((note) => note.path.toLowerCase().includes(needle));
+		return (this.result?.notes ?? []).filter((note) => {
+			const path = `/${note.path.toLowerCase()}`;
+			return needle.startsWith('/') ? path.startsWith(needle) : path.includes(needle);
+		});
 	}
 
 	/** Notes that were only moved are left out, because restoring them creates duplicates. */
@@ -219,6 +227,9 @@ export class DeletedNotesModal extends Modal {
 		const { listEl } = view;
 		const matching = this.matchingNotes();
 		listEl.empty();
+		if (this.searchError !== null) {
+			listEl.createDiv({ cls: 'gitweave-alert is-danger', text: this.searchError });
+		}
 		if (result && matching.length === 0) {
 			listEl.createDiv({
 				cls: 'gitweave-empty-state',
@@ -270,11 +281,11 @@ export class DeletedNotesModal extends Modal {
 
 	private describeDeletion(note: DeletedNote): string {
 		const { locale } = this.opts;
-		if (note.isPending) {
-			return translate(locale, 'deletedPending');
-		}
 		if (note.movedTo !== undefined) {
 			return translate(locale, 'deletedMoved', { path: note.movedTo });
+		}
+		if (note.isPending) {
+			return translate(locale, 'deletedPending');
 		}
 		return note.deletedIn
 			? translate(locale, 'deletedOn', { date: formatLocalDate(note.deletedIn.dateIso, locale) })
@@ -321,7 +332,7 @@ export class DeletedNotesModal extends Modal {
 		this.renderList();
 		showProgress(0);
 		void this.opts
-			.restore(this.mappingId, this.targetId, notes, showProgress)
+			.restore(this.mappingId, this.targetId, notes, { onProgress: showProgress, isCancelled: () => this.isClosed })
 			.then(({ restored, failures }) => {
 				this.restoring = false;
 				const [failure] = failures;
@@ -334,7 +345,7 @@ export class DeletedNotesModal extends Modal {
 							error: failure.error,
 						}),
 					);
-				} else {
+				} else if (restored.length > 0) {
 					new Notice(translate(locale, 'deletedRestored', { count: restored.length }));
 				}
 				if (!failure && !this.isClosed) {
@@ -362,5 +373,6 @@ export class DeletedNotesModal extends Modal {
 		this.activeSearchId += 1;
 		this.view = null;
 		this.contentEl.empty();
+		this.opts.onModalClose();
 	}
 }

@@ -2829,6 +2829,7 @@ export class GitWeaveSyncEngine {
 									draftSha &&
 									!commitChanges.some((c) => c.path === fullRemotePath || c.previousPath === fullRemotePath)
 								) {
+									actionableSummary.pushDeletes += 1;
 									commitChanges.push({
 										operation: 'delete',
 										path: fullRemotePath,
@@ -4073,16 +4074,8 @@ export class GitWeaveSyncEngine {
 				repo: target.repo,
 				remoteFolder: target.remotePath,
 				isEncrypted: mapping.encryption.enabled,
-				readContent: async (commitSha, remotePath) => {
-					try {
-						return await this.readRevisionBytes(mapping, target, commitSha, remotePath);
-					} catch (error: unknown) {
-						if (error instanceof UnreadableRevisionError) {
-							return null;
-						}
-						throw error;
-					}
-				},
+				readContent: (commitSha, remotePath) =>
+					this.readRevisionBytesOrNull(mapping, target, commitSha, remotePath),
 			},
 			cursor,
 		);
@@ -4107,8 +4100,10 @@ export class GitWeaveSyncEngine {
 			: [];
 		// Obsidian composes Unicode names, and most file systems ignore case.
 		const toComparable = (path: string): string => path.normalize('NFC').toLowerCase();
-		const localPaths = new Set(vault.listFilesUnder(localFolder).map((entry) => toComparable(entry.path)));
+		const localFiles = vault.listFilesUnder(localFolder);
+		const localPaths = new Set(localFiles.map((entry) => toComparable(entry.path)));
 		const syncedFiles = this.usableTargetState(targetStates[target.id], mapping)?.files ?? {};
+		const wasSynced = (path: string): boolean => Object.prototype.hasOwnProperty.call(syncedFiles, path);
 		return findDeletedNotes({
 			provider: await this.deps.getProvider(target.accountId),
 			owner: target.owner,
@@ -4124,7 +4119,14 @@ export class GitWeaveSyncEngine {
 					!isPathExcludedByLayers(vaultPath, settings.globalExcludes, [], configDir)
 				);
 			},
-			wasSynced: (path) => Object.prototype.hasOwnProperty.call(syncedFiles, path),
+			wasSynced,
+			newLocalFiles: localFiles.flatMap((entry) => {
+				const path = stripPrefix(entry.path, localFolder);
+				return path && !wasSynced(path) ? [{ path, size: entry.size }] : [];
+			}),
+			readLocalFile: (path) => vault.readBinary(joinPosixPath(localFolder, path)),
+			readContent: (commitSha, remotePath) => this.readRevisionBytesOrNull(mapping, target, commitSha, remotePath),
+			isEncrypted: mapping.encryption.enabled,
 			...options,
 		});
 	}
@@ -4148,11 +4150,13 @@ export class GitWeaveSyncEngine {
 		if (!latest && lastSeenIn) {
 			return this.loadHistoryPage(mapping, target, { remotePath, ref: lastSeenIn.sha, page: 1 });
 		}
+		// The commit that deleted or renamed the note is listed too, but it has no version to show.
 		const isDeletion =
 			latest !== undefined &&
 			!note.isPending &&
 			(await provider.getCommitChanges(target.owner, target.repo, latest.sha)).some(
-				(change) => change.status === 'removed' && change.path === remotePath,
+				(change) =>
+					change.previousPath === remotePath || (change.status === 'removed' && change.path === remotePath),
 			);
 		return this.loadHistoryPage(mapping, target, {
 			remotePath,
@@ -4162,11 +4166,27 @@ export class GitWeaveSyncEngine {
 		});
 	}
 
-	/** Writes the last version of a deleted note back into the vault and returns its path there. */
-	async restoreDeletedNote(mapping: FolderMapping, target: MappingTarget, note: DeletedNote): Promise<string> {
+	/**
+	 * Writes a deleted note back into the vault and returns its path there. Without a `version`, the last one is
+	 * used.
+	 */
+	async restoreDeletedNote(
+		mapping: FolderMapping,
+		target: MappingTarget,
+		note: DeletedNote,
+		version?: { sha: string; remotePath: string },
+	): Promise<string> {
 		const vaultPath = joinPosixPath(mapping.localFolder, note.path);
-		if (this.deps.vault.fileExists(vaultPath)) {
-			throw new Error(this.t('deletedNoteExists', { path: vaultPath }));
+		const restore = async (sha: string, remotePath: string): Promise<string> => {
+			if (this.deps.vault.fileExists(vaultPath)) {
+				throw new Error(this.t('deletedNoteExists', { path: vaultPath }));
+			}
+			await this.restoreNoteRevision(mapping, target, sha, vaultPath, false, remotePath);
+			await this.forgetDeletion(mapping, target, note);
+			return vaultPath;
+		};
+		if (version) {
+			return restore(version.sha, version.remotePath);
 		}
 		const { deletedIn, lastSeenIn, remotePath } = note;
 		const provider = await this.deps.getProvider(target.accountId);
@@ -4180,8 +4200,7 @@ export class GitWeaveSyncEngine {
 		const shas = versions.map((entry) => entry.sha).filter((sha) => sha !== deletedIn?.sha);
 		for (const sha of lastSeenIn ? [...shas, lastSeenIn.sha] : shas) {
 			try {
-				await this.restoreNoteRevision(mapping, target, sha, vaultPath, false, remotePath);
-				return vaultPath;
+				return await restore(sha, remotePath);
 			} catch (error: unknown) {
 				// The newest commit can be the one that deleted the note.
 				if (!(error instanceof UnreadableRevisionError && error.isMissing)) {
@@ -4190,6 +4209,46 @@ export class GitWeaveSyncEngine {
 			}
 		}
 		throw new Error(this.t('deletedNoteUnreadable', { path: vaultPath }));
+	}
+
+	/**
+	 * Makes the next sync treat a restored note as new. If it still counted as synced, a deletion on the host that
+	 * did not arrive here yet would move it to the trash again.
+	 */
+	private async forgetDeletion(mapping: FolderMapping, target: MappingTarget, note: DeletedNote): Promise<void> {
+		const data = this.deps.getPersistedData();
+		const targetStates = { ...data.targetStates };
+		let isChanged = false;
+		for (const { id } of mapping.targets) {
+			const state = targetStates[id];
+			// The host of this target still has the note, so nothing was deleted there.
+			if (!state || (id === target.id && note.isPending) || !Object.keys(state.files).includes(note.path)) {
+				continue;
+			}
+			const files = { ...state.files };
+			delete files[note.path];
+			targetStates[id] = { ...state, files };
+			isChanged = true;
+		}
+		if (isChanged) {
+			await this.deps.savePersistedData({ ...data, targetStates });
+		}
+	}
+
+	private async readRevisionBytesOrNull(
+		mapping: FolderMapping,
+		target: MappingTarget,
+		commitSha: string,
+		remotePath: string,
+	): Promise<Uint8Array | null> {
+		try {
+			return await this.readRevisionBytes(mapping, target, commitSha, remotePath);
+		} catch (error: unknown) {
+			if (error instanceof UnreadableRevisionError) {
+				return null;
+			}
+			throw error;
+		}
 	}
 
 	private async readRevisionBytes(

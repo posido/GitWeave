@@ -78,6 +78,11 @@ interface ForgejoPullResponse {
 	base: { ref: string; repo_id?: number };
 }
 
+interface ForgejoCommitFile {
+	filename: string;
+	status?: string;
+}
+
 interface ForgejoCommitListItem {
 	sha: string;
 	html_url: string;
@@ -85,7 +90,7 @@ interface ForgejoCommitListItem {
 	committer?: { login?: string } | null;
 	parents?: Array<{ sha: string }> | null;
 	verification?: { verified?: boolean; reason?: string } | null;
-	files?: Array<{ filename: string; status?: string }> | null;
+	files?: ForgejoCommitFile[] | null;
 	commit: {
 		message: string;
 		author?: { name?: string; date?: string };
@@ -911,7 +916,12 @@ export class ForgejoProvider implements GitForgeProvider {
 			path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/commits/${encodeURIComponent(commitSha)}?stat=false&verification=false`,
 			headers: this.authHeaders,
 		});
-		return (res.json?.files ?? []).map((file) => ({
+		const files: unknown = res.json?.files;
+		// Old servers leave out the status. Without it, a deletion would look like an edit.
+		if (!Array.isArray(files) || files.some((file: ForgejoCommitFile) => typeof file?.status !== 'string')) {
+			throw new Error(`Forgejo did not report what commit ${commitSha.slice(0, 7)} changed.`);
+		}
+		return files.map((file: ForgejoCommitFile) => ({
 			path: file.filename,
 			status: mapForgejoFileStatus(file.status),
 		}));

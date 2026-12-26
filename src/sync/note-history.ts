@@ -62,6 +62,7 @@ export async function loadNoteHistoryPage(
 		const oldestSha = batch.at(-1)?.sha ?? cursor.oldestSha;
 		let previousPath: string | null = null;
 		let renamedIn: string | undefined;
+		let hasOlder = hasMore;
 		let renameCheckError: string | undefined;
 		if (oldestSha && (!hasMore || provider.kind === 'gitlab')) {
 			try {
@@ -76,6 +77,9 @@ export async function loadNoteHistoryPage(
 						renamedIn = batch.at(-1)?.sha;
 					}
 				}
+				// Some servers send fewer entries than asked for. A note's first commit does not modify it.
+				hasOlder ||=
+					batch.length > 0 && changes.some((change) => change.path === remotePath && change.status === 'modified');
 				if (renamedIn) {
 					previousPath = await findPreviousPath(source, renamedIn, remotePath, changes);
 				}
@@ -87,10 +91,12 @@ export async function loadNoteHistoryPage(
 		entries.push(...batch.map((entry) => ({ ...entry, remotePath })));
 		if (previousPath && renamedIn) {
 			cursor = { remotePath: previousPath, ref: renamedIn, page: 1, skipSha: renamedIn };
-		} else if (hasMore) {
-			return { entries, next: { ...cursor, page: page + 1, oldestSha } };
 		} else {
-			return { entries, next: null, ...(renameCheckError ? { renameCheckError } : {}) };
+			return {
+				entries,
+				next: hasOlder ? { ...cursor, page: page + 1, oldestSha } : null,
+				...(renameCheckError ? { renameCheckError } : {}),
+			};
 		}
 		if (entries.length >= limit || renames >= MAX_RENAMES_PER_PAGE) {
 			return { entries, next: cursor };
@@ -190,7 +196,7 @@ export function baseNameOf(path: string): string {
 	return path.slice(path.lastIndexOf('/') + 1);
 }
 
-function extensionOf(path: string): string {
+export function extensionOf(path: string): string {
 	const name = baseNameOf(path);
 	const dot = name.lastIndexOf('.');
 	return dot > 0 ? name.slice(dot).toLowerCase() : '';
