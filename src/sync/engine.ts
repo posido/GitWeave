@@ -4186,7 +4186,7 @@ export class GitWeaveSyncEngine {
 			// A sync or the user can have created the file during the download.
 			ensureMissing();
 			await vault.writeBinary(vaultPath, bytes);
-			await this.forgetDeletion(mapping, target, note, isOnHost);
+			await this.forgetDeletion(vaultPath, target, isOnHost);
 			return vaultPath;
 		};
 		ensureMissing();
@@ -4233,24 +4233,23 @@ export class GitWeaveSyncEngine {
 	 * Makes the next sync treat a restored note as new. If it still counted as synced, a deletion on the host that
 	 * did not arrive here yet would move it to the trash again.
 	 */
-	private async forgetDeletion(
-		mapping: FolderMapping,
-		target: MappingTarget,
-		note: DeletedNote,
-		isOnHost: boolean,
-	): Promise<void> {
+	private async forgetDeletion(vaultPath: string, target: MappingTarget, isOnHost: boolean): Promise<void> {
 		const data = this.deps.getPersistedData();
 		const targetStates = { ...data.targetStates };
 		let isChanged = false;
-		for (const { id } of mapping.targets) {
-			const state = targetStates[id];
-			if (!state || (id === target.id && isOnHost) || !Object.keys(state.files).includes(note.path)) {
-				continue;
+		// A mapping for the whole vault or for an outer folder syncs the note too.
+		for (const { localFolder, targets } of data.settings.mappings) {
+			const path = stripPrefix(vaultPath, localFolder);
+			for (const { id } of path ? targets : []) {
+				const state = targetStates[id];
+				if (!path || !state || (id === target.id && isOnHost) || !Object.keys(state.files).includes(path)) {
+					continue;
+				}
+				const files = { ...state.files };
+				delete files[path];
+				targetStates[id] = { ...state, files };
+				isChanged = true;
 			}
-			const files = { ...state.files };
-			delete files[note.path];
-			targetStates[id] = { ...state, files };
-			isChanged = true;
 		}
 		if (isChanged) {
 			await this.deps.savePersistedData({ ...data, targetStates });

@@ -289,6 +289,7 @@ function setup(
 		...mappingOverrides,
 	};
 	let data: GitWeavePersistedData = createDefaultPersistedData();
+	data.settings.mappings = [mapping];
 	const engine = new GitWeaveSyncEngine({
 		vault,
 		getProvider: () => Promise.resolve(host.provider),
@@ -305,6 +306,7 @@ function setup(
 		engine,
 		mapping,
 		target,
+		addMapping: (added: FolderMapping) => data.settings.mappings.push(added),
 		sync: async () => {
 			const result = await engine.executeSync(mapping, target, { confirmedPlan: true });
 			expect(result.status, result.message).toBe('synced');
@@ -743,6 +745,27 @@ describe('syncing after a restore', () => {
 		await sync();
 		expect(vault.text('Notes/a.md')).toBe('a');
 		expect(host.commits.at(-1)?.files.has('a.md')).toBe(true);
+	});
+
+	it('keeps the note in the vault although another mapping contains it as well', async () => {
+		const { host, vault, engine, mapping, target, addMapping, sync } = setup();
+		vault.folders.add('Notes/Sub');
+		const innerTarget = { ...target, id: 'inner', remotePath: 'Sub' };
+		const inner = { ...mapping, id: 'inner', localFolder: 'Notes/Sub', targets: [innerTarget] };
+		addMapping(inner);
+		await vault.writeBinary('Notes/Sub/a.md', utf8ToBytes('a'));
+		await vault.writeBinary('Notes/Sub/b.md', utf8ToBytes('b'));
+		await sync();
+		// The outer mapping already uploaded both notes, so there is nothing left to do.
+		expect((await engine.executeSync(inner, innerTarget)).status).toBe('noop');
+		await vault.trashFile('Notes/Sub/a.md');
+		await host.commit('drop on host', { 'Sub/a.md': null });
+		const [note] = (await engine.findDeletedNotes(inner, innerTarget)).notes;
+		await engine.restoreDeletedNote(inner, innerTarget, note!);
+		await sync();
+		await engine.executeSync(inner, innerTarget);
+		expect(vault.text('Notes/Sub/a.md')).toBe('a');
+		expect(host.commits.at(-1)?.files.has('Sub/a.md')).toBe(true);
 	});
 
 	it('restores a chosen version the same way, and never over an existing file', async () => {
