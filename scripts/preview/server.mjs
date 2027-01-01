@@ -305,11 +305,11 @@ button.mod-warning {
             <span class="gitweave-muted">1 private block stripped</span>
           </div>
           <div class="gitweave-diff-stats">
-            <span class="gitweave-diff-stat-add">+3</span>
+            <span class="gitweave-diff-stat-add">+2</span>
             <span class="gitweave-diff-stat-del">-1</span>
           </div>
           <div class="gitweave-diff-lines">
-            <div class="gitweave-diff-hunk-header">@@ -12,4 +12,6 @@</div>
+            <div class="gitweave-diff-hunk-header">@@ -12,2 +12,3 @@</div>
             <div class="gitweave-diff-line is-context"><span class="gitweave-diff-ln">12</span><span class="gitweave-diff-ln">12</span><span class="gitweave-diff-prefix"> </span><span class="gitweave-diff-text">## Sync protocol</span></div>
             <div class="gitweave-diff-line is-remove"><span class="gitweave-diff-ln">13</span><span class="gitweave-diff-ln"></span><span class="gitweave-diff-prefix">-</span><span class="gitweave-diff-text">Uploads each file individually.</span></div>
             <div class="gitweave-diff-line is-add"><span class="gitweave-diff-ln"></span><span class="gitweave-diff-ln">13</span><span class="gitweave-diff-prefix">+</span><span class="gitweave-diff-text">Commits all staged files atomically over HTTPS.</span></div>
@@ -359,7 +359,7 @@ button.mod-warning {
             <button type="button">Save as copy</button>
           </div>
           <div class="gitweave-diff-lines">
-            <div class="gitweave-diff-hunk-header">@@ -1,3 +1,3 @@</div>
+            <div class="gitweave-diff-hunk-header">@@ -1,2 +1,2 @@</div>
             <div class="gitweave-diff-line is-context"><span class="gitweave-diff-prefix"> </span><span class="gitweave-diff-text"># Architecture</span></div>
             <div class="gitweave-diff-line is-remove"><span class="gitweave-diff-prefix">-</span><span class="gitweave-diff-text">Draft status</span></div>
             <div class="gitweave-diff-line is-add"><span class="gitweave-diff-prefix">+</span><span class="gitweave-diff-text">Verified mobile and desktop sync</span></div>
